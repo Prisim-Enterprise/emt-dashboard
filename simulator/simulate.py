@@ -9,6 +9,7 @@ hospital (hosp-<id>) and the dispatcher (asha). So the audit trail shows who rea
     .venv\\Scripts\\python.exe simulator\\simulate.py --auto-dispatch # also plays the dispatcher
     .venv\\Scripts\\python.exe simulator\\simulate.py --every 15 --speed 2
     .venv\\Scripts\\python.exe simulator\\simulate.py --auto-dispatch --ignore-rate 0.3   # 30% of assignments never answered
+    .venv\\Scripts\\python.exe simulator\\simulate.py --dup-rate 1                      # every SOS is reported twice
 
 The demo password is EMT_DEV_PASSWORD (default "change-me-dev"), the same variable the API uses to seed it.
 Movement is straight-line and time is compressed (--speed) so a whole case plays out in a few minutes.
@@ -43,6 +44,7 @@ ACCEPT_SEC = 3        # responder taps "accept"
 ASSESS_SEC = 8        # bike responder assessing on scene
 HANDOVER_SEC = 6      # hospital handover paperwork
 DECLINE_RATE = 0.1    # bike declines the job
+DUP_RATE = 0.1        # default share of SOS calls reported a second time by someone else nearby (see --dup-rate)
 IGNORE_RATE = 0.1     # default share of assignments a responder never answers (see --ignore-rate)
 TRANSPORT_RATE = 0.65  # bike decides an ambulance is needed
 ARRIVE_M = 40
@@ -111,11 +113,13 @@ class Device:
 
 
 class Sim:
-    def __init__(self, base: str, every: float, speed: float, auto: bool, ignore_rate: float = IGNORE_RATE):
+    def __init__(self, base: str, every: float, speed: float, auto: bool, ignore_rate: float = IGNORE_RATE, dup_rate: float = DUP_RATE):
         password = os.environ.get("EMT_DEV_PASSWORD", "change-me-dev")
         self.http = httpx.Client(base_url=base, timeout=10)
         self.every, self.speed, self.auto = every, speed, auto
         self.ignore_rate = ignore_rate
+        self.dup_rate = dup_rate
+        self.second_reports: list[tuple] = []  # (due, lat, lng, text): a bystander reporting an incident already reported
         self.ignoring: dict[tuple, bool] = {}  # (responder, case, status) -> this assignment is never answered
         self.since: dict[tuple, float] = {}   # (id..., status) -> first seen
         self.next_sos = time.time() + 2
@@ -159,6 +163,14 @@ class Sim:
 
     # -- roles
     def user_app_step(self):
+        # A second person reports an earlier incident from a few tens of metres away, about a minute later.
+        for due, lat, lng, text in [r for r in self.second_reports if r[0] <= time.time()]:
+            self.second_reports.remove((due, lat, lng, text))
+            dup = self.user_app.post("/api/cases", lat=lat + random.uniform(-0.0003, 0.0003), lng=lng + random.uniform(-0.0003, 0.0003),
+                                     description=f"{text} (seen from across the road)", caller_name=random.choice(NAMES),
+                                     caller_phone=f"9{random.randint(100000000, 999999999)}", source="APP")
+            if dup:
+                print(f"SOS  {dup['code']} second report of the same incident")
         if time.time() < self.next_sos:
             return
         self.next_sos = time.time() + random.uniform(0.6, 1.4) * self.every / self.speed
@@ -173,6 +185,8 @@ class Sim:
                         source="CALL" if by_call else "APP")
         if case:
             print(f"SOS  {case['code']} {area}: {text} ({'call' if by_call else 'app'})")
+            if random.random() < self.dup_rate:
+                self.second_reports.append((time.time() + 60 / self.speed, case["lat"], case["lng"], text))
 
     def dispatcher(self, cases):
         for c in cases:
@@ -275,9 +289,11 @@ def main():
     p.add_argument("--auto-dispatch", action="store_true", help="also play the dispatcher")
     p.add_argument("--ignore-rate", type=float, default=IGNORE_RATE,
                    help="share of assignments a responder never answers, to exercise the accept timeout (default 0.1)")
+    p.add_argument("--dup-rate", type=float, default=DUP_RATE,
+                   help="share of SOS calls that a second person reports again a minute later from nearby (default 0.1)")
     a = p.parse_args()
     try:
-        sim = Sim(a.api, a.every, a.speed, a.auto_dispatch, min(max(a.ignore_rate, 0.0), 1.0))
+        sim = Sim(a.api, a.every, a.speed, a.auto_dispatch, min(max(a.ignore_rate, 0.0), 1.0), min(max(a.dup_rate, 0.0), 1.0))
     except LoginError as e:
         sys.exit(f"Could not sign in ({e}).\nIs the API running with EMT_ENV=dev, and is EMT_DEV_PASSWORD the same in both?")
     except httpx.ConnectError:

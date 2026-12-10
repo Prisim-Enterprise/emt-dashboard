@@ -40,7 +40,7 @@ Build in milestone order; each numbered item is roughly one feature branch.
    - Auto-reassign when a responder doesn't accept within N seconds.
    - SLA breach and no-responder-available alerts to supervisors; escalation levels.
    - Notification centre (bell) in the dashboard, sound for new critical SOS.
-4. **Duplicate SOS detection** ⬜. Flag cases within ~200 m and 10 min of an open case; one-click merge.
+4. **Duplicate SOS detection** ✅ (backend and dashboard done on `feature/duplicates`, pending the owner's manual test). Flags a new case within the radius and window of an open case; merge, "not a duplicate", and attaching a phone caller to an existing case.
 5. **Hospital coordination** ⬜
    - Hospital portal actions: acknowledge pre-alert, update beds, confirm handover.
    - Match hospital by specialty (cardiac, trauma, neuro), not only distance.
@@ -80,6 +80,9 @@ Build in milestone order; each numbered item is roughly one feature branch.
   Dispatch + Operations, accept timeout Dispatch, no responder available Dispatch + Operations, SLA assignment and
   on-scene breaches Dispatch + Operations. Still open: more than one escalation level, contacts outside the
   dashboard (SMS, phone), quiet hours.
+- Duplicate SOS detection. **Placeholders in use** (editable on the Rules page): radius **200 m**, time window **10 min**; the
+  POSSIBLE_DUPLICATE alert goes to **Dispatch** by default. Still open: whether the same caller sending twice should be
+  merged automatically, and whether a case a responder has already reached may ever be merged (now: no).
 - Source of hospital bed data; which hospitals are partners.
 - Ward data source (Greater Bengaluru Authority ward boundaries).
 - Data retention period for patient and call data.

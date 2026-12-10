@@ -35,16 +35,18 @@ class Priority(str, Enum):
 S = Status
 
 TRANSITIONS: dict[Status, set[Status]] = {
+    # DUPLICATE (merged into another case) is possible until a responder has reached the scene; services refuses it
+    # for a case where care has already started. An ambulance on its way is not stopped by a merge.
     S.NEW: {S.TRIAGED, S.CANCELLED, S.DUPLICATE},
     # Critical cases may skip the bike and go straight to an ambulance.
     S.TRIAGED: {S.BIKE_ASSIGNED, S.AMBULANCE_REQUESTED, S.CANCELLED, S.DUPLICATE},
     # Back to TRIAGED = bike declined or did not accept in time; dispatcher reassigns.
-    S.BIKE_ASSIGNED: {S.BIKE_EN_ROUTE, S.TRIAGED, S.CANCELLED},
-    S.BIKE_EN_ROUTE: {S.BIKE_ON_SCENE, S.CANCELLED},
+    S.BIKE_ASSIGNED: {S.BIKE_EN_ROUTE, S.TRIAGED, S.CANCELLED, S.DUPLICATE},
+    S.BIKE_EN_ROUTE: {S.BIKE_ON_SCENE, S.CANCELLED, S.DUPLICATE},
     S.BIKE_ON_SCENE: {S.AMBULANCE_REQUESTED, S.CLOSED_NO_TRANSPORT},
-    S.AMBULANCE_REQUESTED: {S.AMBULANCE_ASSIGNED, S.CANCELLED},
+    S.AMBULANCE_REQUESTED: {S.AMBULANCE_ASSIGNED, S.CANCELLED, S.DUPLICATE},
     # Back to AMBULANCE_REQUESTED = ambulance declined.
-    S.AMBULANCE_ASSIGNED: {S.AMBULANCE_EN_ROUTE, S.AMBULANCE_REQUESTED, S.CANCELLED},
+    S.AMBULANCE_ASSIGNED: {S.AMBULANCE_EN_ROUTE, S.AMBULANCE_REQUESTED, S.CANCELLED, S.DUPLICATE},
     S.AMBULANCE_EN_ROUTE: {S.PATIENT_PICKED_UP, S.CANCELLED},
     S.PATIENT_PICKED_UP: {S.AT_HOSPITAL},
     S.AT_HOSPITAL: {S.HANDED_OVER},
@@ -67,7 +69,7 @@ BUCKETS: dict[str, set[Status]] = {
 
 # When the case reaches one of these, the bike / ambulance is free for the next case.
 RELEASES_BIKE = {S.TRIAGED, S.PATIENT_PICKED_UP, S.CLOSED_NO_TRANSPORT, S.CANCELLED, S.DUPLICATE}
-RELEASES_AMBULANCE = {S.AMBULANCE_REQUESTED, S.HANDED_OVER, S.CANCELLED}
+RELEASES_AMBULANCE = {S.AMBULANCE_REQUESTED, S.HANDED_OVER, S.CANCELLED, S.DUPLICATE}
 
 
 class TransitionError(ValueError):

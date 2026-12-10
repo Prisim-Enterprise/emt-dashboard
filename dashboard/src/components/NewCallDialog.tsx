@@ -1,22 +1,43 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { api } from "../api";
-import type { Case, Priority } from "../types";
+import { STATUS_LABEL } from "../format";
+import type { Case, NearbyCase, Priority } from "../types";
 
 interface Props {
   point: { lat: number; lng: number };
   canTriage: boolean; // the priority picker is only offered to users who may triage
   onCancel: () => void;
   onCreated: (c: Case) => void;
+  /** The caller was added to an existing case; no new case was made. */
+  onAttached: (c: Case) => void;
   onError: (msg: string) => void;
 }
 
 /** Logs an emergency that came in by phone instead of through the user app. */
-export function NewCallDialog({ point, canTriage, onCancel, onCreated, onError }: Props) {
+export function NewCallDialog({ point, canTriage, onCancel, onCreated, onAttached, onError }: Props) {
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [description, setDescription] = useState("");
   const [priority, setPriority] = useState<Priority | "">("");
   const [busy, setBusy] = useState(false);
+  // "Same incident?": open cases near the placed point. null = still looking; the form is usable meanwhile.
+  const [nearby, setNearby] = useState<NearbyCase[] | null>(null);
+  useEffect(() => {
+    let on = true;
+    api.nearby(point.lat, point.lng).then((l) => on && setNearby(l)).catch(() => on && setNearby([]));
+    return () => { on = false; };
+  }, [point.lat, point.lng]);
+
+  async function attach(target: NearbyCase) {
+    setBusy(true);
+    try {
+      onAttached(await api.addCaller(target.id, { caller_name: name || undefined, caller_phone: phone || undefined, description }));
+    } catch (err) {
+      onError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -49,6 +70,21 @@ export function NewCallDialog({ point, canTriage, onCancel, onCreated, onError }
           What happened?
           <textarea required autoFocus rows={3} value={description} onChange={(e) => setDescription(e.target.value)} />
         </label>
+        {!!nearby?.length && (
+          <div className="dup-found" role="group" aria-label="Same incident?">
+            <b>Same incident?</b>
+            <span className="muted small">Open cases close to this spot. If the caller is reporting one of them, add them to it instead of creating a new case.</span>
+            {nearby.map((n) => (
+              <div key={n.id} className="item">
+                <div className="small">
+                  <span className={`prio ${n.priority}`}>{n.priority}</span> <b>{n.code}</b> · {STATUS_LABEL[n.status]} · {n.distance_m} m away · {n.minutes_apart < 1 ? "just now" : `${Math.round(n.minutes_apart)} min ago`}
+                </div>
+                <div className="small">{n.description || "No description"}{n.caller_name ? ` (caller: ${n.caller_name})` : ""}</div>
+                <div><button type="button" disabled={busy} onClick={() => void attach(n)}>Same incident: add caller to {n.code}</button></div>
+              </div>
+            ))}
+          </div>
+        )}
         <div className="two">
           <label>
             Caller name
@@ -75,7 +111,7 @@ export function NewCallDialog({ point, canTriage, onCancel, onCreated, onError }
             Cancel
           </button>
           <button className="primary" disabled={busy}>
-            Create case
+            {nearby?.length ? "Different incident: create new case" : "Create case"}
           </button>
         </div>
       </form>

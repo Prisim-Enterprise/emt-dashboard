@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { http } from "../api";
+import { api, http } from "../api";
 import { can } from "../auth";
 import type { Live } from "../useLive";
 import { useNow } from "../useLive";
-import type { AlertItem, Me, Ward } from "../types";
+import type { AlertItem, Case, Me, Ward } from "../types";
 import { CaseDetail } from "./CaseDetail";
 import { CaseQueue } from "./CaseQueue";
 import { MapView } from "./MapView";
@@ -44,7 +44,16 @@ export function OperationsView({ user, live, notify, selectedId, onSelect: setSe
     return () => { on = false; };
   }, [showWards, canWards, live.configVersion]);
 
-  const selected = selectedId != null ? live.cases.get(selectedId) ?? null : null;
+  // A case that is no longer active (merged, closed) is not in the live set: fetch it so links to it still open.
+  const [fetched, setFetched] = useState<Case | null>(null);
+  const inLive = selectedId != null && live.cases.has(selectedId);
+  useEffect(() => {
+    if (selectedId == null || inLive) { setFetched(null); return; }
+    let on = true;
+    api.case(selectedId).then((c) => on && setFetched(c)).catch((e) => { if (on) { notify((e as Error).message); setSelectedId(null); } });
+    return () => { on = false; };
+  }, [selectedId, inLive]); // eslint-disable-line react-hooks/exhaustive-deps
+  const selected = selectedId != null ? live.cases.get(selectedId) ?? (fetched?.id === selectedId ? fetched : null) : null;
   const alertsByCase = new Map<number, AlertItem[]>();
   for (const a of live.alerts.values()) {
     if (a.case_id != null) alertsByCase.set(a.case_id, [...(alertsByCase.get(a.case_id) ?? []), a]);
@@ -79,7 +88,7 @@ export function OperationsView({ user, live, notify, selectedId, onSelect: setSe
           <CaseDetail
             key={selected.id} user={user} summary={selected} lastUpdate={live.lastCaseUpdate} hospitals={live.hospitals} now={now}
             alerts={alertsByCase.get(selected.id) ?? []} alertsVersion={live.alerts} canAck={canAck} onAck={onAck}
-            onError={notify} onClose={() => setSelectedId(null)}
+            onError={notify} onClose={() => setSelectedId(null)} onOpenCase={setSelectedId}
           />
         ) : (
           <aside className="detail empty">
@@ -92,6 +101,7 @@ export function OperationsView({ user, live, notify, selectedId, onSelect: setSe
         <NewCallDialog
           point={callPoint} canTriage={canTriage} onCancel={() => setCallPoint(null)}
           onCreated={(c) => { setCallPoint(null); setSelectedId(c.id); }} onError={notify}
+          onAttached={(c) => { setCallPoint(null); setSelectedId(c.id); notify(`Caller added to ${c.code}`); }}
         />
       )}
     </>

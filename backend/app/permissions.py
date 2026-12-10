@@ -47,6 +47,7 @@ ALL = "*"  # ADMIN holds every permission
 #   master.manage         POST/PATCH /admin/{divisions,areas,wards,specialties,hospitals,doctors,partners,responders}
 #   rules.manage          PUT /admin/rules/..., /admin/alert-settings/...
 #   users.manage          /admin/users (list, create, change role, deactivate, reset password)
+#   cases.merge           POST /cases/{id}/merge, /cases/{id}/duplicates/{other}/dismiss, /cases/{id}/callers (duplicate handling)
 #   alerts.view           GET /alerts (the open ones addressed to your role), GET /cases/{id}/alerts, WebSocket "alert"
 #   alerts.ack            POST /alerts/{id}/acknowledge (only for an alert your role is a recipient of)
 #   config.audit_view     GET /admin/audit
@@ -55,7 +56,7 @@ PERMISSIONS: dict[Role, frozenset[str]] = {
     Role.ADMIN: frozenset({ALL}),
     Role.DISPATCH: frozenset({
         "cases.view", "cases.create", "cases.create_call", "cases.triage", "cases.assign",
-        "cases.assign_hospital", "cases.transition.any",
+        "cases.assign_hospital", "cases.transition.any", "cases.merge",
         "ops.view", "hospitals.view", "responders.manage", "master.view", "alerts.view", "alerts.ack",
     }),
     Role.OPERATIONS: frozenset({

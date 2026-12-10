@@ -4,7 +4,7 @@ import { liveSla, overrideTargets } from "../flow";
 import { STATUS_LABEL, actorLabel, clock, since } from "../format";
 import { can, canMoveTo } from "../auth";
 import { ALERT_LABEL } from "../alerts";
-import type { AlertItem, Case, Hospital, Me, Priority, Responder, Status } from "../types";
+import type { AlertItem, Case, DuplicateLink, Hospital, Me, Priority, Responder, Status } from "../types";
 
 interface Props {
   user: Me;
@@ -19,6 +19,8 @@ interface Props {
   onAck: (id: number) => Promise<void>;
   onError: (msg: string) => void;
   onClose: () => void;
+  /** Open another case (a duplicate link in the timeline or the comparison). */
+  onOpenCase: (id: number) => void;
 }
 
 function SlaBar({ label, value, target, done, breached }: { label: string; value: number; target: number; done: boolean; breached: boolean }) {
@@ -37,6 +39,13 @@ function SlaBar({ label, value, target, done, breached }: { label: string; value
     </div>
   );
 }
+
+const EVENT_TITLE: Record<string, string> = {
+  ADDITIONAL_CALLER: "Additional caller",
+  MERGED_INTO: "Merged as duplicate",
+  NOT_DUPLICATE: "Not a duplicate",
+};
+const PRIO_RANK: Record<Priority, number> = { NORMAL: 0, HIGH: 1, CRITICAL: 2 };
 
 const TRIED_REASON: Record<string, string> = { DECLINED: "declined", TIMED_OUT: "timed out", NO_ANSWER: "no answer" };
 
@@ -94,12 +103,62 @@ function timeline(c: Case, history: AlertItem[]): TimelineItem[] {
   return items.sort((x, y) => x.at.localeCompare(y.at));
 }
 
+function DuplicateCard({ c, link, busy, onMerge, onDismiss, onOpenCase }: {
+  c: Case; link: DuplicateLink; busy: boolean; onMerge: (raisePriority: boolean) => void; onDismiss: () => void; onOpenCase: (id: number) => void;
+}) {
+  const higher = PRIO_RANK[c.priority] > PRIO_RANK[link.other_priority];
+  const [asking, setAsking] = useState(false);
+  const [raise, setRaise] = useState(false);
+  const ago = (min: number) => (min < 1 ? "under a minute" : `${Math.round(min)} min`);
+  return (
+    <div className="dup-card">
+      <div className="small">
+        {link.distance_m} m away, opened {ago(link.minutes_apart)} before this one.
+      </div>
+      <table className="dup-compare">
+        <thead>
+          <tr><th /><th>This case<br />{c.code}</th><th>Other case<br /><button className="dup-link" onClick={() => onOpenCase(link.other_case_id)}>{link.other_code}</button></th></tr>
+        </thead>
+        <tbody>
+          <tr><th>Time</th><td>{clock(c.created_at)}</td><td>{clock(link.other_created_at)}</td></tr>
+          <tr><th>Distance</th><td>-</td><td>{link.distance_m} m</td></tr>
+          <tr><th>What happened</th><td>{c.description || "No description"}</td><td>{link.other_description || "No description"}</td></tr>
+          <tr><th>Caller</th><td>{c.caller_name ?? "unknown"}{c.caller_phone ? `, ${c.caller_phone}` : ""}</td><td>{link.other_caller_name ?? "unknown"}{link.other_caller_phone ? `, ${link.other_caller_phone}` : ""}</td></tr>
+          <tr><th>Status</th><td>{STATUS_LABEL[c.status]} ({c.priority.toLowerCase()})</td><td>{STATUS_LABEL[link.other_status]} ({link.other_priority.toLowerCase()})</td></tr>
+        </tbody>
+      </table>
+      {asking ? (
+        <div className="dup-note">
+          <p className="small">
+            Merge {c.code} into {link.other_code}? {c.code} is closed as a duplicate{c.bike_code || c.ambulance_code ? " and its responder is released" : ""}, and this caller is added to {link.other_code}.
+          </p>
+          {higher && (
+            <label className="small toggle inline">
+              <input type="checkbox" checked={raise} onChange={(e) => setRaise(e.target.checked)} />
+              Also raise {link.other_code} from {link.other_priority.toLowerCase()} to {c.priority.toLowerCase()} (this case was triaged higher)
+            </label>
+          )}
+          <div className="btns">
+            <button className="primary" disabled={busy} onClick={() => onMerge(raise)}>Confirm merge</button>
+            <button disabled={busy} onClick={() => setAsking(false)}>Back</button>
+          </div>
+        </div>
+      ) : (
+        <div className="btns">
+          <button className="primary" disabled={busy} onClick={() => setAsking(true)}>Merge into {link.other_code}</button>
+          <button disabled={busy} onClick={onDismiss}>Not a duplicate</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Keep whichever copy is newer, so a slow fetch can't overwrite a fresher live update. */
 function newer(prev: Case, next: Case): Case {
   return next.updated_at >= prev.updated_at ? next : prev;
 }
 
-export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, alertsVersion, canAck, onAck, onError, onClose }: Props) {
+export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, alertsVersion, canAck, onAck, onError, onClose, onOpenCase }: Props) {
   const [detail, setDetail] = useState<Case>(summary);
   const [busy, setBusy] = useState(false);
   const [hospitalId, setHospitalId] = useState<number | "">(summary.hospital_id ?? "");
@@ -107,7 +166,7 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
   const [history, setHistory] = useState<AlertItem[]>([]);
 
   // Live summary (from the WebSocket) wins when it's newer; the timeline comes from the fetched detail.
-  const c: Case = summary.updated_at > detail.updated_at ? { ...summary, events: detail.events } : detail;
+  const c: Case = summary.updated_at > detail.updated_at ? { ...summary, events: detail.events, duplicate_links: detail.duplicate_links, merged_cases: detail.merged_cases } : detail;
   const setC = useCallback((x: Case) => setDetail((p) => newer(p, x)), []);
   const reload = useCallback(() => api.case(summary.id).then(setC).catch(() => undefined), [summary.id, setC]);
   useEffect(() => {
@@ -150,6 +209,12 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
   const canOverride = can(user, "cases.transition.any");
   const canAct = canTriage || canAssign || canHospital || canHandover || canCloseCase || canOverride;
 
+  const canMerge = can(user, "cases.merge");
+  // A merge answers with the primary case; this case itself is now closed as a duplicate, so reload it.
+  async function mergeInto(l: DuplicateLink, raise: boolean): Promise<Case> {
+    await api.merge(c.id, l.other_case_id, raise);
+    return api.case(c.id);
+  }
   const sla = liveSla(c, now);
   const st: Status = c.status;
   const hid = hospitalId === "" ? undefined : hospitalId;
@@ -206,6 +271,37 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
           {c.hospital_name && <>· 🏥 {c.hospital_name}</>}
         </div>
       </section>
+
+      {c.duplicate_of != null && (
+        <section>
+          <div className="dup-note">
+            Merged as a duplicate of{" "}
+            <button className="dup-link" onClick={() => onOpenCase(c.duplicate_of!)}>{c.duplicate_of_code}</button>. This caller is listed on that case.
+          </div>
+        </section>
+      )}
+
+      {!!c.merged_cases?.length && (
+        <section>
+          <div className="dup-note">
+            Also reported by {c.merged_cases.length} merged {c.merged_cases.length === 1 ? "case" : "cases"}:{" "}
+            {c.merged_cases.map((m, i) => (
+              <span key={m.id}>{i > 0 && ", "}<button className="dup-link" onClick={() => onOpenCase(m.id)}>{m.code}</button></span>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {c.is_active && canMerge && (c.duplicate_links ?? []).some((l) => l.status === "SUGGESTED") && (
+        <section>
+          <h3>Possible duplicate</h3>
+          {(c.duplicate_links ?? []).filter((l) => l.status === "SUGGESTED").map((l) => (
+            <DuplicateCard key={l.id} c={c} link={l} busy={busy} onOpenCase={onOpenCase}
+              onMerge={(raise) => act(() => mergeInto(l, raise))}
+              onDismiss={() => act(async () => { await api.notDuplicate(c.id, l.other_case_id); return api.case(c.id); })} />
+          ))}
+        </section>
+      )}
 
       {c.is_active && (
         <section>
@@ -371,9 +467,15 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
               <li key={`e${item.event.id}`}>
                 <span className="t">{clock(item.at)}</span>
                 <span>
-                  <b>{item.event.from_status === item.event.to_status ? "Update" : STATUS_LABEL[item.event.to_status]}</b>
+                  <b>{EVENT_TITLE[item.event.kind ?? ""] ?? (item.event.from_status === item.event.to_status ? "Update" : STATUS_LABEL[item.event.to_status])}</b>
                   <span className="muted"> · {actorLabel(item.event.actor)}</span>
                   {item.event.note && <div className="small">{item.event.note}</div>}
+                  {item.event.ref_case_id != null && (
+                    <div className="small">
+                      {item.event.kind === "MERGED_INTO" ? "Merged into " : item.event.kind === "ADDITIONAL_CALLER" ? "From case " : "Compared with "}
+                      <button className="dup-link" onClick={() => onOpenCase(item.event.ref_case_id!)}>{item.event.ref_case_code ?? `#${item.event.ref_case_id}`}</button>
+                    </div>
+                  )}
                 </span>
               </li>
             ) : (

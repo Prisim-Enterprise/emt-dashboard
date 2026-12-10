@@ -167,6 +167,8 @@ class SlaRuleIn(BaseModel):
 class DispatchSettingsIn(BaseModel):
     accept_timeout_sec: int | None = Field(default=None, ge=5, le=3600)
     min_bikes_per_area: int | None = Field(default=None, ge=0, le=50)
+    duplicate_radius_m: int | None = Field(default=None, ge=10, le=5000)  # SOS this close to an open case may be a duplicate
+    duplicate_window_min: int | None = Field(default=None, ge=1, le=240)  # ...if they arrived within this many minutes
     auto_reassign: bool | None = None  # after an accept timeout, offer the case to the next nearest responder
 
 
@@ -301,7 +303,7 @@ async def put_sla(priority: Literal["CRITICAL", "HIGH", "NORMAL"], body: SlaRule
 async def put_dispatch(body: DispatchSettingsIn, user: User = Depends(require("rules.manage"))):
     changes = body.model_dump(exclude_none=True)
     if not changes:
-        raise HTTPException(422, "Send accept_timeout_sec, min_bikes_per_area and/or auto_reassign")
+        raise HTTPException(422, "Send at least one dispatch setting")
     if "auto_reassign" in changes:
         changes["auto_reassign"] = 1 if changes["auto_reassign"] else 0  # stored as a number with the other settings
     row = master.set_dispatch_settings(changes, user.actor)

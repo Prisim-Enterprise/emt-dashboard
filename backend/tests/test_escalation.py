@@ -14,6 +14,7 @@ from app.db import conn
 from helpers import SOS, H, case_in_state, fresh_client, responder_ids
 
 CRITICAL_CALL = {**SOS, "source": "CALL", "priority": "CRITICAL"}
+ELSEWHERE = {"lat": 12.9698, "lng": 77.7500, "source": "APP"}   # far from SOS, so it is not a possible duplicate of it
 
 
 def admin():
@@ -329,7 +330,7 @@ def test_alert_messages_reach_only_clients_whose_role_is_a_recipient():
          c.websocket_connect(f"/ws?token={tok('auditor')}") as auditor, \
          c.websocket_connect(f"/ws?token={tok('admin')}") as boss:
         crit = c.post("/api/cases", json=CRITICAL_CALL, headers=H(c, "asha")).json()
-        marker = c.post("/api/cases", json={**SOS, "description": "marker"}, headers=H(c, "asha")).json()   # ordered after the alert
+        marker = c.post("/api/cases", json={**ELSEWHERE, "description": "marker"}, headers=H(c, "asha")).json()   # ordered after the alert
         is_marker = lambda m: m["type"] == "case" and m["case"]["id"] == marker["id"]  # noqa: E731
         got = {name: [m for m in _messages_until(ws, is_marker) if m["type"] == "alert"]
                for name, ws in (("dispatcher", dispatcher), ("operations", operations), ("doctor", doctor), ("auditor", auditor), ("admin", boss))}
@@ -338,7 +339,7 @@ def test_alert_messages_reach_only_clients_whose_role_is_a_recipient():
         assert got["doctor"] == [] and got["auditor"] == [] and got["admin"] == []             # not recipients
 
         run(c, 121)                                                                            # escalation adds ADMIN
-        marker2 = c.post("/api/cases", json={**SOS, "description": "marker 2"}, headers=H(c, "asha")).json()
+        marker2 = c.post("/api/cases", json={**ELSEWHERE, "description": "marker 2"}, headers=H(c, "asha")).json()
         is_marker2 = lambda m: m["type"] == "case" and m["case"]["id"] == marker2["id"]  # noqa: E731
         boss_alerts = [m for m in _messages_until(boss, is_marker2) if m["type"] == "alert"]
         assert [(m["event"], m["alert"]["escalation_level"]) for m in boss_alerts] == [("updated", 1)]

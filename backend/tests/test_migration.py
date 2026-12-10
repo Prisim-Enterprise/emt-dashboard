@@ -111,7 +111,7 @@ def test_old_database_is_upgraded_in_place_without_losing_data(old_db):
         assert "specialties" not in {r[1] for r in old_db.execute("PRAGMA table_info(hospitals)")}
         assert old_db.execute("SELECT COUNT(*) FROM auth_events").fetchone()[0] >= 1
         assert c.get("/api/rules", headers=h).json()["sla"]["HIGH"] == {"assign_min": 2.0, "on_scene_min": 8.0}
-        assert len(c.get("/api/alert-settings", headers=h).json()) == 5
+        assert len(c.get("/api/alert-settings", headers=h).json()) == 6
         assert c.get("/api/users" if False else "/api/admin/users", headers=h).json()[0]["must_change_password"] is False
 
         # The upgraded database accepts the new features.
@@ -167,5 +167,5 @@ def test_the_old_sla_breach_alert_setting_becomes_the_two_new_types():
         assert rows[kind]["enabled"] == 0 and rows[kind]["roles"] == '["AUDITOR"]'      # the admin's choice is kept
     assert rows["ACCEPT_TIMEOUT"]["escalate_after_minutes"] == 2 and rows["ACCEPT_TIMEOUT"]["escalate_to_roles"] == '["OPERATIONS","ADMIN"]'
     db.seed_rules(old)
-    assert set(r for r in rows) | {"NEW_CRITICAL_SOS", "NO_RESPONDER_AVAILABLE"} == {
+    assert set(r for r in rows) | {"NEW_CRITICAL_SOS", "NO_RESPONDER_AVAILABLE", "POSSIBLE_DUPLICATE"} == {
         r[0] for r in old.execute("SELECT alert_type FROM alert_settings")}

@@ -46,6 +46,35 @@ export interface CaseEvent {
   to_status: Status;
   actor: string;
   note: string | null;
+  /** ADDITIONAL_CALLER, MERGED_INTO, NOT_DUPLICATE, ... ; null for ordinary status changes. */
+  kind?: string | null;
+  ref_case_id?: number | null;
+  ref_case_code?: string | null;
+}
+
+export interface DuplicateLink {
+  id: number;
+  other_case_id: number;
+  other_code: string;
+  other_status: Status;
+  other_priority: Priority;
+  other_description: string;
+  other_caller_name: string | null;
+  other_caller_phone: string | null;
+  other_created_at: string;
+  other_source: "APP" | "CALL";
+  distance_m: number;
+  minutes_apart: number;
+  status: "SUGGESTED" | "DISMISSED" | "MERGED";
+  resolved_by: string | null;
+  resolved_at: string | null;
+}
+
+/** An open case near a point, for the phone-call "Same incident?" step. */
+export interface NearbyCase {
+  id: number; code: string; status: Status; priority: Priority; description: string;
+  caller_name: string | null; caller_phone: string | null; created_at: string; source: "APP" | "CALL";
+  distance_m: number; minutes_apart: number;
 }
 
 export interface Case {
@@ -75,6 +104,14 @@ export interface Case {
   is_active: boolean;
   needs_dispatcher: boolean;
   sla: Sla;
+  /** Number of open "possible duplicate of" suggestions on this case. */
+  duplicate_suggestions?: number;
+  duplicate_of?: number | null;
+  duplicate_of_code?: string | null;
+  duplicate_links?: DuplicateLink[];
+  merged_cases?: { id: number; code: string; caller_name: string | null; caller_phone: string | null; description: string; created_at: string }[];
+  /** Set on the response of a merge: the duplicate's priority was higher and the dispatcher may raise the primary's. */
+  priority_offer?: { from: Priority; to: Priority } | null;
   events?: CaseEvent[];
 }
 
@@ -167,7 +204,10 @@ export interface Partner { id: number; name: string; contact: string | null; act
 
 export interface Rules {
   sla: Record<Priority, { assign_min: number; on_scene_min: number }>;
-  dispatch: { accept_timeout_sec: number; min_bikes_per_area: number; auto_reassign: number };
+  dispatch: {
+    accept_timeout_sec: number; min_bikes_per_area: number; auto_reassign: number;
+    duplicate_radius_m: number; duplicate_window_min: number;
+  };
 }
 export interface AlertSetting {
   alert_type: string; enabled: boolean; roles: string[]; escalate_after_minutes: number; escalate_to_roles: string[];
