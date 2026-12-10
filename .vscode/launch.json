@@ -1,0 +1,40 @@
+{
+  // Run and Debug panel (Ctrl+Shift+D), then F5.
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "API (debug)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "uvicorn",
+      "args": ["app.main:app", "--port", "8000"],
+      "cwd": "${workspaceFolder}/backend",
+      "python": "${workspaceFolder}/.venv/Scripts/python.exe",
+      "justMyCode": true
+    },
+    {
+      "name": "Simulator (debug)",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/simulator/simulate.py",
+      "args": ["--speed", "3"],
+      "python": "${workspaceFolder}/.venv/Scripts/python.exe",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Dashboard (debug in Edge)",
+      "type": "msedge",
+      "request": "launch",
+      "url": "http://localhost:5173",
+      "webRoot": "${workspaceFolder}/dashboard",
+      "preLaunchTask": "Run: dashboard"
+    }
+  ],
+  "compounds": [
+    {
+      "name": "Full stack (debug API + dashboard)",
+      "configurations": ["API (debug)", "Dashboard (debug in Edge)"],
+      "stopAll": true
+    }
+  ]
+}

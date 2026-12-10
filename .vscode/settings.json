@@ -1,0 +1,24 @@
+{
+  // Python: use the project venv (pip.exe is blocked on this PC; VS Code runs python -m pip, which works)
+  "python.defaultInterpreterPath": "${workspaceFolder}\\.venv\\Scripts\\python.exe",
+  "python.terminal.activateEnvironment": true,
+  "python.analysis.extraPaths": ["${workspaceFolder}/backend"],
+
+  // Testing panel: runs backend/tests with backend/ as the working folder
+  "python.testing.pytestEnabled": true,
+  "python.testing.unittestEnabled": false,
+  "python.testing.cwd": "${workspaceFolder}/backend",
+  "python.testing.pytestArgs": ["tests"],
+
+  // TypeScript: use the project's version, not VS Code's bundled one
+  "typescript.tsdk": "dashboard/node_modules/typescript/lib",
+
+  "editor.formatOnSave": true,
+  "[python]": { "editor.defaultFormatter": "charliermarsh.ruff", "editor.rulers": [120] },
+  "[typescript][typescriptreact][css][json][jsonc]": { "editor.defaultFormatter": "esbenp.prettier-vscode" },
+  "prettier.printWidth": 120,
+
+  "files.exclude": { "**/__pycache__": true, "**/.pytest_cache": true, "**/*.tsbuildinfo": true },
+  "search.exclude": { "**/node_modules": true, "dashboard/dist": true, ".venv": true },
+  "terminal.integrated.defaultProfile.windows": "PowerShell"
+}

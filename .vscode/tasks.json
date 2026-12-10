@@ -1,0 +1,70 @@
+{
+  // Terminal > Run Task…  (or Ctrl+Shift+P → "Tasks: Run Task")
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Run: everything (API + dashboard + simulator)",
+      "dependsOn": ["Run: API", "Run: dashboard", "Run: simulator"],
+      "problemMatcher": []
+    },
+    {
+      "label": "Run: API",
+      "type": "shell",
+      "command": "& '${workspaceFolder}\\.venv\\Scripts\\python.exe' -m uvicorn app.main:app --app-dir backend --reload --port 8000",
+      "isBackground": true,
+      "presentation": { "group": "run", "panel": "dedicated" },
+      "problemMatcher": {
+        "pattern": { "regexp": "^(ERROR):\\s+(.*)$", "severity": 1, "message": 2 },
+        "background": { "beginsPattern": "Will watch for changes|Started reloader", "endsPattern": "Application startup complete" }
+      }
+    },
+    {
+      "label": "Run: dashboard",
+      "type": "shell",
+      "command": "npm --prefix dashboard run dev",
+      "isBackground": true,
+      "presentation": { "group": "run", "panel": "dedicated" },
+      "problemMatcher": {
+        "pattern": { "regexp": "^(error)\\s+(.*)$", "severity": 1, "message": 2 },
+        "background": { "beginsPattern": "VITE", "endsPattern": "Local:" }
+      }
+    },
+    {
+      "label": "Run: simulator",
+      "type": "shell",
+      "command": "& '${workspaceFolder}\\.venv\\Scripts\\python.exe' -u simulator\\simulate.py --speed 3",
+      "isBackground": true,
+      "presentation": { "group": "run", "panel": "dedicated" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Run: simulator (auto-dispatch demo)",
+      "type": "shell",
+      "command": "& '${workspaceFolder}\\.venv\\Scripts\\python.exe' -u simulator\\simulate.py --auto-dispatch --every 10 --speed 3",
+      "isBackground": true,
+      "presentation": { "panel": "dedicated" },
+      "problemMatcher": []
+    },
+    {
+      "label": "Reset database",
+      "type": "shell",
+      "command": "Invoke-WebRequest -UseBasicParsing -Method Post http://127.0.0.1:8000/api/dev/reset | Select-Object -ExpandProperty Content",
+      "problemMatcher": []
+    },
+    {
+      "label": "Test: backend",
+      "type": "shell",
+      "command": "& '${workspaceFolder}\\.venv\\Scripts\\python.exe' -m pytest -q tests",
+      "options": { "cwd": "${workspaceFolder}\\backend" },
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": []
+    },
+    {
+      "label": "Check: dashboard types + build",
+      "type": "shell",
+      "command": "npm --prefix dashboard run build",
+      "group": { "kind": "build", "isDefault": true },
+      "problemMatcher": ["$tsc"]
+    }
+  ]
+}

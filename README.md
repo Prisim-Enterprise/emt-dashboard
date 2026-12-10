@@ -96,8 +96,4 @@ The production server won't have these limits; PostgreSQL + PostGIS replaces SQL
 
 ## What's next
 
-- Real login and role-based access (Admin, Dispatch, Doctor, Operations, Auditor).
-- Master-data screens (areas/wards, hospitals, fleet, SLA rules).
-- Auto-reassign when a responder doesn't accept in time; escalation alerts.
-- Reports: response times, SLA compliance, TAT per area.
-- PostgreSQL + PostGIS, Redis for live locations, deployment in an India region.
+See [docs/ROADMAP.md](docs/ROADMAP.md) for the full build plan, milestone by milestone.
