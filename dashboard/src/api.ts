@@ -75,6 +75,7 @@ export const api = {
     source: "CALL" | "APP"; priority?: Priority;
   }) => post<Case>("/cases", b),
   triage: (id: number, priority: Priority) => post<Case>(`/cases/${id}/triage`, { priority }),
+  reassign: (id: number) => post<Case>(`/cases/${id}/reassign`),
   assignBike: (id: number, responder_id?: number) => post<Case>(`/cases/${id}/assign-bike`, { responder_id }),
   requestAmbulance: (id: number) => post<Case>(`/cases/${id}/request-ambulance`),
   assignAmbulance: (id: number, responder_id?: number, hospital_id?: number) =>

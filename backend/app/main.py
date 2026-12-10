@@ -264,6 +264,13 @@ async def assign_bike(case_id: int, body: AssignIn, user: User = Depends(require
     return await push_case(svc.assign_bike(case_id, body.responder_id, user.actor))
 
 
+@app.post("/api/cases/{case_id}/reassign")
+async def reassign(case_id: int, user: User = Depends(require("cases.assign"))):
+    """No answer from the assigned responder: record them as tried and offer the case to the next nearest."""
+    before = svc.get_case(case_id, include_events=False)
+    return await push_case_and_released(before, svc.reassign(case_id, user.actor))
+
+
 @app.post("/api/cases/{case_id}/request-ambulance")
 async def request_ambulance(case_id: int, user: User = Depends(require("cases.assign"))):
     return await push_case(svc.request_ambulance(case_id, user.actor))

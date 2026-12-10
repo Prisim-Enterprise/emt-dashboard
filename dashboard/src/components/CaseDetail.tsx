@@ -38,6 +38,8 @@ function SlaBar({ label, value, target, done, breached }: { label: string; value
   );
 }
 
+const TRIED_REASON: Record<string, string> = { DECLINED: "declined", TIMED_OUT: "timed out", NO_ANSWER: "no answer" };
+
 function Candidates({ caseId, type, onAssign }: { caseId: number; type: "BIKE" | "AMBULANCE"; onAssign: (r?: Responder) => void }) {
   const [list, setList] = useState<Responder[] | null>(null);
   useEffect(() => {
@@ -61,7 +63,7 @@ function Candidates({ caseId, type, onAssign }: { caseId: number; type: "BIKE" |
           <span>
             <b>{r.code}</b> <span className="muted">{r.area}</span>
             {r.stale && <span className="warn"> · GPS stale</span>}
-            {r.already_tried && <span className="tried"> · already tried, did not accept</span>}
+            {r.already_tried && <span className="tried"> · already tried: {TRIED_REASON[r.tried_reason ?? ""] ?? "did not accept"}</span>}
           </span>
           <span className="muted">
             {r.distance_km} km · ~{r.eta_min} min
@@ -254,7 +256,7 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
           {st === "BIKE_ASSIGNED" && (
             <>
               <p className="small">Waiting for {c.bike_code} to accept…</p>
-              {canReassign && <button disabled={busy} onClick={() => go("TRIAGED")}>No answer: reassign</button>}
+              {canReassign && <button disabled={busy} onClick={() => act(() => api.reassign(c.id))}>No answer: reassign</button>}
             </>
           )}
 
@@ -288,7 +290,7 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
             <>
               <p className="small">Waiting for {c.ambulance_code} to accept…</p>
               {hospitalPicker}
-              {canReassign && <button disabled={busy} onClick={() => go("AMBULANCE_REQUESTED")}>No answer: reassign</button>}
+              {canReassign && <button disabled={busy} onClick={() => act(() => api.reassign(c.id))}>No answer: reassign</button>}
             </>
           )}
 

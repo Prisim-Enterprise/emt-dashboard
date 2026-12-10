@@ -365,6 +365,7 @@ def migrate(c: sqlite3.Connection) -> None:
         _add_column(c, "responders", "partner_id", "INTEGER REFERENCES ambulance_partners(id)")
         _add_column(c, "responders", "active", "INTEGER NOT NULL DEFAULT 1")
         _add_column(c, "cases", "ward_id", "INTEGER REFERENCES wards(id)")
+        c.execute("UPDATE case_tried_responders SET reason = 'TIMED_OUT' WHERE reason = 'ACCEPT_TIMEOUT'")
         _add_column(c, "alert_settings", "escalate_after_minutes", "REAL NOT NULL DEFAULT 2")
         _add_column(c, "alert_settings", "escalate_to_roles", "TEXT NOT NULL DEFAULT '[\"OPERATIONS\",\"ADMIN\"]'")
         # SLA_BREACH became two alert types (assignment and on-scene): the new rows inherit its settings.

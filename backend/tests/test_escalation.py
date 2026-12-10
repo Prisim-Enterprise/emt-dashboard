@@ -344,3 +344,76 @@ def test_alert_messages_reach_only_clients_whose_role_is_a_recipient():
         assert [(m["event"], m["alert"]["escalation_level"]) for m in boss_alerts] == [("updated", 1)]
         assert [m["alert"]["escalation_level"] for m in _messages_until(dispatcher, is_marker2) if m["type"] == "alert"] == [1]
         assert [m for m in _messages_until(doctor, is_marker2) if m["type"] == "alert"] == []
+
+
+# ---------------------------------------------------------------- declined and no-answer responders are tried too
+
+def _tried(c, case_id):
+    cands = c.get(f"/api/cases/{case_id}/candidates?type=BIKE", headers=H(c, "asha")).json()
+    return {x["id"]: x["tried_reason"] for x in cands if x["already_tried"]}
+
+
+def test_a_bike_that_declines_is_recorded_as_declined_and_never_auto_picked_again():
+    c = admin()
+    first = case_in_state(c, "BIKE_ASSIGNED")
+    cid, bike = first["id"], first["bike_id"]
+    r = c.post(f"/api/cases/{cid}/transition", json={"to": "TRIAGED", "note": "Vehicle fault"}, headers=H(c, first["bike_code"]))
+    assert r.status_code == 200 and r.json()["status"] == "TRIAGED"
+    assert _tried(c, cid) == {bike: "DECLINED"}                                              # flagged, with the reason
+    again = c.post(f"/api/cases/{cid}/assign-bike", json={}, headers=H(c, "asha")).json()    # "nearest" skips the decliner
+    assert again["bike_id"] not in (None, bike)
+    manual = c.post(f"/api/cases/{cid}/transition", json={"to": "TRIAGED"}, headers=H(c, "asha")).json()   # dispatcher override
+    assert manual["status"] == "TRIAGED"
+    assert _tried(c, cid) == {bike: "DECLINED", again["bike_id"]: "NO_ANSWER"}
+
+
+def test_an_ambulance_that_declines_is_recorded_and_skipped():
+    c = admin()
+    first = case_in_state(c, "AMBULANCE_ASSIGNED")
+    cid, amb = first["id"], first["ambulance_id"]
+    r = c.post(f"/api/cases/{cid}/transition", json={"to": "AMBULANCE_REQUESTED"}, headers=H(c, first["ambulance_code"]))
+    assert r.status_code == 200
+    cands = c.get(f"/api/cases/{cid}/candidates?type=AMBULANCE", headers=H(c, "asha")).json()
+    assert [(x["id"], x["tried_reason"]) for x in cands if x["already_tried"]] == [(amb, "DECLINED")]
+    assert c.post(f"/api/cases/{cid}/assign-ambulance", json={}, headers=H(c, "asha")).json()["ambulance_id"] != amb
+
+
+def test_the_dispatchers_no_answer_reassign_withdraws_and_offers_the_next_nearest():
+    c = admin()
+    first = case_in_state(c, "BIKE_ASSIGNED")
+    cid, bike = first["id"], first["bike_id"]
+    r = c.post(f"/api/cases/{cid}/reassign", headers=H(c, "asha"))
+    assert r.status_code == 200
+    after = r.json()
+    assert after["status"] == "BIKE_ASSIGNED" and after["bike_id"] not in (None, bike)
+    withdrawn = [e for e in c.get(f"/api/cases/{cid}", headers=H(c, "admin")).json()["events"] if e["to_status"] == "TRIAGED"][-1]
+    assert withdrawn["actor"] == "dispatcher:asha" and "no answer" in withdrawn["note"]
+    assert _tried(c, cid) == {bike: "NO_ANSWER"}
+    freed = {x["id"]: x for x in c.get("/api/responders", headers=H(c, "admin")).json()}[bike]
+    assert freed["status"] == "AVAILABLE"
+    # only a case that is waiting for an answer can be reassigned
+    assert c.post(f"/api/cases/{cid}/transition", json={"to": "BIKE_EN_ROUTE"}, headers=H(c, after["bike_code"])).status_code == 200
+    assert c.post(f"/api/cases/{cid}/reassign", headers=H(c, "asha")).status_code == 400
+
+
+def test_reassign_with_nobody_left_leaves_the_case_waiting():
+    c = admin()
+    [only] = _only_bikes_available(c, keep=1)
+    first = case_in_state(c, "BIKE_ASSIGNED")
+    assert first["bike_id"] == only
+    r = c.post(f"/api/cases/{first['id']}/reassign", headers=H(c, "asha"))
+    assert r.status_code == 200 and r.json()["status"] == "TRIAGED" and r.json()["bike_id"] is None
+
+
+def test_a_timeout_is_recorded_with_its_own_reason():
+    c = admin()
+    first = case_in_state(c, "BIKE_ASSIGNED")
+    run(c, 61)
+    assert _tried(c, first["id"]) == {first["bike_id"]: "TIMED_OUT"}
+
+
+def test_reassign_needs_the_assign_permission():
+    c = admin()
+    first = case_in_state(c, "BIKE_ASSIGNED")
+    for user in ("vikram", "dr.rao", "auditor", first["bike_code"]):
+        assert c.post(f"/api/cases/{first['id']}/reassign", headers=H(c, user)).status_code == 403, user

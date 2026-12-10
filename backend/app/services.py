@@ -235,12 +235,13 @@ def candidates(case_id: int, responder_type: str, limit: int = 5, skip_tried: bo
     if responder_type not in config.SPEED_KMH:
         raise BadRequest("type must be BIKE or AMBULANCE")
     case = get_case(case_id, include_events=False)
-    tried = tried_responders(case_id)
+    tried = tried_reasons(case_id)
     out = []
     for r in list_responders():
         if r["type"] != responder_type or r["status"] != "AVAILABLE":
             continue
         r["already_tried"] = r["id"] in tried
+        r["tried_reason"] = tried.get(r["id"])  # DECLINED, TIMED_OUT or NO_ANSWER
         if skip_tried and r["already_tried"]:
             continue
         d = haversine_km(case["lat"], case["lng"], r["lat"], r["lng"])
@@ -444,8 +445,32 @@ def transition(case_id: int, target: Status, actor: str, note: str | None = None
     if target == S.PATIENT_PICKED_UP and not case["hospital_id"]:
         raise BadRequest("Choose a destination hospital before pickup")
     with _tx():
+        status = Status(case["status"])
+        if status in _WITHDRAW and target == _WITHDRAW[status][0]:
+            # Going back from an assigned state means this responder is not taking the case: remember it. A responder's own
+            # app declining is DECLINED; anyone else moving it back (a dispatcher override) is NO_ANSWER.
+            _record_tried(case, "DECLINED" if actor.startswith(("bike:", "ambulance:")) else "NO_ANSWER")
         _move(case, target, actor, note)
     return get_case(case_id)
+
+
+def reassign(case_id: int, actor: str) -> dict:
+    """The dispatcher's "no answer: reassign". Withdraws the current assignment (the responder is recorded as NO_ANSWER and
+    released) and offers the case to the next nearest responder that has not been tried. If nobody is left the case waits,
+    back in TRIAGED / AMBULANCE_REQUESTED, and the caller sees that from the returned status."""
+    with _tx():
+        case = get_case(case_id, include_events=False)
+        status = Status(case["status"])
+        if status not in _WITHDRAW:
+            raise BadRequest("Only a case that is waiting for a responder to accept can be reassigned")
+        target, column, role = _WITHDRAW[status]
+        code = get_responder(case[column])["code"]
+        _record_tried(case, "NO_ANSWER")
+        _move(case, target, actor, f"{code}: no answer, reassigning")
+    try:
+        return assign_bike(case_id, None, actor, "Reassigned after no answer") if role == "BIKE" else assign_ambulance(case_id, None, None, actor, "Reassigned after no answer")
+    except Unavailable:
+        return get_case(case_id)
 
 
 def update_location(responder_id: int, lat: float, lng: float) -> dict:
@@ -469,8 +494,28 @@ def set_responder_status(responder_id: int, status: str) -> dict:
 
 # ---------------------------------------------------------------- tried responders, accept timeout, alerts
 
+def tried_reasons(case_id: int) -> dict[int, str]:
+    """Responders that were offered this case and are not to be offered it again, with why: DECLINED (they said no),
+    TIMED_OUT (the accept timeout ran out) or NO_ANSWER (the dispatcher gave up waiting)."""
+    return {r["responder_id"]: r["reason"] for r in _all("SELECT responder_id, reason FROM case_tried_responders WHERE case_id = ?", (case_id,))}
+
+
 def tried_responders(case_id: int) -> set[int]:
-    return {r["responder_id"] for r in _all("SELECT responder_id FROM case_tried_responders WHERE case_id = ?", (case_id,))}
+    return set(tried_reasons(case_id))
+
+
+# Withdrawing an assignment: the state the case goes back to, and which column held the responder.
+_WITHDRAW = {S.BIKE_ASSIGNED: (S.TRIAGED, "bike_id", "BIKE"), S.AMBULANCE_ASSIGNED: (S.AMBULANCE_REQUESTED, "ambulance_id", "AMBULANCE")}
+
+
+def _record_tried(case: dict, reason: str, at: str | None = None) -> None:
+    """Remember the responder currently assigned as tried on this case. Caller manages the transaction."""
+    _, column, _ = _WITHDRAW[Status(case["status"])]
+    if case[column]:
+        conn().execute(
+            "INSERT OR REPLACE INTO case_tried_responders (case_id, responder_id, reason, at) VALUES (?, ?, ?, ?)",
+            (case["id"], case[column], reason, at or now_iso()),
+        )
 
 
 def dispatch_setting(key: str, default: float) -> float:
@@ -498,7 +543,7 @@ def expire_assignment(case_id: int, actor: str, at: str) -> dict | None:
             return None
         code = get_responder(responder_id)["code"]
         conn().execute(
-            "INSERT OR IGNORE INTO case_tried_responders (case_id, responder_id, reason, at) VALUES (?, ?, 'ACCEPT_TIMEOUT', ?)",
+            "INSERT OR REPLACE INTO case_tried_responders (case_id, responder_id, reason, at) VALUES (?, ?, 'TIMED_OUT', ?)",
             (case_id, responder_id, at),
         )
         sec = dispatch_setting("accept_timeout_sec", config.ACCEPT_TIMEOUT_SEC)

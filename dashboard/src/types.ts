@@ -95,6 +95,7 @@ export interface Responder {
   eta_min?: number;
   /** Candidates only: this responder was offered the case and did not accept in time. */
   already_tried?: boolean;
+  tried_reason?: "DECLINED" | "TIMED_OUT" | "NO_ANSWER" | null;
   // fleet details (admin)
   active: number;
   registration_no: string | null;

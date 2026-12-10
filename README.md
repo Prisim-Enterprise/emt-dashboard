@@ -170,7 +170,7 @@ Data model (new and changed tables, see [backend/app/db.py](backend/app/db.py)):
 | `settings` | `accept_timeout_sec`, `min_bikes_per_area`, `auto_reassign` (1 = on) |
 | `alert_settings` | per alert type (`NEW_CRITICAL_SOS`, `ACCEPT_TIMEOUT`, `NO_RESPONDER_AVAILABLE`, `SLA_ASSIGN_BREACH`, `SLA_ON_SCENE_BREACH`): `enabled`, `roles`, `escalate_after_minutes`, `escalate_to_roles`. The old `SLA_BREACH` row is split into the two SLA types on upgrade |
 | `alerts` | `alert_type`, `case_id`, `stage`, `severity`, `message`, `roles` (who may see it now), `created_at`, `acknowledged_by/at`, `resolved_at`, `escalation_level`. Unique per (type, case, stage) |
-| `case_tried_responders` | responders that were offered a case and did not accept in time; automatic assignment skips them for that case |
+| `case_tried_responders` | responders that were offered a case and are not to be offered it again, with `reason`: `DECLINED` (the responder moved it back), `TIMED_OUT` (accept timeout) or `NO_ANSWER` (the dispatcher's "no answer: reassign", or any other move back from an assigned state). Automatic assignment skips them; candidate lists show `already_tried` and `tried_reason` |
 | `users` | + `must_change_password`, `password_changed_at` |
 | `config_audit` | `at`, `actor`, `entity`, `entity_id`, `action`, `before`, `after` |
 
@@ -224,6 +224,7 @@ does four things on every pass, as the actor `system:escalation`:
 | Staff with `alerts.view` | `GET /api/alerts` | Open alerts addressed to your role |
 | Staff with `alerts.view` | `GET /api/cases/{id}/alerts` | Every alert of a case, resolved ones too |
 | Dispatch, operations, admin (`alerts.ack`), only if your role is a recipient | `POST /api/alerts/{id}/acknowledge` | Acknowledge (idempotent; the actor is your login) |
+| Admin, dispatch (`cases.assign`) | `POST /api/cases/{id}/reassign` | "No answer: reassign": record the assigned responder as `NO_ANSWER`, release them, offer the case to the next nearest untried one |
 | Admin, dev only | `POST /api/dev/escalation/run` `{"advance_sec": 90}` | Run one pass now with the clock moved forward (tests and demos) |
 
 The WebSocket message `{"type": "alert", "event": "created|updated|resolved", "alert": {...}}` is sent only to clients whose role is a recipient.
