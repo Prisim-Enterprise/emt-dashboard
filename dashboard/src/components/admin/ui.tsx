@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { ApiError, http } from "../../api";
 
 // Small building blocks shared by the admin screens.
@@ -80,6 +80,28 @@ export function useSubmit(fieldNames: string[] = []): Submit {
   return { busy, error, fields, run, clear: () => { setError(null); setFields({}); } };
 }
 
+/**
+ * Server errors must never be dropped: after each render, any field error that is not on screen
+ * (its input is hidden for this record, or the form has no such field) is returned here so the form can list it.
+ */
+export function useHiddenErrors<T extends HTMLElement>(submit: Submit): { ref: RefObject<T | null>; hidden: string[] } {
+  const ref = useRef<T>(null);
+  const [hidden, setHidden] = useState<string[]>([]);
+  useLayoutEffect(() => {
+    const shown = new Set([...(ref.current?.querySelectorAll(".field-error") ?? [])].map((e) => e.textContent ?? ""));
+    const next = Object.entries(submit.fields).filter(([, msg]) => !shown.has(msg)).map(([k, msg]) => `${k.replaceAll("_", " ")}: ${msg}`);
+    setHidden((prev) => (prev.join("\n") === next.join("\n") ? prev : next));
+  });
+  return { ref, hidden };
+}
+
+/** The form-level box: the general error plus any field error that has no visible input. */
+export function FormErrors({ submit, hidden }: { submit: Submit; hidden: string[] }) {
+  const lines = [...(submit.error ? [submit.error] : []), ...hidden];
+  if (!lines.length) return null;
+  return <div className="login-msg error" role="alert">{lines.map((l) => <div key={l}>{l}</div>)}</div>;
+}
+
 export function FormModal({
   title, onClose, onSubmit, submit, children, saveLabel = "Save", wide,
 }: {
@@ -89,11 +111,12 @@ export function FormModal({
     e.preventDefault();
     onSubmit();
   };
+  const { ref, hidden } = useHiddenErrors<HTMLFormElement>(submit);
   return (
     <Modal title={title} onClose={onClose} wide={wide}>
-      <form className="form" onSubmit={send}>
+      <form className="form" onSubmit={send} ref={ref}>
         {children}
-        {submit.error && <div className="login-msg error" role="alert">{submit.error}</div>}
+        <FormErrors submit={submit} hidden={hidden} />
         <div className="actions">
           <button type="button" onClick={onClose}>Cancel</button>
           <button className="primary" disabled={submit.busy}>{submit.busy ? "Saving…" : saveLabel}</button>

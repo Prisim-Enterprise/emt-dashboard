@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { http } from "../../api";
 import type { AlertSetting, Priority, Rules } from "../../types";
-import { Field, useRemote, useSubmit } from "./ui";
+import { Field, FormErrors, useHiddenErrors, useRemote, useSubmit } from "./ui";
 
 const PRIORITIES: Priority[] = ["CRITICAL", "HIGH", "NORMAL"];
 const STAFF_ROLES = ["ADMIN", "DISPATCH", "OPERATIONS", "DOCTOR", "AUDITOR"];
@@ -48,6 +48,7 @@ function SlaRow({ priority, value, onSaved }: { priority: Priority; value: { ass
   const [scene, setScene] = useState(String(value.on_scene_min));
   const [saved, setSaved] = useState(false);
   const s = useSubmit(["assign_min", "on_scene_min"]);
+  const { ref, hidden } = useHiddenErrors<HTMLTableRowElement>(s);
   useEffect(() => { setAssign(String(value.assign_min)); setScene(String(value.on_scene_min)); }, [value.assign_min, value.on_scene_min]);
   const dirty = Number(assign) !== value.assign_min || Number(scene) !== value.on_scene_min;
   const save = async () => {
@@ -55,13 +56,14 @@ function SlaRow({ priority, value, onSaved }: { priority: Priority; value: { ass
     if (r) { setSaved(true); onSaved(); window.setTimeout(() => setSaved(false), 2500); }
   };
   return (
-    <tr>
+    <tr ref={ref}>
       <td><span className={`prio ${priority}`}>{priority}</span></td>
       <td><Field label="" error={s.fields.assign_min}><input value={assign} onChange={(e) => setAssign(e.target.value)} inputMode="decimal" aria-label={`${priority} assign minutes`} /></Field></td>
-      <td><Field label="" error={s.fields.on_scene_min ?? s.error ?? undefined}><input value={scene} onChange={(e) => setScene(e.target.value)} inputMode="decimal" aria-label={`${priority} on-scene minutes`} /></Field></td>
+      <td><Field label="" error={s.fields.on_scene_min}><input value={scene} onChange={(e) => setScene(e.target.value)} inputMode="decimal" aria-label={`${priority} on-scene minutes`} /></Field></td>
       <td className="row-actions">
         <button className="primary" disabled={!dirty || s.busy} onClick={save}>Save</button>
         {saved && <span className="good small">Saved</span>}
+        <FormErrors submit={s} hidden={hidden} />
       </td>
     </tr>
   );
@@ -72,6 +74,7 @@ function DispatchForm({ value, onSaved }: { value: Rules["dispatch"]; onSaved: (
   const [minBikes, setMinBikes] = useState(String(value.min_bikes_per_area));
   const [saved, setSaved] = useState(false);
   const s = useSubmit(["accept_timeout_sec", "min_bikes_per_area"]);
+  const { ref, hidden } = useHiddenErrors<HTMLElement>(s);
   useEffect(() => { setTimeoutV(String(value.accept_timeout_sec)); setMinBikes(String(value.min_bikes_per_area)); }, [value.accept_timeout_sec, value.min_bikes_per_area]);
   const dirty = Number(timeout) !== value.accept_timeout_sec || Number(minBikes) !== value.min_bikes_per_area;
   const save = async () => {
@@ -79,7 +82,7 @@ function DispatchForm({ value, onSaved }: { value: Rules["dispatch"]; onSaved: (
     if (r) { setSaved(true); onSaved(); window.setTimeout(() => setSaved(false), 2500); }
   };
   return (
-    <section className="card">
+    <section className="card" ref={ref}>
       <h3>Dispatch rules</h3>
       <div className="two narrow">
         <Field label="Responder accept timeout (seconds)" error={s.fields.accept_timeout_sec} hint="5 to 3600">
@@ -89,7 +92,7 @@ function DispatchForm({ value, onSaved }: { value: Rules["dispatch"]; onSaved: (
           <input value={minBikes} onChange={(e) => setMinBikes(e.target.value)} inputMode="numeric" />
         </Field>
       </div>
-      {s.error && <div className="login-msg error">{s.error}</div>}
+      <FormErrors submit={s} hidden={hidden} />
       <div className="row-actions"><button className="primary" disabled={!dirty || s.busy} onClick={save}>Save</button>{saved && <span className="good small">Saved</span>}</div>
     </section>
   );
@@ -100,6 +103,7 @@ function AlertRow({ alert, onSaved }: { alert: AlertSetting; onSaved: () => void
   const [roles, setRoles] = useState<string[]>(alert.roles);
   const [saved, setSaved] = useState(false);
   const s = useSubmit(["roles", "enabled"]);
+  const { ref, hidden } = useHiddenErrors<HTMLDivElement>(s);
   useEffect(() => { setEnabled(alert.enabled); setRoles(alert.roles); }, [alert]);
   const dirty = enabled !== alert.enabled || roles.slice().sort().join() !== alert.roles.slice().sort().join();
   const toggle = (r: string) => setRoles((cur) => (cur.includes(r) ? cur.filter((x) => x !== r) : [...cur, r]));
@@ -108,7 +112,7 @@ function AlertRow({ alert, onSaved }: { alert: AlertSetting; onSaved: () => void
     if (r) { setSaved(true); onSaved(); window.setTimeout(() => setSaved(false), 2500); }
   };
   return (
-    <div className="alert-row">
+    <div className="alert-row" ref={ref}>
       <label className="toggle inline"><input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> <b>{ALERT_LABEL[alert.alert_type] ?? alert.alert_type}</b></label>
       <div className="roles">
         {STAFF_ROLES.map((r) => (
@@ -119,7 +123,7 @@ function AlertRow({ alert, onSaved }: { alert: AlertSetting; onSaved: () => void
         <button className="primary" disabled={!dirty || s.busy} onClick={save}>Save</button>
         {saved && <span className="good small">Saved</span>}
       </div>
-      {(s.error || s.fields.roles) && <div className="field-error">{s.error ?? s.fields.roles}</div>}
+      <FormErrors submit={s} hidden={hidden} />
     </div>
   );
 }

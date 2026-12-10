@@ -104,13 +104,13 @@ export function UsersPage({ me, refresh }: { me: Me; refresh: number }) {
         <ConfirmDialog
           title={`${toggling.active ? "Deactivate" : "Activate"} user`}
           message={toggling.active ? <>Deactivate <b>{toggling.username}</b>? They are signed out at once and cannot sign in until activated again. Their history is kept.</> : <>Activate <b>{toggling.username}</b> again?</>}
-          confirmLabel={toggling.active ? "Deactivate" : "Activate"} danger={toggling.active} busy={tSub.busy} error={tSub.error}
+          confirmLabel={toggling.active ? "Deactivate" : "Activate"} danger={toggling.active} busy={tSub.busy} error={tSub.error ?? Object.values(tSub.fields)[0] ?? null}
           onConfirm={doToggle} onCancel={() => setToggling(null)}
         />
       )}
       {resetting && (
         <ConfirmDialog
-          title="Reset password" confirmLabel="Reset password" danger busy={rSub.busy} error={rSub.error} onConfirm={doReset} onCancel={() => setResetting(null)}
+          title="Reset password" confirmLabel="Reset password" danger busy={rSub.busy} error={rSub.error ?? Object.values(rSub.fields)[0] ?? null} onConfirm={doReset} onCancel={() => setResetting(null)}
           message={<>Reset the password of <b>{resetting.username}</b>? Their current password stops working now. You will get a temporary password to pass on, and they must change it when they sign in.</>}
         />
       )}
