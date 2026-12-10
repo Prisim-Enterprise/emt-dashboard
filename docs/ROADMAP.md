@@ -28,7 +28,7 @@ Build in milestone order; each numbered item is roughly one feature branch.
    - Every endpoint checks the role; the audit actor comes from the login, not the `X-Actor` header.
    - Dashboard: login screen, role-based menus, logout, session expiry.
    - Done when: each role can only do its blueprint actions, and every case event shows a real user.
-2. **Master & configuration screens (Admin)** ⬜
+2. **Master & configuration screens (Admin)** 🟡 (backend done on `feature/master-data`; the dashboard screens are still to do)
    - Bengaluru hierarchy Divisions → Areas → Wards (ward boundaries as polygons).
    - Hospitals, doctors, specialties; bike teams (≥3 per area); ambulance fleet and partner network.
    - SLA rules and alert settings editable in the UI (move constants out of `config.py`).

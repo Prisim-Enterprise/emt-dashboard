@@ -15,12 +15,32 @@ from .permissions import Role
 from .security import hash_password
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS divisions (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
+);
 CREATE TABLE IF NOT EXISTS areas (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,
-    division TEXT NOT NULL,
+    division_id INTEGER NOT NULL REFERENCES divisions(id),
     lat REAL NOT NULL,
-    lng REAL NOT NULL
+    lng REAL NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
+);
+-- boundary is a GeoJSON Polygon / MultiPolygon as text, or NULL while the ward has no outline yet.
+CREATE TABLE IF NOT EXISTS wards (
+    id INTEGER PRIMARY KEY,
+    area_id INTEGER NOT NULL REFERENCES areas(id),
+    name TEXT NOT NULL,
+    number INTEGER NOT NULL UNIQUE,
+    boundary TEXT,
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
+);
+CREATE TABLE IF NOT EXISTS specialties (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
 );
 CREATE TABLE IF NOT EXISTS hospitals (
     id INTEGER PRIMARY KEY,
@@ -29,7 +49,28 @@ CREATE TABLE IF NOT EXISTS hospitals (
     lat REAL NOT NULL,
     lng REAL NOT NULL,
     beds_available INTEGER NOT NULL DEFAULT 0,
-    specialties TEXT NOT NULL DEFAULT ''
+    phone TEXT,
+    partner INTEGER NOT NULL DEFAULT 0 CHECK (partner IN (0, 1)),
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
+);
+CREATE TABLE IF NOT EXISTS hospital_specialties (
+    hospital_id INTEGER NOT NULL REFERENCES hospitals(id),
+    specialty_id INTEGER NOT NULL REFERENCES specialties(id),
+    PRIMARY KEY (hospital_id, specialty_id)
+);
+CREATE TABLE IF NOT EXISTS doctors (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    hospital_id INTEGER NOT NULL REFERENCES hospitals(id),
+    specialty_id INTEGER NOT NULL REFERENCES specialties(id),
+    phone TEXT,
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
+);
+CREATE TABLE IF NOT EXISTS ambulance_partners (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    contact TEXT,
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
 );
 CREATE TABLE IF NOT EXISTS responders (
     id INTEGER PRIMARY KEY,
@@ -40,7 +81,12 @@ CREATE TABLE IF NOT EXISTS responders (
     lng REAL NOT NULL,
     status TEXT NOT NULL DEFAULT 'AVAILABLE' CHECK (status IN ('AVAILABLE', 'BUSY', 'OFFLINE')),
     current_case_id INTEGER REFERENCES cases(id),
-    last_seen TEXT NOT NULL
+    last_seen TEXT NOT NULL,
+    registration_no TEXT,
+    ambulance_level TEXT CHECK (ambulance_level IN ('BLS', 'ALS')),
+    operator TEXT NOT NULL DEFAULT 'OWN' CHECK (operator IN ('OWN', 'PARTNER')),
+    partner_id INTEGER REFERENCES ambulance_partners(id),
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
 );
 CREATE TABLE IF NOT EXISTS cases (
     id INTEGER PRIMARY KEY,
@@ -54,6 +100,7 @@ CREATE TABLE IF NOT EXISTS cases (
     lat REAL NOT NULL,
     lng REAL NOT NULL,
     area_id INTEGER REFERENCES areas(id),
+    ward_id INTEGER REFERENCES wards(id),
     bike_id INTEGER REFERENCES responders(id),
     ambulance_id INTEGER REFERENCES responders(id),
     hospital_id INTEGER REFERENCES hospitals(id),
@@ -72,6 +119,36 @@ CREATE TABLE IF NOT EXISTS case_events (
 );
 CREATE INDEX IF NOT EXISTS ix_cases_status ON cases(status);
 CREATE INDEX IF NOT EXISTS ix_events_case ON case_events(case_id, at);
+
+-- Editable rules, seeded from config.py. One SLA row per priority.
+CREATE TABLE IF NOT EXISTS sla_rules (
+    priority TEXT PRIMARY KEY CHECK (priority IN ('CRITICAL', 'HIGH', 'NORMAL')),
+    assign_min REAL NOT NULL CHECK (assign_min > 0),
+    on_scene_min REAL NOT NULL CHECK (on_scene_min > 0)
+);
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value REAL NOT NULL
+);
+-- roles is a JSON list of staff role names that receive the alert.
+CREATE TABLE IF NOT EXISTS alert_settings (
+    alert_type TEXT PRIMARY KEY,
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+    roles TEXT NOT NULL
+);
+-- Every admin change to master data, rules and users. before / after are JSON; never passwords or hashes.
+-- No foreign keys: the log must outlive the rows it describes.
+CREATE TABLE IF NOT EXISTS config_audit (
+    id INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    entity TEXT NOT NULL,
+    entity_id TEXT,
+    action TEXT NOT NULL,
+    before TEXT,
+    after TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_config_audit_entity ON config_audit(entity, id);
 """
 
 _ROLES_SQL = ", ".join(f"'{r.value}'" for r in Role)
@@ -90,6 +167,8 @@ CREATE TABLE IF NOT EXISTS users (
     locked_until TEXT,
     created_at TEXT NOT NULL,
     last_login_at TEXT,
+    must_change_password INTEGER NOT NULL DEFAULT 0 CHECK (must_change_password IN (0, 1)),
+    password_changed_at TEXT,
     CHECK ((role = 'RESPONDER') = (responder_id IS NOT NULL)),
     CHECK ((role = 'HOSPITAL') = (hospital_id IS NOT NULL))
 );
@@ -130,6 +209,11 @@ HOSPITALS = [
     ("Malleshwaram Memorial (demo)", "Malleshwaram", 13.0060, 77.5700, 3, "Neuro,General"),
     ("Electronic City Care (demo)", "Electronic City", 12.8490, 77.6650, 5, "Trauma,General"),
 ]
+DEMO_PHONE = "080-0000-0000"  # obviously fake; real emergency contacts are entered by an admin
+
+# Demo partner network and the one partner-operated ambulance (placeholder data).
+DEMO_PARTNER = ("Demo Partner Ambulance Network (demo)", "080-0000-0001")
+DEMO_PARTNER_AMBULANCE = "AMB-08"
 
 BIKES_PER_AREA = 3
 AMBULANCE_AREAS = ["Jayanagar", "Koramangala", "Indiranagar", "Whitefield", "Hebbal", "Malleshwaram", "Electronic City", "Yelahanka"]
@@ -163,8 +247,10 @@ def init_db(seed: bool = True) -> None:
     c = conn()
     c.executescript(SCHEMA)
     c.executescript(AUTH_SCHEMA)
+    migrate(c)
     if seed and c.execute("SELECT COUNT(*) FROM areas").fetchone()[0] == 0:
         _seed(c)
+    seed_rules(c)
     # Demo accounts exist only in dev. Outside dev the users table starts empty.
     if seed and config.is_dev() and c.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
         _seed_users(c)
@@ -173,29 +259,126 @@ def init_db(seed: bool = True) -> None:
 def reset_db() -> None:
     c = conn()
     # responders and cases reference each other, so drop with FK checks off.
-    # auth_events is kept: the login log is an audit trail, not demo data.
+    # auth_events is kept: the login log is an audit trail, not demo data. config_audit is cleared because it
+    # describes the demo rows being wiped, and their ids restart from 1 (dev only; production has no reset).
     c.execute("PRAGMA foreign_keys = OFF")
     c.executescript(
         "DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
-        "DROP TABLE IF EXISTS cases; DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS areas;"
+        "DROP TABLE IF EXISTS cases; DROP TABLE IF EXISTS doctors; DROP TABLE IF EXISTS hospital_specialties;"
+        "DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS specialties; DROP TABLE IF EXISTS ambulance_partners;"
+        "DROP TABLE IF EXISTS wards; DROP TABLE IF EXISTS areas; DROP TABLE IF EXISTS divisions;"
+        "DROP TABLE IF EXISTS sla_rules; DROP TABLE IF EXISTS settings; DROP TABLE IF EXISTS alert_settings;"
+        "DROP TABLE IF EXISTS config_audit;"
     )
     c.execute("PRAGMA foreign_keys = ON")
     init_db(seed=True)
+
+
+# ---------------------------------------------------------------- migration of databases made by earlier versions
+
+def _columns(c: sqlite3.Connection, table: str) -> set[str]:
+    return {r[1] for r in c.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def _add_column(c: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+    if column not in _columns(c, table):
+        c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+
+def migrate(c: sqlite3.Connection) -> None:
+    """Bring an older database up to the current shape. Idempotent: safe on every start, and a no-op on a
+    fresh database. Existing rows are kept; text columns that became tables are converted, then dropped."""
+    c.execute("BEGIN")
+    try:
+        # areas.division (text) -> divisions table + areas.division_id
+        if "division" in _columns(c, "areas"):
+            _add_column(c, "areas", "division_id", "INTEGER REFERENCES divisions(id)")
+            c.execute("INSERT OR IGNORE INTO divisions (name) SELECT DISTINCT division FROM areas ORDER BY division")
+            c.execute("UPDATE areas SET division_id = (SELECT d.id FROM divisions d WHERE d.name = areas.division)")
+            c.execute("ALTER TABLE areas DROP COLUMN division")
+        _add_column(c, "areas", "active", "INTEGER NOT NULL DEFAULT 1")
+
+        # hospitals.specialties (comma text) -> specialties + hospital_specialties
+        _add_column(c, "hospitals", "phone", "TEXT")
+        _add_column(c, "hospitals", "partner", "INTEGER NOT NULL DEFAULT 0")
+        _add_column(c, "hospitals", "active", "INTEGER NOT NULL DEFAULT 1")
+        if "specialties" in _columns(c, "hospitals"):
+            for h in c.execute("SELECT id, specialties FROM hospitals").fetchall():
+                for name in {n.strip() for n in (h["specialties"] or "").split(",") if n.strip()}:
+                    c.execute("INSERT OR IGNORE INTO specialties (name) VALUES (?)", (name,))
+                    sid = c.execute("SELECT id FROM specialties WHERE name = ?", (name,)).fetchone()[0]
+                    c.execute("INSERT OR IGNORE INTO hospital_specialties (hospital_id, specialty_id) VALUES (?, ?)", (h["id"], sid))
+            c.execute("ALTER TABLE hospitals DROP COLUMN specialties")
+
+        _add_column(c, "responders", "registration_no", "TEXT")
+        _add_column(c, "responders", "ambulance_level", "TEXT CHECK (ambulance_level IN ('BLS', 'ALS'))")
+        _add_column(c, "responders", "operator", "TEXT NOT NULL DEFAULT 'OWN' CHECK (operator IN ('OWN', 'PARTNER'))")
+        _add_column(c, "responders", "partner_id", "INTEGER REFERENCES ambulance_partners(id)")
+        _add_column(c, "responders", "active", "INTEGER NOT NULL DEFAULT 1")
+        _add_column(c, "cases", "ward_id", "INTEGER REFERENCES wards(id)")
+        _add_column(c, "users", "must_change_password", "INTEGER NOT NULL DEFAULT 0")
+        _add_column(c, "users", "password_changed_at", "TEXT")
+        c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_responders_registration ON responders(registration_no) WHERE registration_no IS NOT NULL")
+        c.execute("CREATE INDEX IF NOT EXISTS ix_wards_area ON wards(area_id)")
+        c.execute("COMMIT")
+    except BaseException:
+        c.execute("ROLLBACK")
+        raise
+
+
+# Alert types and who gets them by default. Item 3 (escalations) reads these; nothing sends alerts yet.
+ALERT_DEFAULTS = {
+    "NEW_CRITICAL_SOS": ["DISPATCH", "OPERATIONS"],
+    "SLA_BREACH": ["DISPATCH", "OPERATIONS"],
+    "NO_RESPONDER_AVAILABLE": ["DISPATCH"],
+    "ACCEPT_TIMEOUT": ["DISPATCH"],
+}
+
+
+def seed_rules(c: sqlite3.Connection) -> None:
+    """Insert the default rules from config.py for anything that is missing. Never overwrites an edit."""
+    import json
+
+    c.execute("BEGIN")
+    for priority in ("CRITICAL", "HIGH", "NORMAL"):
+        c.execute(
+            "INSERT OR IGNORE INTO sla_rules (priority, assign_min, on_scene_min) VALUES (?, ?, ?)",
+            (priority, config.SLA_ASSIGN_MIN, config.SLA_ON_SCENE_MIN),
+        )
+    for key, value in (("accept_timeout_sec", config.ACCEPT_TIMEOUT_SEC), ("min_bikes_per_area", config.MIN_BIKES_PER_AREA)):
+        c.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (key, value))
+    for alert_type, roles in ALERT_DEFAULTS.items():
+        c.execute(
+            "INSERT OR IGNORE INTO alert_settings (alert_type, enabled, roles) VALUES (?, 1, ?)",
+            (alert_type, json.dumps(roles)),
+        )
+    c.execute("COMMIT")
 
 
 def _seed(c: sqlite3.Connection) -> None:
     rnd = random.Random(42)
     ts = now_iso()
     c.execute("BEGIN")
+    division_ids = {}
+    for name in dict.fromkeys(d for _, d, _, _ in AREAS):
+        division_ids[name] = c.execute("INSERT INTO divisions (name) VALUES (?)", (name,)).lastrowid
     area_ids = {}
     for name, division, lat, lng in AREAS:
-        cur = c.execute("INSERT INTO areas (name, division, lat, lng) VALUES (?, ?, ?, ?)", (name, division, lat, lng))
-        area_ids[name] = (cur.lastrowid, lat, lng)
-    for name, area, lat, lng, beds, spec in HOSPITALS:
-        c.execute(
-            "INSERT INTO hospitals (name, area_id, lat, lng, beds_available, specialties) VALUES (?, ?, ?, ?, ?, ?)",
-            (name, area_ids[area][0], lat, lng, beds, spec),
+        cur = c.execute(
+            "INSERT INTO areas (name, division_id, lat, lng) VALUES (?, ?, ?, ?)", (name, division_ids[division], lat, lng)
         )
+        area_ids[name] = (cur.lastrowid, lat, lng)
+    specialty_ids: dict[str, int] = {}
+    for name, area, lat, lng, beds, spec in HOSPITALS:
+        hid = c.execute(
+            "INSERT INTO hospitals (name, area_id, lat, lng, beds_available, phone) VALUES (?, ?, ?, ?, ?, ?)",
+            (name, area_ids[area][0], lat, lng, beds, DEMO_PHONE),
+        ).lastrowid
+        for sp in spec.split(","):
+            if sp not in specialty_ids:
+                specialty_ids[sp] = c.execute("INSERT INTO specialties (name) VALUES (?)", (sp,)).lastrowid
+            c.execute("INSERT INTO hospital_specialties (hospital_id, specialty_id) VALUES (?, ?)", (hid, specialty_ids[sp]))
+    partner_id = c.execute("INSERT INTO ambulance_partners (name, contact) VALUES (?, ?)", DEMO_PARTNER).lastrowid
     for name, (aid, lat, lng) in area_ids.items():
         prefix = "".join(w[0] for w in name.split()).upper() if " " in name else name[:3].upper()
         for i in range(1, BIKES_PER_AREA + 1):
@@ -205,9 +388,16 @@ def _seed(c: sqlite3.Connection) -> None:
             )
     for i, name in enumerate(AMBULANCE_AREAS, start=1):
         aid, lat, lng = area_ids[name]
+        code = f"AMB-{i:02d}"
+        partner = code == DEMO_PARTNER_AMBULANCE
         c.execute(
-            "INSERT INTO responders (code, type, area_id, lat, lng, last_seen) VALUES (?, 'AMBULANCE', ?, ?, ?, ?)",
-            (f"AMB-{i:02d}", aid, lat + rnd.uniform(-0.006, 0.006), lng + rnd.uniform(-0.006, 0.006), ts),
+            "INSERT INTO responders (code, type, area_id, lat, lng, last_seen, registration_no, ambulance_level, "
+            "operator, partner_id) VALUES (?, 'AMBULANCE', ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                code, aid, lat + rnd.uniform(-0.006, 0.006), lng + rnd.uniform(-0.006, 0.006), ts,
+                f"KA-00-DEMO-{i:04d}", "ALS" if i % 2 else "BLS", "PARTNER" if partner else "OWN",
+                partner_id if partner else None,
+            ),
         )
     c.execute("COMMIT")
 

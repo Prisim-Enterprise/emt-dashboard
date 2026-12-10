@@ -92,7 +92,17 @@ export async function login(username: string, password: string): Promise<void> {
   if (res.status >= 500) throw new LoginError("The server is not responding. Try again shortly.", "network");
   if (!res.ok) throw new LoginError(typeof body.detail === "string" ? body.detail : `Sign-in failed (${res.status}).`);
 
-  const { access_token, expires_at, user } = body as { access_token: string; expires_at: string; user: Me };
+  const { access_token, expires_at, user, must_change_password } = body as {
+    access_token: string; expires_at: string; user: Me; must_change_password?: boolean;
+  };
+  if (must_change_password) {
+    // An admin reset this password. The server refuses everything else until it is changed, and the
+    // change-password screen is not built yet, so say so instead of showing a dashboard full of errors.
+    throw new LoginError(
+      "Your password was reset and must be changed first. Change it with POST /api/me/password (the dashboard screen for this is not built yet).",
+      "other",
+    );
+  }
   if (DEVICE_ROLES.includes(user.role)) {
     // The token is simply dropped; nothing is stored.
     throw new LoginError("This account is for the field app. It can't be used in the dashboard.", "field-app");

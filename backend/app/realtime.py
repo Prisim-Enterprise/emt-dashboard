@@ -17,6 +17,9 @@ MESSAGE_PERMISSION: dict[str, str | None] = {
     "responder": "ops.view",
     "stats": "ops.view",
     "reset": None,
+    # Master data or rules changed; carries only {entity, action, id}, so any staff dashboard may receive it
+    # and re-fetch what it shows (hospitals, responders, areas ...).
+    "config": "cases.view",
 }
 WS_CLOSE_UNAUTHORIZED = 4401  # missing, bad or expired token
 WS_CLOSE_FORBIDDEN = 4403     # valid token, but this role may not use the live feed

@@ -5,12 +5,17 @@ from pathlib import Path
 
 DB_PATH = Path(os.environ.get("EMT_DB_PATH", Path(__file__).resolve().parent.parent / "emt.db"))
 
+# DEFAULTS. These only seed the database (sla_rules / settings tables) the first time it is created;
+# after that the rules are edited through the admin API and read from the database.
 # SLA targets in minutes. Placeholders: confirm the real numbers with operations.
 SLA_ASSIGN_MIN = float(os.environ.get("EMT_SLA_ASSIGN_MIN", 2))      # SOS received -> responder assigned
 SLA_ON_SCENE_MIN = float(os.environ.get("EMT_SLA_ON_SCENE_MIN", 8))  # SOS received -> first responder on scene
 
 # Minimum available bikes per area before the dashboard flags a coverage gap.
 MIN_BIKES_PER_AREA = int(os.environ.get("EMT_MIN_BIKES_PER_AREA", 3))
+
+# A dispatched responder who has not accepted within this many seconds counts as "no answer" (placeholder).
+ACCEPT_TIMEOUT_SEC = int(os.environ.get("EMT_ACCEPT_TIMEOUT_SEC", 60))
 
 # Average city speeds used for straight-line ETA estimates.
 # Production should use a road-routing ETA (Google / Ola Maps), not straight-line distance.
@@ -34,6 +39,9 @@ def is_dev() -> bool:
 
 JWT_SECRET_FILE = Path(__file__).resolve().parent.parent / ".jwt_secret"  # dev only; git-ignored
 TOKEN_TTL_HOURS = 12
+
+MIN_PASSWORD_LEN = 12  # new passwords (CLI, password change)
+USERNAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{2,79}$"
 
 MAX_FAILED_LOGINS = 5   # consecutive wrong passwords before the account locks
 LOCKOUT_MINUTES = 5

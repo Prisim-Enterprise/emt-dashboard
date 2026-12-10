@@ -11,6 +11,7 @@ from functools import cache
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from . import config
 from . import services as svc
 from .permissions import Role, has_permission, permissions_of
 from .security import hash_password, make_token, read_token, verify_password
@@ -38,6 +39,7 @@ class User:
     responder_id: int | None
     hospital_id: int | None
     actor: str  # what the audit trail records, e.g. "dispatcher:asha" or "bike:B-JAY-1"
+    must_change_password: bool = False  # set by an admin reset: only /me and /me/password work until it is changed
 
     def can(self, permission: str) -> bool:
         return has_permission(self.role, permission)
@@ -51,6 +53,7 @@ class User:
             "responder_id": self.responder_id,
             "hospital_id": self.hospital_id,
             "actor": self.actor,
+            "must_change_password": self.must_change_password,
             "permissions": permissions_of(self.role),
         }
 
@@ -61,7 +64,10 @@ def _to_user(row: dict) -> User:
         actor = f"{'bike' if row['responder_type'] == 'BIKE' else 'ambulance'}:{row['responder_code']}"
     else:
         actor = f"{_KIND[role]}:{row['username']}"
-    return User(row["id"], row["username"], row["display_name"], role, row["responder_id"], row["hospital_id"], actor)
+    return User(
+        row["id"], row["username"], row["display_name"], role, row["responder_id"], row["hospital_id"], actor,
+        bool(row["must_change_password"]),
+    )
 
 
 # ---------------------------------------------------------------- request guards
@@ -84,11 +90,22 @@ def user_from_token(token: str | None) -> tuple[User, datetime] | None:
     return _to_user(row), parsed[1]
 
 
-async def current_user(creds: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> User:
+async def current_user_any(creds: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> User:
+    """The signed-in user, even if they still have to change a temporary password."""
     found = user_from_token(creds.credentials if creds else None)
     if not found:
         raise _unauthorized("Not authenticated" if creds is None else "Invalid or expired token")
     return found[0]
+
+
+MUST_CHANGE = "You must change your temporary password before continuing"
+
+
+async def current_user(user: User = Depends(current_user_any)) -> User:
+    """The signed-in user. A user with a temporary password is refused everywhere except /me and /me/password."""
+    if user.must_change_password:
+        raise HTTPException(403, MUST_CHANGE, headers={"X-Must-Change-Password": "1"})
+    return user
 
 
 def require(*permissions: str):
@@ -221,5 +238,30 @@ async def login(username: str, password: str, ip: str | None) -> dict:
         "access_token": token,
         "token_type": "bearer",
         "expires_at": expires.astimezone(timezone.utc).isoformat(timespec="milliseconds"),
+        "must_change_password": bool(user["must_change_password"]),
         "user": _to_user(user).public(),
     }
+
+PASSWORD_TOO_SHORT = f"The new password must be at least {config.MIN_PASSWORD_LEN} characters"
+
+
+async def change_password(user: User, current_password: str, new_password: str, ip: str | None) -> dict:
+    """Self-service change. Checks the current password (same lockout rules as login), then clears the
+    must-change flag. Returns the refreshed user."""
+    row = svc.get_user(user.id)
+    if svc.lock_seconds_left(row):
+        raise _locked(row, ip)
+    ok = await asyncio.to_thread(verify_password, current_password, row["password_hash"])
+    if not ok:
+        just_locked = svc.register_login_failure(user.id)
+        svc.record_auth_event(user.username, user.id, False, "PASSWORD_CHANGE_BAD_CURRENT", ip)
+        if just_locked:
+            raise _locked(svc.get_user(user.id), ip)
+        raise HTTPException(400, "The current password is wrong")
+    if len(new_password) < config.MIN_PASSWORD_LEN:
+        raise HTTPException(400, PASSWORD_TOO_SHORT)
+    if new_password == current_password:
+        raise HTTPException(400, "The new password must be different from the current one")
+    svc.set_password(user.id, await asyncio.to_thread(hash_password, new_password), must_change=False)
+    svc.record_auth_event(user.username, user.id, True, "PASSWORD_CHANGED", ip)
+    return _to_user(svc.get_user(user.id)).public()

@@ -13,12 +13,13 @@ import getpass
 import re
 import sys
 
+from . import config
 from . import services as svc
 from .db import init_db
 from .permissions import DEVICE_ROLES, Role
 from .security import hash_password
 
-MIN_PASSWORD_LEN = 12
+MIN_PASSWORD_LEN = config.MIN_PASSWORD_LEN
 USERNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,79}$")
 
 

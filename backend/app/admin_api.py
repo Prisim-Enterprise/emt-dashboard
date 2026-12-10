@@ -1,0 +1,352 @@
+"""Admin and configuration endpoints: master data, rules, alert settings, users and the change log.
+
+Reads need `master.view`; every write needs an ADMIN-only permission (`master.manage`, `rules.manage`,
+`users.manage`). Each write is stored with its audit row by master.py, then announced to open dashboards with a
+"config" WebSocket message so they can refresh the lists they show.
+"""
+
+import asyncio
+import secrets
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from . import master, config
+from . import services as svc
+from .auth import User, require
+from .realtime import hub
+from .security import hash_password
+
+router = APIRouter()
+
+LAT = dict(ge=12.70, le=13.25)
+LNG = dict(ge=77.30, le=77.90)
+Name = Field(min_length=1, max_length=120)
+Phone = Field(default=None, max_length=20)
+
+STAFF = Literal["ADMIN", "DISPATCH", "OPERATIONS", "DOCTOR", "AUDITOR"]
+NULLABLE = {"phone", "contact", "registration_no", "boundary"}  # may be cleared by sending null; others may not
+
+view = require("master.view")
+manage = require("master.manage")
+
+
+async def changed(entity: str, action: str, row_id=None) -> None:
+    """Tell every open dashboard that master data or rules changed, and refresh the numbers derived from them."""
+    await hub.broadcast({"type": "config", "entity": entity, "action": action, "id": row_id})
+    await hub.broadcast({"type": "stats", "stats": svc.stats()})
+
+
+def _out(row: dict, warnings: list[str]) -> dict:
+    return {**row, "warnings": warnings}
+
+
+def _changes(body: BaseModel) -> dict:
+    changes = body.model_dump(exclude_unset=True)
+    for key, value in changes.items():
+        if value is None and key not in NULLABLE:
+            raise HTTPException(422, f"{key} cannot be null")
+    return changes
+
+
+# ---------------------------------------------------------------- request models
+
+class DivisionIn(BaseModel):
+    name: str = Name
+
+
+class DivisionPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+
+
+class AreaIn(BaseModel):
+    name: str = Name
+    division_id: int
+    lat: float = Field(**LAT)
+    lng: float = Field(**LNG)
+
+
+class AreaPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    division_id: int | None = None
+    lat: float | None = Field(default=None, **LAT)
+    lng: float | None = Field(default=None, **LNG)
+
+
+class WardIn(BaseModel):
+    area_id: int
+    name: str = Name
+    number: int = Field(ge=1, le=9999)
+    boundary: dict | None = None  # GeoJSON Polygon / MultiPolygon, coordinates as [longitude, latitude]
+
+
+class WardPatch(BaseModel):
+    area_id: int | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    number: int | None = Field(default=None, ge=1, le=9999)
+    boundary: dict | None = None
+
+
+class SpecialtyIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+
+class HospitalIn(BaseModel):
+    name: str = Name
+    area_id: int
+    lat: float = Field(**LAT)
+    lng: float = Field(**LNG)
+    beds_available: int = Field(default=0, ge=0, le=100000)
+    phone: str | None = Phone  # emergency contact
+    partner: bool = False
+    specialty_ids: list[int] = Field(default_factory=list, max_length=50)
+
+
+class HospitalPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    area_id: int | None = None
+    lat: float | None = Field(default=None, **LAT)
+    lng: float | None = Field(default=None, **LNG)
+    beds_available: int | None = Field(default=None, ge=0, le=100000)
+    phone: str | None = Phone
+    partner: bool | None = None
+    specialty_ids: list[int] | None = Field(default=None, max_length=50)
+
+
+class DoctorIn(BaseModel):
+    name: str = Name
+    hospital_id: int
+    specialty_id: int
+    phone: str | None = Phone
+
+
+class DoctorPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    hospital_id: int | None = None
+    specialty_id: int | None = None
+    phone: str | None = Phone
+
+
+class PartnerIn(BaseModel):
+    name: str = Name
+    contact: str | None = Field(default=None, max_length=120)
+
+
+class PartnerPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    contact: str | None = Field(default=None, max_length=120)
+
+
+class ResponderIn(BaseModel):
+    type: Literal["BIKE", "AMBULANCE"]
+    code: str = Field(min_length=2, max_length=20, pattern=r"^[A-Za-z0-9][A-Za-z0-9-]*$")
+    area_id: int
+    registration_no: str | None = Field(default=None, max_length=20)
+    ambulance_level: Literal["BLS", "ALS"] | None = None  # ambulances only
+    operator: Literal["OWN", "PARTNER"] = "OWN"            # ambulances only
+    partner_id: int | None = None
+    lat: float | None = Field(default=None, **LAT)
+    lng: float | None = Field(default=None, **LNG)
+
+
+class ResponderPatch(BaseModel):
+    code: str | None = Field(default=None, min_length=2, max_length=20, pattern=r"^[A-Za-z0-9][A-Za-z0-9-]*$")
+    area_id: int | None = None
+    registration_no: str | None = Field(default=None, max_length=20)
+    ambulance_level: Literal["BLS", "ALS"] | None = None
+    operator: Literal["OWN", "PARTNER"] | None = None
+    partner_id: int | None = None
+
+
+class SlaRuleIn(BaseModel):
+    assign_min: float = Field(gt=0, le=1440)    # SOS received -> responder assigned
+    on_scene_min: float = Field(gt=0, le=1440)  # SOS received -> first responder on scene
+
+
+class DispatchSettingsIn(BaseModel):
+    accept_timeout_sec: int | None = Field(default=None, ge=5, le=3600)
+    min_bikes_per_area: int | None = Field(default=None, ge=0, le=50)
+
+
+class AlertSettingIn(BaseModel):
+    enabled: bool
+    roles: list[STAFF] = Field(default_factory=list)
+
+
+class UserIn(BaseModel):
+    username: str = Field(pattern=config.USERNAME_PATTERN)
+    display_name: str = Name
+    role: STAFF
+    password: str | None = Field(default=None, min_length=config.MIN_PASSWORD_LEN, max_length=256)  # omit to generate one
+
+
+class UserPatch(BaseModel):
+    role: STAFF | None = None
+    display_name: str | None = Field(default=None, min_length=1, max_length=120)
+
+
+# ---------------------------------------------------------------- reads
+
+@router.get("/api/divisions")
+async def divisions(include_inactive: bool = False, _: User = Depends(view)):
+    return master.list_divisions(include_inactive)
+
+
+@router.get("/api/wards")
+async def wards(area_id: int | None = None, include_inactive: bool = False, _: User = Depends(view)):
+    return master.list_wards(include_inactive, area_id)
+
+
+@router.get("/api/specialties")
+async def specialties(include_inactive: bool = False, _: User = Depends(view)):
+    return master.list_specialties(include_inactive)
+
+
+@router.get("/api/doctors")
+async def doctors(hospital_id: int | None = None, include_inactive: bool = False, _: User = Depends(view)):
+    return master.list_doctors(include_inactive, hospital_id)
+
+
+@router.get("/api/partners")
+async def partners(include_inactive: bool = False, _: User = Depends(view)):
+    return master.list_partners(include_inactive)
+
+
+@router.get("/api/rules")
+async def rules(_: User = Depends(view)):
+    return svc.load_rules()
+
+
+@router.get("/api/alert-settings")
+async def alert_settings(_: User = Depends(view)):
+    return master.list_alert_settings()
+
+
+@router.get("/api/admin/audit")
+async def audit_log(
+    entity: str | None = None,
+    entity_id: str | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    _: User = Depends(require("config.audit_view")),
+):
+    return master.list_audit(entity, entity_id, limit)
+
+
+# ---------------------------------------------------------------- master data writes
+
+def _crud(path: str, spec: master.Spec, create_model, patch_model, create_fn=None, update_fn=None, active_fn=None) -> None:
+    """Register POST /api/admin/<path>, PATCH /{id}, POST /{id}/deactivate and /{id}/activate for one entity."""
+    entity = spec.entity
+    create_fn = create_fn or (lambda values, actor: master.create(spec, values, actor))
+    update_fn = update_fn or (lambda row_id, changes, actor: master.update(spec, row_id, changes, actor))
+    active_fn = active_fn or (lambda row_id, active, actor: master.set_active(spec, row_id, active, actor))
+
+    async def create(body: create_model, user: User = Depends(manage)):
+        row, warnings = create_fn(body.model_dump(), user.actor)
+        await changed(entity, "create", row["id"])
+        return _out(row, warnings)
+
+    async def patch(row_id: int, body: patch_model, user: User = Depends(manage)):
+        row, warnings = update_fn(row_id, _changes(body), user.actor)
+        await changed(entity, "update", row_id)
+        return _out(row, warnings)
+
+    async def deactivate(row_id: int, user: User = Depends(manage)):
+        row, warnings = active_fn(row_id, False, user.actor)
+        await changed(entity, "deactivate", row_id)
+        return _out(row, warnings)
+
+    async def activate(row_id: int, user: User = Depends(manage)):
+        row, warnings = active_fn(row_id, True, user.actor)
+        await changed(entity, "activate", row_id)
+        return _out(row, warnings)
+
+    base = f"/api/admin/{path}"
+    router.add_api_route(base, create, methods=["POST"], status_code=201, name=f"create_{entity}")
+    router.add_api_route(base + "/{row_id}", patch, methods=["PATCH"], name=f"update_{entity}")
+    router.add_api_route(base + "/{row_id}/deactivate", deactivate, methods=["POST"], name=f"deactivate_{entity}")
+    router.add_api_route(base + "/{row_id}/activate", activate, methods=["POST"], name=f"activate_{entity}")
+
+
+_crud("divisions", master.DIVISION, DivisionIn, DivisionPatch)
+_crud("areas", master.AREA, AreaIn, AreaPatch)
+_crud("wards", master.WARD, WardIn, WardPatch)
+_crud("specialties", master.SPECIALTY, SpecialtyIn, SpecialtyIn)
+_crud("hospitals", master.HOSPITAL, HospitalIn, HospitalPatch)
+_crud("doctors", master.DOCTOR, DoctorIn, DoctorPatch)
+_crud("partners", master.PARTNER, PartnerIn, PartnerPatch)
+_crud(
+    "responders", master.RESPONDER, ResponderIn, ResponderPatch,
+    create_fn=master.create_responder, update_fn=master.update_responder, active_fn=master.set_responder_active,
+)
+
+
+# ---------------------------------------------------------------- rules and alert settings
+
+@router.put("/api/admin/rules/sla/{priority}")
+async def put_sla(priority: Literal["CRITICAL", "HIGH", "NORMAL"], body: SlaRuleIn, user: User = Depends(require("rules.manage"))):
+    row = master.set_sla_rule(priority, body.assign_min, body.on_scene_min, user.actor)
+    await changed("sla_rule", "update", priority)
+    return row
+
+
+@router.put("/api/admin/rules/dispatch")
+async def put_dispatch(body: DispatchSettingsIn, user: User = Depends(require("rules.manage"))):
+    changes = body.model_dump(exclude_none=True)
+    if not changes:
+        raise HTTPException(422, "Send accept_timeout_sec and/or min_bikes_per_area")
+    row = master.set_dispatch_settings(changes, user.actor)
+    await changed("dispatch_settings", "update")
+    return row
+
+
+@router.put("/api/admin/alert-settings/{alert_type}")
+async def put_alert(alert_type: str, body: AlertSettingIn, user: User = Depends(require("rules.manage"))):
+    row = master.set_alert_setting(alert_type, body.enabled, list(body.roles), user.actor)
+    await changed("alert_setting", "update", alert_type)
+    return row
+
+
+# ---------------------------------------------------------------- users
+
+users_manage = require("users.manage")
+
+
+@router.get("/api/admin/users")
+async def list_users(_: User = Depends(users_manage)):
+    return master.list_users()
+
+
+@router.post("/api/admin/users", status_code=201)
+async def create_user(body: UserIn, user: User = Depends(users_manage)):
+    """Creates a staff account with a temporary password the person must change at first sign-in. If no
+    password is sent, one is generated and shown once in `temporary_password`."""
+    password = body.password or secrets.token_urlsafe(12)
+    pw_hash = await asyncio.to_thread(hash_password, password)
+    created = master.create_staff_user(body.username, body.display_name, body.role, pw_hash, user.actor)
+    return {**created, **({"temporary_password": password} if body.password is None else {})}
+
+
+@router.patch("/api/admin/users/{user_id}")
+async def patch_user(user_id: int, body: UserPatch, user: User = Depends(users_manage)):
+    return master.update_user(user_id, _changes(body), user.actor)
+
+
+@router.post("/api/admin/users/{user_id}/deactivate")
+async def deactivate_user(user_id: int, user: User = Depends(users_manage)):
+    return master.set_user_active(user_id, False, user.id, user.actor)
+
+
+@router.post("/api/admin/users/{user_id}/activate")
+async def activate_user(user_id: int, user: User = Depends(users_manage)):
+    return master.set_user_active(user_id, True, user.id, user.actor)
+
+
+@router.post("/api/admin/users/{user_id}/reset-password")
+async def reset_password(user_id: int, user: User = Depends(users_manage)):
+    """Sets a generated temporary password (shown once) and forces a change at the next sign-in."""
+    password = secrets.token_urlsafe(12)
+    pw_hash = await asyncio.to_thread(hash_password, password)
+    updated = master.reset_user_password(user_id, pw_hash, user.actor)
+    return {"user": updated, "temporary_password": password}

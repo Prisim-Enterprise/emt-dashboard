@@ -144,6 +144,56 @@ only from the permission list in `GET /api/me`; the server still enforces every 
 | DOCTOR | Case queue, case markers, case details | Nothing (read only); no KPI bar, no fleet layer |
 | AUDITOR | Everything | Nothing (read only) |
 
+## Master data, rules and user administration (backend)
+
+All writes are **ADMIN only** and every one is stored in `config_audit` (who, when, entity, before and after as
+JSON; never passwords or hashes). Nothing is hard-deleted: master data is **deactivated**
+(`POST .../{id}/deactivate`, `.../activate`). Deactivated hospitals and responders are left out of candidates and
+automatic assignment and cannot be picked by hand, but old cases keep showing them. Every change is announced to
+open dashboards as a WebSocket message `{"type": "config", "entity": ..., "action": ..., "id": ...}` so they can
+re-fetch hospitals, responders and areas. Lists hide inactive rows unless `?include_inactive=true` (needs `master.view`).
+
+Data model (new and changed tables, see [backend/app/db.py](backend/app/db.py)):
+
+| Table | Key fields |
+|---|---|
+| `divisions` | `name` (unique), `active` |
+| `areas` | `name`, `division_id`, `lat`, `lng`, `active` (was a `division` text column; migrated) |
+| `wards` | `area_id`, `name`, `number` (unique), `boundary` (GeoJSON Polygon / MultiPolygon, `[lng, lat]`, optional), `active` |
+| `specialties`, `hospital_specialties` | proper tables instead of the old comma text; the API still returns `specialties` as a comma string plus `specialty_list` |
+| `hospitals` | + `phone` (emergency contact), `partner`, `active`; `beds_available` |
+| `doctors` | `name`, `hospital_id`, `specialty_id`, `phone`, `active` |
+| `ambulance_partners` | `name`, `contact`, `active` |
+| `responders` | + `registration_no` (unique), `ambulance_level` (BLS/ALS), `operator` (OWN/PARTNER), `partner_id`, `active` |
+| `cases` | + `ward_id` (ward by polygon containment when wards have boundaries, otherwise nearest area centre) |
+| `sla_rules` | per priority: `assign_min`, `on_scene_min` (seeded from `config.py`) |
+| `settings` | `accept_timeout_sec`, `min_bikes_per_area` |
+| `alert_settings` | per alert type (`NEW_CRITICAL_SOS`, `SLA_BREACH`, `NO_RESPONDER_AVAILABLE`, `ACCEPT_TIMEOUT`): `enabled`, `roles`. Stored and served only; escalations (roadmap item 3) will use it |
+| `users` | + `must_change_password`, `password_changed_at` |
+| `config_audit` | `at`, `actor`, `entity`, `entity_id`, `action`, `before`, `after` |
+
+An existing database is upgraded in place at start-up (idempotent, in one transaction): `areas.division` becomes
+`divisions` rows, `hospitals.specialties` becomes specialty rows, new columns get defaults, rules are seeded. No data is lost.
+
+| Who | Call | Purpose |
+|---|---|---|
+| Admin, dispatch, operations, auditor (`master.view`) | `GET /api/divisions`, `/api/wards?area_id=`, `/api/specialties`, `/api/doctors?hospital_id=`, `/api/partners` | Master data lists |
+| same | `GET /api/rules`, `GET /api/alert-settings` | SLA per priority and dispatch settings; alert settings |
+| same | `GET /api/areas`, `/api/hospitals`, `/api/responders` with `?include_inactive=true` | Include deactivated records |
+| Admin (`master.manage`) | `POST /api/admin/{divisions,areas,wards,specialties,hospitals,doctors,partners,responders}`, `PATCH .../{id}`, `POST .../{id}/deactivate`, `POST .../{id}/activate` | Create, edit, deactivate. Responses carry `warnings` (for example an area dropping below the minimum bikes: warned, never blocked). A BUSY responder cannot be deactivated (409) |
+| Admin (`rules.manage`) | `PUT /api/admin/rules/sla/{CRITICAL\|HIGH\|NORMAL}`, `PUT /api/admin/rules/dispatch`, `PUT /api/admin/alert-settings/{type}` | Edit rules and alert settings |
+| Admin (`users.manage`) | `GET /api/admin/users`, `POST /api/admin/users`, `PATCH /api/admin/users/{id}`, `POST .../{id}/deactivate`, `.../activate`, `.../reset-password` | User management. Create and reset give a temporary password (shown once) and set `must_change_password`. An admin cannot deactivate themselves or the last active admin |
+| Admin, auditor (`config.audit_view`) | `GET /api/admin/audit?entity=&entity_id=&limit=` | The change log |
+| Any signed-in account | `POST /api/me/password` `{current_password, new_password}` | Change your own password (12+ characters; wrong current passwords count towards the lockout) |
+
+**Forced password change.** After a reset (or when an admin creates an account) login returns
+`must_change_password: true`. Until `POST /api/me/password` succeeds, every other endpoint answers 403
+"You must change your temporary password" (header `X-Must-Change-Password: 1`) and the WebSocket is refused with 4403.
+The dashboard has no change-password screen yet, so such an account is told to use the API for now.
+
+SLA targets, coverage gaps and the stats all read these rules, using each case's own priority:
+`case.sla.assign_target_min` / `on_scene_target_min` are those of its priority, and `stats.sla_targets` is a map per priority.
+
 ## API contract for the other apps
 
 | Who may call | Call | Purpose |
@@ -166,7 +216,7 @@ only from the permission list in `GET /api/me`; the server still enforces every 
 | Admin, dispatch: any move. Operations: `HANDED_OVER` and `CLOSED` only. Responder device: only the case it is on, only its own vehicle's moves (see below). Hospital device: `HANDED_OVER` for cases routed to its hospital | `POST /api/cases/{id}/transition` | Accept, en route, on scene, picked up, at hospital, handed over, close |
 | A responder device for itself; admin | `POST /api/responders/{id}/location` | GPS ping (every few seconds while moving, ~20 s idle) |
 | Admin, dispatch; a responder device for itself | `POST /api/responders/{id}/status` | `AVAILABLE` / `OFFLINE` |
-| Staff roles (admin, dispatch, operations, doctor, auditor); device accounts are refused | `WS /ws?token=<jwt>` | Live push: `case`, `responder`, `stats`; each client only receives what its role may read |
+| Staff roles (admin, dispatch, operations, doctor, auditor); device accounts are refused | `WS /ws?token=<jwt>` | Live push: `case`, `responder`, `stats`, `config`; each client only receives what its role may read |
 | Admin, and only with `EMT_ENV=dev` | `POST /api/dev/reset` | Wipe cases and re-seed (including demo accounts) |
 
 Responder-device moves (nothing else, and never cancel, handover or close):
@@ -190,8 +240,10 @@ The production server won't have these limits; PostgreSQL + PostGIS replaces SQL
 
 ## Placeholders to confirm with operations
 
-- SLA targets: 2 min to assign, 8 min to first responder on scene ([backend/app/config.py](backend/app/config.py)).
-- Minimum 3 free bikes per area before a coverage gap is flagged.
+- SLA targets: 2 min to assign, 8 min to first responder on scene, for every priority. These are only the seed values in
+  [backend/app/config.py](backend/app/config.py); after first start they live in the database (`sla_rules`) and are edited with `PUT /api/admin/rules/sla/{priority}`.
+- Responder accept timeout 60 s and minimum 3 bikes per area (same: seeded, then edited in `settings`).
+- Alert recipients per alert type are my defaults, not confirmed.
 - ETAs are straight-line estimates; production needs road routing (Google / Ola Maps).
 - Hospitals and fleet in the seed data are demo values.
 

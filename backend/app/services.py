@@ -1,11 +1,13 @@
 """Business operations behind every API call. Each change to a case goes through _move()."""
 
+import json
 import sqlite3
+from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 
 from . import config
 from .db import conn, now_iso, parse_iso
-from .geo import eta_minutes, haversine_km
+from .geo import eta_minutes, haversine_km, point_in_boundary
 from .state_machine import (
     BUCKETS,
     NEEDS_DISPATCHER,
@@ -44,25 +46,82 @@ def _all(sql: str, args: tuple = ()) -> list[dict]:
     return [dict(r) for r in conn().execute(sql, args).fetchall()]
 
 
-def list_areas() -> list[dict]:
-    areas = _all("SELECT * FROM areas ORDER BY division, name")
+def load_rules() -> dict:
+    """The editable rules, read from the database: SLA targets per priority and the dispatch settings."""
+    return {
+        "sla": {
+            r["priority"]: {"assign_min": r["assign_min"], "on_scene_min": r["on_scene_min"]}
+            for r in _all("SELECT * FROM sla_rules")
+        },
+        "dispatch": {r["key"]: r["value"] for r in _all("SELECT key, value FROM settings")},
+    }
+
+
+def min_bikes_per_area() -> int:
+    row = _one("SELECT value FROM settings WHERE key = 'min_bikes_per_area'")
+    return int(row["value"]) if row else config.MIN_BIKES_PER_AREA
+
+
+def list_areas(include_inactive: bool = False) -> list[dict]:
+    areas = _all(
+        "SELECT a.*, d.name AS division FROM areas a JOIN divisions d ON d.id = a.division_id "
+        + ("" if include_inactive else "WHERE a.active = 1 ")
+        + "ORDER BY d.name, a.name"
+    )
     counts = {
         r["area_id"]: r
         for r in _all(
             "SELECT area_id, SUM(status='AVAILABLE') AS available, COUNT(*) AS total "
-            "FROM responders WHERE type='BIKE' GROUP BY area_id"
+            "FROM responders WHERE type='BIKE' AND active = 1 GROUP BY area_id"
         )
     }
+    minimum = min_bikes_per_area()
     for a in areas:
         c = counts.get(a["id"], {"available": 0, "total": 0})
         a["bikes_available"] = c["available"] or 0
         a["bikes_total"] = c["total"]
-        a["coverage_gap"] = a["bikes_available"] < config.MIN_BIKES_PER_AREA
+        a["coverage_gap"] = a["active"] == 1 and a["bikes_available"] < minimum
     return areas
 
 
-def list_hospitals() -> list[dict]:
-    return _all("SELECT h.*, a.name AS area FROM hospitals h JOIN areas a ON a.id = h.area_id ORDER BY h.name")
+_HOSPITAL_SELECT = "SELECT h.*, a.name AS area FROM hospitals h JOIN areas a ON a.id = h.area_id"
+
+
+def _with_specialties(hospitals: list[dict]) -> list[dict]:
+    """Add the hospital's specialties from the specialties tables. `specialties` stays a comma string so existing
+    screens keep working; `specialty_list` and `specialty_ids` are the structured form."""
+    by_hospital: dict[int, list[dict]] = {h["id"]: [] for h in hospitals}
+    for r in _all(
+        "SELECT hs.hospital_id, s.id, s.name FROM hospital_specialties hs JOIN specialties s ON s.id = hs.specialty_id "
+        "ORDER BY s.name"
+    ):
+        if r["hospital_id"] in by_hospital:
+            by_hospital[r["hospital_id"]].append({"id": r["id"], "name": r["name"]})
+    for h in hospitals:
+        items = by_hospital[h["id"]]
+        h["specialty_list"] = items
+        h["specialty_ids"] = [i["id"] for i in items]
+        h["specialties"] = ",".join(i["name"] for i in items)
+    return hospitals
+
+
+def list_hospitals(include_inactive: bool = False) -> list[dict]:
+    where = "" if include_inactive else " WHERE h.active = 1"
+    return _with_specialties(_all(_HOSPITAL_SELECT + where + " ORDER BY h.name"))
+
+
+def get_hospital(hospital_id: int) -> dict:
+    h = _one(_HOSPITAL_SELECT + " WHERE h.id = ?", (hospital_id,))
+    if not h:
+        raise NotFound(f"Hospital {hospital_id} not found")
+    return _with_specialties([h])[0]
+
+
+def require_active_hospital(hospital_id: int) -> dict:
+    h = get_hospital(hospital_id)
+    if not h["active"]:
+        raise BadRequest(f"{h['name']} is deactivated and cannot receive patients")
+    return h
 
 
 def _enrich_responder(r: dict) -> dict:
@@ -72,28 +131,29 @@ def _enrich_responder(r: dict) -> dict:
     return r
 
 
-def list_responders() -> list[dict]:
-    rows = _all(
-        "SELECT r.*, a.name AS area, c.code AS case_code FROM responders r "
-        "JOIN areas a ON a.id = r.area_id LEFT JOIN cases c ON c.id = r.current_case_id ORDER BY r.type, r.code"
-    )
-    return [_enrich_responder(r) for r in rows]
+_RESPONDER_SELECT = (
+    "SELECT r.*, a.name AS area, c.code AS case_code, p.name AS partner FROM responders r "
+    "JOIN areas a ON a.id = r.area_id LEFT JOIN cases c ON c.id = r.current_case_id "
+    "LEFT JOIN ambulance_partners p ON p.id = r.partner_id"
+)
+
+
+def list_responders(include_inactive: bool = False) -> list[dict]:
+    where = "" if include_inactive else " WHERE r.active = 1"
+    return [_enrich_responder(r) for r in _all(_RESPONDER_SELECT + where + " ORDER BY r.type, r.code")]
 
 
 def get_responder(responder_id: int) -> dict:
-    r = _one(
-        "SELECT r.*, a.name AS area, c.code AS case_code FROM responders r "
-        "JOIN areas a ON a.id = r.area_id LEFT JOIN cases c ON c.id = r.current_case_id WHERE r.id = ?",
-        (responder_id,),
-    )
+    r = _one(_RESPONDER_SELECT + " WHERE r.id = ?", (responder_id,))
     if not r:
         raise NotFound(f"Responder {responder_id} not found")
     return _enrich_responder(r)
 
 
 _CASE_SELECT = (
-    "SELECT c.*, a.name AS area, b.code AS bike_code, m.code AS ambulance_code, h.name AS hospital_name "
-    "FROM cases c LEFT JOIN areas a ON a.id = c.area_id "
+    "SELECT c.*, a.name AS area, w.name AS ward, w.number AS ward_number, "
+    "b.code AS bike_code, m.code AS ambulance_code, h.name AS hospital_name "
+    "FROM cases c LEFT JOIN areas a ON a.id = c.area_id LEFT JOIN wards w ON w.id = c.ward_id "
     "LEFT JOIN responders b ON b.id = c.bike_id LEFT JOIN responders m ON m.id = c.ambulance_id "
     "LEFT JOIN hospitals h ON h.id = c.hospital_id"
 )
@@ -104,7 +164,9 @@ def _minutes(start: str, end: str | None) -> float:
     return round((end_dt - parse_iso(start)).total_seconds() / 60, 1)
 
 
-def _sla(case: dict, events: list[dict]) -> dict:
+def _sla(case: dict, events: list[dict], rules: dict) -> dict:
+    # Targets come from the database rules, for the case's own priority.
+    target = rules["sla"].get(case["priority"]) or rules["sla"]["NORMAL"]
     first = lambda statuses: next((e["at"] for e in events if e["to_status"] in statuses), None)  # noqa: E731
     assigned_at = first({S.BIKE_ASSIGNED.value, S.AMBULANCE_ASSIGNED.value})
     on_scene_at = first({S.BIKE_ON_SCENE.value, S.PATIENT_PICKED_UP.value})
@@ -118,19 +180,19 @@ def _sla(case: dict, events: list[dict]) -> dict:
         "on_scene_at": on_scene_at,
         "assign_min": assign_min,
         "on_scene_min": on_scene_min,
-        "assign_target_min": config.SLA_ASSIGN_MIN,
-        "on_scene_target_min": config.SLA_ON_SCENE_MIN,
-        "assign_breached": tracked and assign_min > config.SLA_ASSIGN_MIN,
-        "on_scene_breached": tracked and on_scene_min > config.SLA_ON_SCENE_MIN,
+        "assign_target_min": target["assign_min"],
+        "on_scene_target_min": target["on_scene_min"],
+        "assign_breached": tracked and assign_min > target["assign_min"],
+        "on_scene_breached": tracked and on_scene_min > target["on_scene_min"],
     }
 
 
-def _decorate(case: dict, events: list[dict], include_events: bool) -> dict:
+def _decorate(case: dict, events: list[dict], include_events: bool, rules: dict | None = None) -> dict:
     status = Status(case["status"])
     case["bucket"] = bucket_of(status)
     case["is_active"] = status not in TERMINAL
     case["needs_dispatcher"] = status in NEEDS_DISPATCHER
-    case["sla"] = _sla(case, events)
+    case["sla"] = _sla(case, events, rules or load_rules())
     if include_events:
         case["events"] = events
     return case
@@ -163,7 +225,8 @@ def list_cases(scope: str = "active", limit: int = 200, hospital_id: int | None 
         f"SELECT * FROM case_events WHERE case_id IN ({','.join('?' * len(ids))}) ORDER BY at, id", tuple(ids)
     ):
         events[e["case_id"]].append(e)
-    return [_decorate(r, events[r["id"]], include_events=False) for r in rows]
+    rules = load_rules()  # once per list, not once per case
+    return [_decorate(r, events[r["id"]], include_events=False, rules=rules) for r in rows]
 
 
 def candidates(case_id: int, responder_type: str, limit: int = 5) -> list[dict]:
@@ -185,7 +248,7 @@ def candidates(case_id: int, responder_type: str, limit: int = 5) -> list[dict]:
 
 
 def nearest_hospital(lat: float, lng: float) -> dict:
-    hospitals = [h for h in list_hospitals() if h["beds_available"] > 0]
+    hospitals = [h for h in list_hospitals() if h["beds_available"] > 0]  # active hospitals only
     if not hospitals:
         raise Unavailable("No hospital currently has a free bed")
     return min(hospitals, key=lambda h: haversine_km(lat, lng, h["lat"], h["lng"]))
@@ -193,9 +256,22 @@ def nearest_hospital(lat: float, lng: float) -> dict:
 
 # ---------------------------------------------------------------- writes
 
-def _nearest_area_id(lat: float, lng: float) -> int:
-    areas = _all("SELECT id, lat, lng FROM areas")
-    return min(areas, key=lambda a: haversine_km(lat, lng, a["lat"], a["lng"]))["id"]
+@lru_cache(maxsize=512)
+def _parsed_boundary(text: str) -> dict:
+    return json.loads(text)
+
+
+def locate(lat: float, lng: float) -> tuple[int, int | None]:
+    """(area_id, ward_id) for a point. If an active ward with a boundary contains it, that ward and its area win.
+    Otherwise the nearest active area centre, with no ward (the behaviour before wards had outlines)."""
+    for w in _all(
+        "SELECT w.id, w.area_id, w.boundary FROM wards w JOIN areas a ON a.id = w.area_id "
+        "WHERE w.active = 1 AND a.active = 1 AND w.boundary IS NOT NULL ORDER BY w.number"
+    ):
+        if point_in_boundary(lat, lng, _parsed_boundary(w["boundary"])):
+            return w["area_id"], w["id"]
+    areas = _all("SELECT id, lat, lng FROM areas WHERE active = 1") or _all("SELECT id, lat, lng FROM areas")
+    return min(areas, key=lambda a: haversine_km(lat, lng, a["lat"], a["lng"]))["id"], None
 
 
 def _event(case_id: int, from_s: str | None, to_s: str, actor: str, note: str | None, at: str) -> None:
@@ -248,10 +324,11 @@ class _tx:
 def create_case(data: dict, actor: str) -> dict:
     ts = now_iso()
     priority = data.get("priority")
+    area_id, ward_id = locate(data["lat"], data["lng"])
     with _tx():
         cur = conn().execute(
             "INSERT INTO cases (code, status, priority, source, caller_name, caller_phone, description, lat, lng, "
-            "area_id, created_at, updated_at) VALUES ('pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "area_id, ward_id, created_at, updated_at) VALUES ('pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 S.NEW.value,
                 priority or Priority.NORMAL.value,
@@ -261,7 +338,8 @@ def create_case(data: dict, actor: str) -> dict:
                 data.get("description", ""),
                 data["lat"],
                 data["lng"],
-                _nearest_area_id(data["lat"], data["lng"]),
+                area_id,
+                ward_id,
                 ts,
                 ts,
             ),
@@ -295,6 +373,8 @@ def _pick_responder(case_id: int, responder_type: str, responder_id: int | None)
     r = get_responder(responder_id)
     if r["type"] != responder_type:
         raise BadRequest(f"Responder {r['code']} is not a {responder_type.lower()}")
+    if not r["active"]:
+        raise BadRequest(f"{r['code']} is deactivated")
     if r["status"] != "AVAILABLE":
         raise Unavailable(f"{r['code']} is {r['status'].lower()}")
     return r
@@ -324,6 +404,8 @@ def assign_ambulance(case_id: int, responder_id: int | None, hospital_id: int | 
         request_ambulance(case_id, actor, "Direct ambulance dispatch")
         case = get_case(case_id, include_events=False)
     amb = _pick_responder(case_id, "AMBULANCE", responder_id)
+    if hospital_id is not None:
+        require_active_hospital(hospital_id)
     if hospital_id is None and case["hospital_id"] is None:
         hospital_id = nearest_hospital(case["lat"], case["lng"])["id"]
     extra = {"hospital_id": hospital_id} if hospital_id else {}
@@ -337,9 +419,7 @@ def assign_hospital(case_id: int, hospital_id: int, actor: str) -> dict:
     case = get_case(case_id, include_events=False)
     if not case["is_active"]:
         raise BadRequest("Case is closed")
-    h = _one("SELECT * FROM hospitals WHERE id = ?", (hospital_id,))
-    if not h:
-        raise NotFound(f"Hospital {hospital_id} not found")
+    h = require_active_hospital(hospital_id)
     with _tx():
         conn().execute("UPDATE cases SET hospital_id = ?, updated_at = ? WHERE id = ?", (hospital_id, now_iso(), case_id))
         _event(case_id, case["status"], case["status"], actor, f"Hospital set to {h['name']} (pre-alert sent)", now_iso())
@@ -362,13 +442,16 @@ def transition(case_id: int, target: Status, actor: str, note: str | None = None
 
 
 def update_location(responder_id: int, lat: float, lng: float) -> dict:
-    get_responder(responder_id)
+    if not get_responder(responder_id)["active"]:
+        raise BadRequest("This responder is deactivated")
     conn().execute("UPDATE responders SET lat = ?, lng = ?, last_seen = ? WHERE id = ?", (lat, lng, now_iso(), responder_id))
     return get_responder(responder_id)
 
 
 def set_responder_status(responder_id: int, status: str) -> dict:
     r = get_responder(responder_id)
+    if not r["active"]:
+        raise BadRequest(f"{r['code']} is deactivated")
     if status not in ("AVAILABLE", "OFFLINE"):
         raise BadRequest("status must be AVAILABLE or OFFLINE")
     if r["status"] == "BUSY":
@@ -413,6 +496,15 @@ def create_user(
             raise BadRequest(f"A user named '{username}' already exists") from e
         raise BadRequest(f"Rejected by the database: {e}") from e
     return get_user(cur.lastrowid)
+
+
+def set_password(user_id: int, password_hash: str, must_change: bool) -> None:
+    """Replace a user's password hash. Clears any lockout; `must_change` forces a new password at next use."""
+    conn().execute(
+        "UPDATE users SET password_hash = ?, must_change_password = ?, password_changed_at = ?, "
+        "failed_attempts = 0, locked_until = NULL WHERE id = ?",
+        (password_hash, int(must_change), now_iso(), user_id),
+    )
 
 
 def record_auth_event(username: str, user_id: int | None, success: bool, reason: str, ip: str | None) -> None:
@@ -464,7 +556,7 @@ def stats() -> dict:
             tuple(closed_ids),
         ):
             on_scene_times.append(_minutes(row["created_at"], row["on_scene_at"]))
-    responders = list_responders()
+    responders = list_responders()  # active fleet only
     areas = list_areas()
     return {
         "active": len(active),
@@ -476,5 +568,5 @@ def stats() -> dict:
         "bikes": {s: sum(1 for r in responders if r["type"] == "BIKE" and r["status"] == s) for s in ("AVAILABLE", "BUSY", "OFFLINE")},
         "ambulances": {s: sum(1 for r in responders if r["type"] == "AMBULANCE" and r["status"] == s) for s in ("AVAILABLE", "BUSY", "OFFLINE")},
         "coverage_gaps": [a["name"] for a in areas if a["coverage_gap"]],
-        "sla_targets": {"assign_min": config.SLA_ASSIGN_MIN, "on_scene_min": config.SLA_ON_SCENE_MIN},
+        "sla_targets": load_rules()["sla"],  # per priority: {"CRITICAL": {"assign_min", "on_scene_min"}, ...}
     }

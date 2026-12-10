@@ -125,5 +125,5 @@ export interface Stats {
   bikes: Counts;
   ambulances: Counts;
   coverage_gaps: string[];
-  sla_targets: { assign_min: number; on_scene_min: number };
+  sla_targets: Record<Priority, { assign_min: number; on_scene_min: number }>; // per priority, from the rules table
 }

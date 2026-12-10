@@ -1,0 +1,615 @@
+"""Master data, rules, alert settings and user administration: the admin side of the system.
+
+Every write here runs inside one transaction together with its `config_audit` row (who, what, before, after), so a
+change can never happen without a record. Nothing is hard-deleted: master data is deactivated, and old cases keep
+showing the hospital / responder that served them.
+
+SQL lives here and in db.py / services.py, so the later move to PostgreSQL replaces one layer.
+"""
+
+import json
+import re
+import sqlite3
+from dataclasses import dataclass, field
+from typing import Callable
+
+from . import config
+from .db import ALERT_DEFAULTS, now_iso
+from .geo import BoundaryError, validate_boundary
+from .permissions import DEVICE_ROLES, Role
+from .services import (
+    BadRequest,
+    NotFound,
+    Unavailable,
+    _all,
+    _one,
+    _tx,
+    conn,
+    create_user,
+    get_responder,
+    min_bikes_per_area,
+    set_password,
+)
+
+STAFF_ROLES = [r for r in Role if r not in DEVICE_ROLES]
+PHONE_RE = re.compile(r"^\+?[0-9][0-9 ()\-]{4,19}$")
+USERNAME_RE = re.compile(config.USERNAME_PATTERN)
+
+# Keys that must never reach the audit log, wherever they appear.
+_SECRET_KEYS = {"password", "password_hash", "temporary_password", "new_password", "current_password", "token"}
+
+
+# ---------------------------------------------------------------- audit
+
+def _scrub(value):
+    if isinstance(value, dict):
+        return {k: _scrub(v) for k, v in value.items() if k not in _SECRET_KEYS}
+    if isinstance(value, list):
+        return [_scrub(v) for v in value]
+    return value
+
+
+def audit(actor: str, entity: str, entity_id, action: str, before: dict | None, after: dict | None) -> None:
+    """Write one config_audit row. Call inside the same transaction as the change."""
+    conn().execute(
+        "INSERT INTO config_audit (at, actor, entity, entity_id, action, before, after) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            now_iso(), actor, entity, None if entity_id is None else str(entity_id), action,
+            None if before is None else json.dumps(_scrub(before), default=str),
+            None if after is None else json.dumps(_scrub(after), default=str),
+        ),
+    )
+
+
+def list_audit(entity: str | None = None, entity_id: str | None = None, limit: int = 200) -> list[dict]:
+    where, args = [], []
+    if entity:
+        where.append("entity = ?")
+        args.append(entity)
+    if entity_id:
+        where.append("entity_id = ?")
+        args.append(entity_id)
+    rows = _all(
+        "SELECT * FROM config_audit" + (f" WHERE {' AND '.join(where)}" if where else "") + " ORDER BY id DESC LIMIT ?",
+        (*args, limit),
+    )
+    for r in rows:
+        for k in ("before", "after"):
+            r[k] = json.loads(r[k]) if r[k] else None
+    return rows
+
+
+# ---------------------------------------------------------------- generic engine for simple master-data tables
+
+def _noop(*_a, **_k):
+    return None
+
+
+@dataclass
+class Spec:
+    entity: str                       # name used in the audit log and the live "config" message
+    table: str
+    label: str                        # for error messages
+    cols: tuple[str, ...]             # columns an admin may set
+    prepare: Callable[[dict, dict | None], dict] = lambda values, current: values  # validate + normalise
+    can_deactivate: Callable[[dict], list[str]] = lambda row: []   # raise to block; returns warnings
+    can_activate: Callable[[dict], None] = _noop                   # raise if a parent is inactive
+    after_write: Callable[[int, dict], None] = _noop               # e.g. specialties of a hospital
+    extra: Callable[[dict], dict] = lambda row: row                # add joined data to the snapshot
+    initial: dict = field(default_factory=dict)                    # column defaults on create
+
+
+def _snapshot(spec: Spec, row_id: int) -> dict | None:
+    row = _one(f"SELECT * FROM {spec.table} WHERE id = ?", (row_id,))
+    if not row:
+        return None
+    if "boundary" in row and row["boundary"]:
+        row["boundary"] = json.loads(row["boundary"])
+    return spec.extra(row)
+
+
+def _unique_message(spec: Spec, e: sqlite3.IntegrityError) -> str:
+    text = str(e)
+    if "UNIQUE" in text:
+        column = text.rsplit(".", 1)[-1].strip()
+        return f"A {spec.label} with that {column.replace('_', ' ')} already exists"
+    if "FOREIGN KEY" in text:
+        return f"{spec.label.capitalize()} refers to something that does not exist"
+    return f"Rejected by the database: {text}"
+
+
+def _get(spec: Spec, row_id: int) -> dict:
+    row = _snapshot(spec, row_id)
+    if row is None:
+        raise NotFound(f"{spec.label.capitalize()} {row_id} not found")
+    return row
+
+
+def create(spec: Spec, values: dict, actor: str) -> tuple[dict, list[str]]:
+    values = spec.prepare({**spec.initial, **values}, None)
+    cols = [c for c in spec.cols if c in values]
+    try:
+        with _tx():
+            cur = conn().execute(
+                f"INSERT INTO {spec.table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                [values[c] for c in cols],
+            )
+            spec.after_write(cur.lastrowid, values)
+            after = _snapshot(spec, cur.lastrowid)
+            audit(actor, spec.entity, cur.lastrowid, "create", None, after)
+    except sqlite3.IntegrityError as e:
+        raise BadRequest(_unique_message(spec, e)) from e
+    return after, []
+
+
+def update(spec: Spec, row_id: int, changes: dict, actor: str) -> tuple[dict, list[str]]:
+    current = _get(spec, row_id)
+    raw = _one(f"SELECT * FROM {spec.table} WHERE id = ?", (row_id,))
+    merged = spec.prepare({**raw, **changes}, raw)
+    cols = [c for c in spec.cols if c in changes or (c in merged and merged[c] != raw.get(c))]
+    warnings: list[str] = []
+    try:
+        with _tx():
+            if cols:
+                conn().execute(
+                    f"UPDATE {spec.table} SET {', '.join(f'{c} = ?' for c in cols)} WHERE id = ?",
+                    [merged[c] for c in cols] + [row_id],
+                )
+            spec.after_write(row_id, {**merged, **{k: v for k, v in changes.items() if k not in merged}})
+            after = _snapshot(spec, row_id)
+            if after != current:
+                audit(actor, spec.entity, row_id, "update", current, after)
+            warnings = _update_warnings(spec, raw, merged)
+    except sqlite3.IntegrityError as e:
+        raise BadRequest(_unique_message(spec, e)) from e
+    return after, warnings
+
+
+def set_active(spec: Spec, row_id: int, active: bool, actor: str) -> tuple[dict, list[str]]:
+    current = _get(spec, row_id)
+    if bool(current["active"]) == active:
+        return current, []
+    raw = _one(f"SELECT * FROM {spec.table} WHERE id = ?", (row_id,))
+    warnings: list[str] = []
+    if active:
+        spec.can_activate(raw)
+    else:
+        warnings = spec.can_deactivate(raw)
+    with _tx():
+        conn().execute(f"UPDATE {spec.table} SET active = ? WHERE id = ?", (int(active), row_id))
+        if spec is RESPONDER and not active:
+            conn().execute("UPDATE responders SET status = 'OFFLINE' WHERE id = ?", (row_id,))
+        after = _snapshot(spec, row_id)
+        audit(actor, spec.entity, row_id, "activate" if active else "deactivate", current, after)
+        if spec is RESPONDER and not active:
+            warnings = _bike_coverage_warning(raw["area_id"]) if raw["type"] == "BIKE" else []
+    return after, warnings
+
+
+def _update_warnings(spec: Spec, before: dict, after: dict) -> list[str]:
+    if spec is RESPONDER and before["type"] == "BIKE" and before["area_id"] != after["area_id"]:
+        return _bike_coverage_warning(before["area_id"])  # the bike left this area
+    return []
+
+
+def _bike_coverage_warning(area_id: int) -> list[str]:
+    """A warning (never a block) when an area has fewer active bikes than the configured minimum."""
+    minimum = min_bikes_per_area()
+    area = _one("SELECT name FROM areas WHERE id = ?", (area_id,))
+    n = conn().execute(
+        "SELECT COUNT(*) FROM responders WHERE type = 'BIKE' AND active = 1 AND area_id = ?", (area_id,)
+    ).fetchone()[0]
+    if n < minimum:
+        return [f"{area['name']} now has {n} active bike{'s' if n != 1 else ''}, below the minimum of {minimum}"]
+    return []
+
+
+# ---------------------------------------------------------------- shared validation helpers
+
+def _need(table: str, row_id, label: str, must_be_active: bool = True) -> dict:
+    row = _one(f"SELECT * FROM {table} WHERE id = ?", (row_id,))
+    if not row:
+        raise NotFound(f"{label.capitalize()} {row_id} not found")
+    if must_be_active and not row["active"]:
+        raise BadRequest(f"{label.capitalize()} '{row.get('name') or row_id}' is deactivated")
+    return row
+
+
+def _phone(value):
+    if value in (None, ""):
+        return None
+    if not PHONE_RE.match(value):
+        raise BadRequest("Phone numbers use digits, spaces, '-', '(' ')' and an optional leading '+' (5 to 20 characters)")
+    return value
+
+
+def _count(sql: str, *args) -> int:
+    return conn().execute(sql, args).fetchone()[0]
+
+
+# ---------------------------------------------------------------- hierarchy: divisions -> areas -> wards
+
+def _division_deactivate(row: dict) -> list[str]:
+    n = _count("SELECT COUNT(*) FROM areas WHERE division_id = ? AND active = 1", row["id"])
+    if n:
+        raise BadRequest(f"Division '{row['name']}' still has {n} active area{'s' if n != 1 else ''}; deactivate or move them first")
+    return []
+
+
+DIVISION = Spec("division", "divisions", "division", ("name",), can_deactivate=_division_deactivate)
+
+
+def _area_prepare(v: dict, current: dict | None) -> dict:
+    _need("divisions", v["division_id"], "division")
+    return v
+
+
+def _area_deactivate(row: dict) -> list[str]:
+    for table, noun in (("wards", "ward"), ("hospitals", "hospital"), ("responders", "responder")):
+        n = _count(f"SELECT COUNT(*) FROM {table} WHERE area_id = ? AND active = 1", row["id"])
+        if n:
+            raise BadRequest(f"Area '{row['name']}' still has {n} active {noun}{'s' if n != 1 else ''}; deactivate or move them first")
+    return []
+
+
+AREA = Spec(
+    "area", "areas", "area", ("name", "division_id", "lat", "lng"), prepare=_area_prepare,
+    can_deactivate=_area_deactivate, can_activate=lambda r: _need("divisions", r["division_id"], "division"),
+)
+
+
+def _ward_prepare(v: dict, current: dict | None) -> dict:
+    _need("areas", v["area_id"], "area")
+    boundary = v.get("boundary")
+    if isinstance(boundary, str):  # already stored text (re-validated when merged with the current row)
+        boundary = json.loads(boundary)
+    if boundary is not None:
+        try:
+            boundary = validate_boundary(boundary)
+        except BoundaryError as e:
+            raise BadRequest(f"Invalid ward boundary: {e}") from e
+        v = {**v, "boundary": json.dumps(boundary)}
+    return v
+
+
+WARD = Spec(
+    "ward", "wards", "ward", ("area_id", "name", "number", "boundary"), prepare=_ward_prepare,
+    can_activate=lambda r: _need("areas", r["area_id"], "area"),
+)
+
+
+# ---------------------------------------------------------------- specialties, hospitals, doctors
+
+SPECIALTY = Spec("specialty", "specialties", "specialty", ("name",))
+
+
+def _hospital_prepare(v: dict, current: dict | None) -> dict:
+    _need("areas", v["area_id"], "area")
+    v = {**v, "phone": _phone(v.get("phone"))}
+    if v.get("beds_available", 0) < 0:
+        raise BadRequest("beds_available cannot be negative")
+    for sid in v.get("specialty_ids") or []:
+        _need("specialties", sid, "specialty")
+    return v
+
+
+def _hospital_write_specialties(hospital_id: int, v: dict) -> None:
+    ids = v.get("specialty_ids")
+    if ids is None:  # not part of this request: leave the hospital's specialties alone
+        return
+    conn().execute("DELETE FROM hospital_specialties WHERE hospital_id = ?", (hospital_id,))
+    for sid in dict.fromkeys(ids):
+        conn().execute("INSERT INTO hospital_specialties (hospital_id, specialty_id) VALUES (?, ?)", (hospital_id, sid))
+
+
+def _hospital_extra(row: dict) -> dict:
+    row["specialties"] = [
+        r["name"]
+        for r in _all(
+            "SELECT s.name FROM hospital_specialties hs JOIN specialties s ON s.id = hs.specialty_id "
+            "WHERE hs.hospital_id = ? ORDER BY s.name",
+            (row["id"],),
+        )
+    ]
+    return row
+
+
+def _hospital_deactivate(row: dict) -> list[str]:
+    n = _count(
+        "SELECT COUNT(*) FROM cases WHERE hospital_id = ? AND status NOT IN "
+        "('CLOSED', 'CLOSED_NO_TRANSPORT', 'CANCELLED', 'DUPLICATE')",
+        row["id"],
+    )
+    return [f"{n} active case{'s are' if n != 1 else ' is'} still routed to this hospital; reassign {'them' if n != 1 else 'it'}"] if n else []
+
+
+HOSPITAL = Spec(
+    "hospital", "hospitals", "hospital", ("name", "area_id", "lat", "lng", "beds_available", "phone", "partner"),
+    prepare=_hospital_prepare, can_deactivate=_hospital_deactivate, after_write=_hospital_write_specialties,
+    can_activate=lambda r: _need("areas", r["area_id"], "area"), extra=_hospital_extra,
+)
+
+
+def _doctor_prepare(v: dict, current: dict | None) -> dict:
+    _need("hospitals", v["hospital_id"], "hospital")
+    _need("specialties", v["specialty_id"], "specialty")
+    return {**v, "phone": _phone(v.get("phone"))}
+
+
+def _doctor_activate(row: dict) -> None:
+    _need("hospitals", row["hospital_id"], "hospital")
+    _need("specialties", row["specialty_id"], "specialty")
+
+
+DOCTOR = Spec(
+    "doctor", "doctors", "doctor", ("name", "hospital_id", "specialty_id", "phone"),
+    prepare=_doctor_prepare, can_activate=_doctor_activate,
+)
+
+
+# ---------------------------------------------------------------- fleet and partner network
+
+def _partner_deactivate(row: dict) -> list[str]:
+    n = _count("SELECT COUNT(*) FROM responders WHERE partner_id = ? AND active = 1", row["id"])
+    if n:
+        raise BadRequest(f"Partner '{row['name']}' still operates {n} active ambulance{'s' if n != 1 else ''}")
+    return []
+
+
+PARTNER = Spec("partner", "ambulance_partners", "ambulance partner", ("name", "contact"), can_deactivate=_partner_deactivate)
+
+
+def _responder_prepare(v: dict, current: dict | None) -> dict:
+    _need("areas", v["area_id"], "area")
+    if current is not None and v["type"] != current["type"]:
+        raise BadRequest("A responder's type (bike or ambulance) cannot be changed; create a new one instead")
+    if v["type"] == "BIKE":
+        if v.get("ambulance_level") or v.get("operator", "OWN") != "OWN" or v.get("partner_id"):
+            raise BadRequest("Ambulance level, operator and partner apply to ambulances only")
+        v = {**v, "ambulance_level": None, "operator": "OWN", "partner_id": None}
+    else:
+        if v.get("ambulance_level") not in ("BLS", "ALS"):
+            raise BadRequest("An ambulance needs ambulance_level BLS or ALS")
+        if v.get("operator") == "PARTNER":
+            if not v.get("partner_id"):
+                raise BadRequest("A partner-operated ambulance needs a partner_id")
+            _need("ambulance_partners", v["partner_id"], "ambulance partner")
+        else:
+            switching = current is not None and current.get("operator") == "PARTNER"
+            if v.get("partner_id") and not switching:  # moving a partner ambulance to OWN just clears the partner
+                raise BadRequest("Only partner-operated ambulances have a partner_id")
+            v = {**v, "operator": "OWN", "partner_id": None}
+    reg = (v.get("registration_no") or "").strip().upper() or None
+    return {**v, "registration_no": reg}
+
+
+def _responder_deactivate(row: dict) -> list[str]:
+    if row["status"] == "BUSY":
+        case = _one("SELECT code FROM cases WHERE id = ?", (row["current_case_id"],))
+        raise Unavailable(f"{row['code']} is on case {case['code'] if case else row['current_case_id']} and cannot be deactivated")
+    return []
+
+
+def _responder_activate(row: dict) -> None:
+    _need("areas", row["area_id"], "area")
+    if row["partner_id"]:
+        _need("ambulance_partners", row["partner_id"], "ambulance partner")
+
+
+RESPONDER = Spec(
+    "responder", "responders", "responder",
+    ("code", "type", "area_id", "lat", "lng", "status", "last_seen", "registration_no", "ambulance_level", "operator", "partner_id"),
+    prepare=_responder_prepare, can_deactivate=_responder_deactivate, can_activate=_responder_activate,
+)
+
+
+def create_responder(values: dict, actor: str) -> tuple[dict, list[str]]:
+    area = _need("areas", values["area_id"], "area")
+    values = {
+        **values,
+        "lat": values.get("lat") if values.get("lat") is not None else area["lat"],
+        "lng": values.get("lng") if values.get("lng") is not None else area["lng"],
+        "status": "OFFLINE",  # a new vehicle is not dispatchable until its crew goes AVAILABLE
+        "last_seen": now_iso(),
+    }
+    row, warnings = create(RESPONDER, values, actor)
+    return get_responder(row["id"]), warnings
+
+
+def update_responder(row_id: int, changes: dict, actor: str) -> tuple[dict, list[str]]:
+    row, warnings = update(RESPONDER, row_id, changes, actor)
+    return get_responder(row["id"]), warnings
+
+
+def set_responder_active(row_id: int, active: bool, actor: str) -> tuple[dict, list[str]]:
+    row, warnings = set_active(RESPONDER, row_id, active, actor)
+    return get_responder(row["id"]), warnings
+
+
+# ---------------------------------------------------------------- reads for the admin screens
+
+def list_table(table: str, order: str, include_inactive: bool, where: str = "", args: tuple = ()) -> list[dict]:
+    clauses = [c for c in (where, "" if include_inactive else "active = 1") if c]
+    return _all(f"SELECT * FROM {table}" + (f" WHERE {' AND '.join(clauses)}" if clauses else "") + f" ORDER BY {order}", args)
+
+
+def list_divisions(include_inactive: bool) -> list[dict]:
+    return list_table("divisions", "name", include_inactive)
+
+
+def list_wards(include_inactive: bool, area_id: int | None = None) -> list[dict]:
+    rows = list_table(
+        "wards", "number", include_inactive, "area_id = ?" if area_id is not None else "",
+        (area_id,) if area_id is not None else (),
+    )
+    for w in rows:
+        w["has_boundary"] = w["boundary"] is not None
+        w["boundary"] = json.loads(w["boundary"]) if w["boundary"] else None
+    return rows
+
+
+def list_specialties(include_inactive: bool) -> list[dict]:
+    return list_table("specialties", "name", include_inactive)
+
+
+def list_doctors(include_inactive: bool, hospital_id: int | None = None) -> list[dict]:
+    conditions = ["1 = 1"] + ([] if include_inactive else ["d.active = 1"]) + (["d.hospital_id = ?"] if hospital_id is not None else [])
+    return _all(
+        "SELECT d.*, h.name AS hospital, s.name AS specialty FROM doctors d "
+        "JOIN hospitals h ON h.id = d.hospital_id JOIN specialties s ON s.id = d.specialty_id "
+        f"WHERE {' AND '.join(conditions)} ORDER BY h.name, d.name",
+        (hospital_id,) if hospital_id is not None else (),
+    )
+
+
+def list_partners(include_inactive: bool) -> list[dict]:
+    return list_table("ambulance_partners", "name", include_inactive)
+
+
+# ---------------------------------------------------------------- rules and alert settings
+
+def set_sla_rule(priority: str, assign_min: float, on_scene_min: float, actor: str) -> dict:
+    if on_scene_min < assign_min:
+        raise BadRequest("The on-scene target cannot be shorter than the assignment target (both count from the SOS)")
+    before = _one("SELECT * FROM sla_rules WHERE priority = ?", (priority,))
+    if not before:
+        raise NotFound(f"No SLA rule for priority {priority}")
+    with _tx():
+        conn().execute(
+            "UPDATE sla_rules SET assign_min = ?, on_scene_min = ? WHERE priority = ?", (assign_min, on_scene_min, priority)
+        )
+        after = _one("SELECT * FROM sla_rules WHERE priority = ?", (priority,))
+        if after != before:
+            audit(actor, "sla_rule", priority, "update", before, after)
+    return after
+
+
+def set_dispatch_settings(changes: dict, actor: str) -> dict:
+    current = {r["key"]: r["value"] for r in _all("SELECT key, value FROM settings")}
+    with _tx():
+        for key, value in changes.items():
+            conn().execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+        after = {r["key"]: r["value"] for r in _all("SELECT key, value FROM settings")}
+        if after != current:
+            audit(actor, "dispatch_settings", None, "update", current, after)
+    return after
+
+
+def list_alert_settings() -> list[dict]:
+    return [
+        {"alert_type": r["alert_type"], "enabled": bool(r["enabled"]), "roles": json.loads(r["roles"])}
+        for r in _all("SELECT * FROM alert_settings ORDER BY alert_type")
+    ]
+
+
+def set_alert_setting(alert_type: str, enabled: bool, roles: list[str], actor: str) -> dict:
+    if alert_type not in ALERT_DEFAULTS:
+        raise NotFound(f"Unknown alert type '{alert_type}'")
+    allowed = {r.value for r in STAFF_ROLES}
+    unknown = sorted(set(roles) - allowed)
+    if unknown:
+        raise BadRequest(f"Alerts go to staff roles only; not allowed: {', '.join(unknown)}")
+    roles = sorted(set(roles))
+    if enabled and not roles:
+        raise BadRequest("An enabled alert needs at least one role to receive it")
+    before = next(a for a in list_alert_settings() if a["alert_type"] == alert_type)
+    with _tx():
+        conn().execute(
+            "UPDATE alert_settings SET enabled = ?, roles = ? WHERE alert_type = ?", (int(enabled), json.dumps(roles), alert_type)
+        )
+        after = {"alert_type": alert_type, "enabled": enabled, "roles": roles}
+        if after != before:
+            audit(actor, "alert_setting", alert_type, "update", before, after)
+    return after
+
+
+# ---------------------------------------------------------------- user administration
+
+USER_COLUMNS = (
+    "id", "username", "display_name", "role", "active", "responder_id", "hospital_id",
+    "must_change_password", "created_at", "last_login_at",
+)
+
+
+def public_user(row: dict) -> dict:
+    """A user as the admin API shows it: never the hash, never the lockout counters."""
+    out = {k: row[k] for k in USER_COLUMNS}
+    out["active"] = bool(out["active"])
+    out["must_change_password"] = bool(out["must_change_password"])
+    return out
+
+
+def list_users() -> list[dict]:
+    return [public_user(r) for r in _all("SELECT * FROM users ORDER BY username")]
+
+
+def _user(user_id: int) -> dict:
+    row = _one("SELECT * FROM users WHERE id = ?", (user_id,))
+    if not row:
+        raise NotFound(f"User {user_id} not found")
+    return row
+
+
+def _other_active_admins(user_id: int) -> int:
+    return _count("SELECT COUNT(*) FROM users WHERE role = 'ADMIN' AND active = 1 AND id != ?", user_id)
+
+
+def create_staff_user(username: str, display_name: str, role: str, password_hash: str, actor: str) -> dict:
+    """Admin-created staff account. It starts with a temporary password that must be changed at first login."""
+    if Role(role) in DEVICE_ROLES:
+        raise BadRequest("Device accounts are linked to a responder or hospital; create them with the command line tool")
+    with _tx():
+        user = create_user(username, display_name, password_hash, role)  # same duplicate checks as the CLI
+        conn().execute("UPDATE users SET must_change_password = 1 WHERE id = ?", (user["id"],))
+        after = public_user(_user(user["id"]))
+        audit(actor, "user", user["id"], "create", None, after)
+    return after
+
+
+def update_user(user_id: int, changes: dict, actor: str) -> dict:
+    row = _user(user_id)
+    before = public_user(row)
+    new_role = changes.get("role", row["role"])
+    if new_role != row["role"]:
+        if Role(row["role"]) in DEVICE_ROLES or Role(new_role) in DEVICE_ROLES:
+            raise BadRequest("Roles can be changed between staff roles only; device accounts keep their role")
+        if row["role"] == "ADMIN" and row["active"] and _other_active_admins(user_id) == 0:
+            raise BadRequest("This is the last active admin; make someone else an admin first")
+    with _tx():
+        conn().execute(
+            "UPDATE users SET role = ?, display_name = ? WHERE id = ?",
+            (new_role, changes.get("display_name", row["display_name"]), user_id),
+        )
+        after = public_user(_user(user_id))
+        if after != before:
+            audit(actor, "user", user_id, "update", before, after)
+    return after
+
+
+def set_user_active(user_id: int, active: bool, acting_user_id: int, actor: str) -> dict:
+    row = _user(user_id)
+    before = public_user(row)
+    if not active:
+        if user_id == acting_user_id:
+            raise BadRequest("You cannot deactivate your own account")
+        if row["role"] == "ADMIN" and row["active"] and _other_active_admins(user_id) == 0:
+            raise BadRequest("This is the last active admin and cannot be deactivated")
+    with _tx():
+        conn().execute("UPDATE users SET active = ? WHERE id = ?", (int(active), user_id))
+        after = public_user(_user(user_id))
+        if after != before:
+            audit(actor, "user", user_id, "activate" if active else "deactivate", before, after)
+    return after
+
+
+def reset_user_password(user_id: int, password_hash: str, actor: str) -> dict:
+    """Set a temporary password. The user must change it at next sign-in. The password itself is never logged."""
+    before = public_user(_user(user_id))
+    with _tx():
+        set_password(user_id, password_hash, must_change=True)
+        after = public_user(_user(user_id))
+        audit(actor, "user", user_id, "reset_password", before, after)
+    return after

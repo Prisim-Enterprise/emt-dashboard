@@ -42,20 +42,26 @@ ALL = "*"  # ADMIN holds every permission
 #   responders.view_self  GET /responders returns just the device's own record
 #   responders.manage     POST /responders/{id}/status for any responder
 #   responders.self       POST /responders/{id}/location and /status for the device's own responder only
+#   master.view           GET divisions, wards, specialties, doctors, partners, rules, alert settings, and
+#                         ?include_inactive=true on /areas, /hospitals, /responders
+#   master.manage         POST/PATCH /admin/{divisions,areas,wards,specialties,hospitals,doctors,partners,responders}
+#   rules.manage          PUT /admin/rules/..., /admin/alert-settings/...
+#   users.manage          /admin/users (list, create, change role, deactivate, reset password)
+#   config.audit_view     GET /admin/audit
 #   dev.reset             POST /dev/reset (also needs EMT_ENV=dev)
 PERMISSIONS: dict[Role, frozenset[str]] = {
     Role.ADMIN: frozenset({ALL}),
     Role.DISPATCH: frozenset({
         "cases.view", "cases.create", "cases.create_call", "cases.triage", "cases.assign",
         "cases.assign_hospital", "cases.transition.any",
-        "ops.view", "hospitals.view", "responders.manage",
+        "ops.view", "hospitals.view", "responders.manage", "master.view",
     }),
     Role.OPERATIONS: frozenset({
         "cases.view", "cases.assign_hospital", "cases.transition.handover_close",
-        "ops.view", "hospitals.view",
+        "ops.view", "hospitals.view", "master.view",
     }),
     Role.DOCTOR: frozenset({"cases.view"}),
-    Role.AUDITOR: frozenset({"cases.view", "ops.view", "hospitals.view"}),
+    Role.AUDITOR: frozenset({"cases.view", "ops.view", "hospitals.view", "master.view", "config.audit_view"}),
     Role.USER_APP: frozenset({"cases.create"}),
     Role.RESPONDER: frozenset({
         "cases.view_scoped", "cases.transition.assigned", "hospitals.view",
