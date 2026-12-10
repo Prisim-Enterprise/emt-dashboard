@@ -1,0 +1,80 @@
+import { useState } from "react";
+import { liveSla } from "../flow";
+import { PRIORITY_RANK, STATUS_LABEL, since } from "../format";
+import type { Area, Case } from "../types";
+
+interface Props {
+  cases: Case[];
+  areas: Area[];
+  selectedId: number | null;
+  onSelect: (id: number) => void;
+  now: number;
+}
+
+export function CaseQueue({ cases, areas, selectedId, onSelect, now }: Props) {
+  const [onlyAction, setOnlyAction] = useState(false);
+  const sorted = [...cases]
+    .filter((c) => !onlyAction || c.needs_dispatcher)
+    .sort(
+      (a, b) =>
+        Number(b.needs_dispatcher) - Number(a.needs_dispatcher) ||
+        PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] ||
+        a.created_at.localeCompare(b.created_at),
+    );
+  const gaps = areas.filter((a) => a.coverage_gap);
+
+  return (
+    <aside className="queue">
+      <div className="queue-head">
+        <h2>Active cases ({cases.length})</h2>
+        <label className="toggle">
+          <input type="checkbox" checked={onlyAction} onChange={(e) => setOnlyAction(e.target.checked)} />
+          Needs action only
+        </label>
+      </div>
+      <div className="queue-list">
+        {sorted.length === 0 && <p className="muted pad">No active cases.</p>}
+        {sorted.map((c) => {
+          const sla = liveSla(c, now);
+          const breached = (!sla.assignDone && sla.assignBreached) || (!sla.onSceneDone && sla.onSceneBreached);
+          return (
+            <button
+              key={c.id}
+              className={`case-card ${c.id === selectedId ? "selected" : ""} ${c.needs_dispatcher ? "action" : ""}`}
+              onClick={() => onSelect(c.id)}
+            >
+              <div className="row">
+                <span className={`prio ${c.priority}`}>{c.priority}</span>
+                <span className="code">{c.code}</span>
+                <span className={`timer ${breached ? "bad" : ""}`} title="Time since SOS">
+                  {since(c.created_at, now)}
+                </span>
+              </div>
+              <div className="desc">{c.description || "No description"}</div>
+              <div className="row small">
+                <span className={`status s-${c.bucket ?? "none"}`}>{STATUS_LABEL[c.status]}</span>
+                <span className="muted">
+                  {c.area} · {c.source === "CALL" ? "Phone" : "App"}
+                </span>
+              </div>
+              {breached && <div className="sla-flag">SLA breached</div>}
+            </button>
+          );
+        })}
+      </div>
+      {gaps.length > 0 && (
+        <div className="coverage">
+          <h3>Coverage gaps</h3>
+          {gaps.map((a) => (
+            <div key={a.id} className="row small">
+              <span>{a.name}</span>
+              <span className={a.bikes_available === 0 ? "bad" : "warn"}>
+                {a.bikes_available}/{a.bikes_total} bikes free
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </aside>
+  );
+}

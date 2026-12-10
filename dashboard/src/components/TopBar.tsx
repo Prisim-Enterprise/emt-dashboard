@@ -1,0 +1,46 @@
+import type { Stats } from "../types";
+
+function Kpi({ label, value, tone }: { label: string; value: string | number; tone?: string }) {
+  return (
+    <div className={`kpi ${tone ?? ""}`}>
+      <div className="kpi-value">{value}</div>
+      <div className="kpi-label">{label}</div>
+    </div>
+  );
+}
+
+export function TopBar({ stats, connected, onNewCall }: { stats: Stats | null; connected: boolean; onNewCall: () => void }) {
+  const s = stats;
+  return (
+    <header className="topbar">
+      <div className="brand">
+        <span className="brand-mark">EMT</span>
+        <div>
+          <div className="brand-title">Central Dashboard</div>
+          <div className={`live ${connected ? "on" : "off"}`}>{connected ? "● Live" : "● Reconnecting…"}</div>
+        </div>
+      </div>
+      {s && (
+        <div className="kpis">
+          <Kpi label="Needs action" value={s.needs_dispatcher} tone={s.needs_dispatcher ? "warn" : ""} />
+          <Kpi label="Responding" value={s.buckets.responding} />
+          <Kpi label="On scene" value={s.buckets.on_scene} />
+          <Kpi label="To hospital" value={s.buckets.in_transit} />
+          <Kpi label="At hospital" value={s.buckets.at_hospital} />
+          <Kpi label="SLA breaches" value={s.sla_breaches_active} tone={s.sla_breaches_active ? "bad" : "good"} />
+          <Kpi
+            label="Bikes free"
+            value={`${s.bikes.AVAILABLE}/${s.bikes.AVAILABLE + s.bikes.BUSY + s.bikes.OFFLINE}`}
+            tone={s.coverage_gaps.length ? "warn" : ""}
+          />
+          <Kpi label="Ambulances free" value={`${s.ambulances.AVAILABLE}/${s.ambulances.AVAILABLE + s.ambulances.BUSY + s.ambulances.OFFLINE}`} />
+          <Kpi label="Closed today" value={s.closed_today} />
+          <Kpi label="Avg to scene" value={s.avg_on_scene_min_today != null ? `${s.avg_on_scene_min_today}m` : "–"} />
+        </div>
+      )}
+      <button className="primary" onClick={onNewCall}>
+        + New call
+      </button>
+    </header>
+  );
+}

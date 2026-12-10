@@ -1,0 +1,406 @@
+"""Business operations behind every API call. Each change to a case goes through _move()."""
+
+from datetime import datetime, timezone
+
+from . import config
+from .db import conn, now_iso, parse_iso
+from .geo import eta_minutes, haversine_km
+from .state_machine import (
+    BUCKETS,
+    NEEDS_DISPATCHER,
+    RELEASES_AMBULANCE,
+    RELEASES_BIKE,
+    TERMINAL,
+    Priority,
+    Status,
+    bucket_of,
+    check,
+)
+
+S = Status
+
+
+class NotFound(LookupError):
+    pass
+
+
+class Unavailable(RuntimeError):
+    """No responder / hospital can take the job right now."""
+
+
+class BadRequest(ValueError):
+    pass
+
+
+# ---------------------------------------------------------------- reads
+
+def _one(sql: str, args: tuple = ()) -> dict | None:
+    row = conn().execute(sql, args).fetchone()
+    return dict(row) if row else None
+
+
+def _all(sql: str, args: tuple = ()) -> list[dict]:
+    return [dict(r) for r in conn().execute(sql, args).fetchall()]
+
+
+def list_areas() -> list[dict]:
+    areas = _all("SELECT * FROM areas ORDER BY division, name")
+    counts = {
+        r["area_id"]: r
+        for r in _all(
+            "SELECT area_id, SUM(status='AVAILABLE') AS available, COUNT(*) AS total "
+            "FROM responders WHERE type='BIKE' GROUP BY area_id"
+        )
+    }
+    for a in areas:
+        c = counts.get(a["id"], {"available": 0, "total": 0})
+        a["bikes_available"] = c["available"] or 0
+        a["bikes_total"] = c["total"]
+        a["coverage_gap"] = a["bikes_available"] < config.MIN_BIKES_PER_AREA
+    return areas
+
+
+def list_hospitals() -> list[dict]:
+    return _all("SELECT h.*, a.name AS area FROM hospitals h JOIN areas a ON a.id = h.area_id ORDER BY h.name")
+
+
+def _enrich_responder(r: dict) -> dict:
+    age = (datetime.now(timezone.utc) - parse_iso(r["last_seen"])).total_seconds()
+    r["location_age_sec"] = int(age)
+    r["stale"] = age > config.STALE_LOCATION_SEC
+    return r
+
+
+def list_responders() -> list[dict]:
+    rows = _all(
+        "SELECT r.*, a.name AS area, c.code AS case_code FROM responders r "
+        "JOIN areas a ON a.id = r.area_id LEFT JOIN cases c ON c.id = r.current_case_id ORDER BY r.type, r.code"
+    )
+    return [_enrich_responder(r) for r in rows]
+
+
+def get_responder(responder_id: int) -> dict:
+    r = _one(
+        "SELECT r.*, a.name AS area, c.code AS case_code FROM responders r "
+        "JOIN areas a ON a.id = r.area_id LEFT JOIN cases c ON c.id = r.current_case_id WHERE r.id = ?",
+        (responder_id,),
+    )
+    if not r:
+        raise NotFound(f"Responder {responder_id} not found")
+    return _enrich_responder(r)
+
+
+_CASE_SELECT = (
+    "SELECT c.*, a.name AS area, b.code AS bike_code, m.code AS ambulance_code, h.name AS hospital_name "
+    "FROM cases c LEFT JOIN areas a ON a.id = c.area_id "
+    "LEFT JOIN responders b ON b.id = c.bike_id LEFT JOIN responders m ON m.id = c.ambulance_id "
+    "LEFT JOIN hospitals h ON h.id = c.hospital_id"
+)
+
+
+def _minutes(start: str, end: str | None) -> float:
+    end_dt = parse_iso(end) if end else datetime.now(timezone.utc)
+    return round((end_dt - parse_iso(start)).total_seconds() / 60, 1)
+
+
+def _sla(case: dict, events: list[dict]) -> dict:
+    first = lambda statuses: next((e["at"] for e in events if e["to_status"] in statuses), None)  # noqa: E731
+    assigned_at = first({S.BIKE_ASSIGNED.value, S.AMBULANCE_ASSIGNED.value})
+    on_scene_at = first({S.BIKE_ON_SCENE.value, S.PATIENT_PICKED_UP.value})
+    stop = case["closed_at"]
+    tracked = case["status"] not in (S.CANCELLED.value, S.DUPLICATE.value)
+    assign_min = _minutes(case["created_at"], assigned_at or stop)
+    on_scene_min = _minutes(case["created_at"], on_scene_at or stop)
+    return {
+        "elapsed_min": _minutes(case["created_at"], stop),
+        "assigned_at": assigned_at,
+        "on_scene_at": on_scene_at,
+        "assign_min": assign_min,
+        "on_scene_min": on_scene_min,
+        "assign_target_min": config.SLA_ASSIGN_MIN,
+        "on_scene_target_min": config.SLA_ON_SCENE_MIN,
+        "assign_breached": tracked and assign_min > config.SLA_ASSIGN_MIN,
+        "on_scene_breached": tracked and on_scene_min > config.SLA_ON_SCENE_MIN,
+    }
+
+
+def _decorate(case: dict, events: list[dict], include_events: bool) -> dict:
+    status = Status(case["status"])
+    case["bucket"] = bucket_of(status)
+    case["is_active"] = status not in TERMINAL
+    case["needs_dispatcher"] = status in NEEDS_DISPATCHER
+    case["sla"] = _sla(case, events)
+    if include_events:
+        case["events"] = events
+    return case
+
+
+def get_case(case_id: int, include_events: bool = True) -> dict:
+    case = _one(_CASE_SELECT + " WHERE c.id = ?", (case_id,))
+    if not case:
+        raise NotFound(f"Case {case_id} not found")
+    events = _all("SELECT * FROM case_events WHERE case_id = ? ORDER BY at, id", (case_id,))
+    return _decorate(case, events, include_events)
+
+
+def list_cases(scope: str = "active", limit: int = 200) -> list[dict]:
+    if scope == "active":
+        placeholders = ",".join("?" * len(TERMINAL))
+        rows = _all(
+            _CASE_SELECT + f" WHERE c.status NOT IN ({placeholders}) ORDER BY c.created_at DESC LIMIT ?",
+            (*[s.value for s in TERMINAL], limit),
+        )
+    else:
+        rows = _all(_CASE_SELECT + " ORDER BY c.created_at DESC LIMIT ?", (limit,))
+    if not rows:
+        return []
+    ids = [r["id"] for r in rows]
+    events: dict[int, list[dict]] = {i: [] for i in ids}
+    for e in _all(
+        f"SELECT * FROM case_events WHERE case_id IN ({','.join('?' * len(ids))}) ORDER BY at, id", tuple(ids)
+    ):
+        events[e["case_id"]].append(e)
+    return [_decorate(r, events[r["id"]], include_events=False) for r in rows]
+
+
+def candidates(case_id: int, responder_type: str, limit: int = 5) -> list[dict]:
+    """Available responders of a type, nearest (by estimated ETA) first."""
+    if responder_type not in config.SPEED_KMH:
+        raise BadRequest("type must be BIKE or AMBULANCE")
+    case = get_case(case_id, include_events=False)
+    out = []
+    for r in list_responders():
+        if r["type"] != responder_type or r["status"] != "AVAILABLE":
+            continue
+        d = haversine_km(case["lat"], case["lng"], r["lat"], r["lng"])
+        r["distance_km"] = round(d, 2)
+        r["eta_min"] = eta_minutes(d, responder_type)
+        out.append(r)
+    # Stale GPS goes last: its position (and so its ETA) can't be trusted.
+    out.sort(key=lambda r: (r["stale"], r["eta_min"]))
+    return out[:limit]
+
+
+def nearest_hospital(lat: float, lng: float) -> dict:
+    hospitals = [h for h in list_hospitals() if h["beds_available"] > 0]
+    if not hospitals:
+        raise Unavailable("No hospital currently has a free bed")
+    return min(hospitals, key=lambda h: haversine_km(lat, lng, h["lat"], h["lng"]))
+
+
+# ---------------------------------------------------------------- writes
+
+def _nearest_area_id(lat: float, lng: float) -> int:
+    areas = _all("SELECT id, lat, lng FROM areas")
+    return min(areas, key=lambda a: haversine_km(lat, lng, a["lat"], a["lng"]))["id"]
+
+
+def _event(case_id: int, from_s: str | None, to_s: str, actor: str, note: str | None, at: str) -> None:
+    conn().execute(
+        "INSERT INTO case_events (case_id, at, from_status, to_status, actor, note) VALUES (?, ?, ?, ?, ?, ?)",
+        (case_id, at, from_s, to_s, actor, note),
+    )
+
+
+def _release(responder_id: int | None) -> None:
+    if responder_id:
+        conn().execute(
+            "UPDATE responders SET status = 'AVAILABLE', current_case_id = NULL WHERE id = ?", (responder_id,)
+        )
+
+
+def _move(case: dict, target: Status, actor: str, note: str | None = None, **fields) -> None:
+    """Validate and apply one status transition plus its side effects. Caller manages the transaction."""
+    current = Status(case["status"])
+    check(current, target)
+    ts = now_iso()
+    sets = {"status": target.value, "updated_at": ts, **fields}
+    if target in TERMINAL:
+        sets["closed_at"] = ts
+    if target in RELEASES_BIKE and case["bike_id"]:
+        _release(case["bike_id"])
+        if target == S.TRIAGED:  # bike declined: clear it so another can be assigned
+            sets["bike_id"] = None
+    if target in RELEASES_AMBULANCE and case["ambulance_id"]:
+        _release(case["ambulance_id"])
+        if target == S.AMBULANCE_REQUESTED:  # ambulance declined
+            sets["ambulance_id"] = None
+    if target == S.HANDED_OVER and case["hospital_id"]:
+        conn().execute(
+            "UPDATE hospitals SET beds_available = MAX(beds_available - 1, 0) WHERE id = ?", (case["hospital_id"],)
+        )
+    cols = ", ".join(f"{k} = ?" for k in sets)
+    conn().execute(f"UPDATE cases SET {cols} WHERE id = ?", (*sets.values(), case["id"]))
+    _event(case["id"], current.value, target.value, actor, note, ts)
+
+
+class _tx:
+    def __enter__(self):
+        conn().execute("BEGIN IMMEDIATE")
+
+    def __exit__(self, exc_type, *_):
+        conn().execute("ROLLBACK" if exc_type else "COMMIT")
+
+
+def create_case(data: dict, actor: str) -> dict:
+    ts = now_iso()
+    priority = data.get("priority")
+    with _tx():
+        cur = conn().execute(
+            "INSERT INTO cases (code, status, priority, source, caller_name, caller_phone, description, lat, lng, "
+            "area_id, created_at, updated_at) VALUES ('pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                S.NEW.value,
+                priority or Priority.NORMAL.value,
+                data.get("source", "APP"),
+                data.get("caller_name"),
+                data.get("caller_phone"),
+                data.get("description", ""),
+                data["lat"],
+                data["lng"],
+                _nearest_area_id(data["lat"], data["lng"]),
+                ts,
+                ts,
+            ),
+        )
+        case_id = cur.lastrowid
+        code = f"EMT-{datetime.now(timezone.utc):%y%m%d}-{case_id:04d}"
+        conn().execute("UPDATE cases SET code = ? WHERE id = ?", (code, case_id))
+        _event(case_id, None, S.NEW.value, actor, f"SOS via {data.get('source', 'APP')}", ts)
+    return get_case(case_id)
+
+
+def triage(case_id: int, priority: Priority, actor: str, note: str | None = None) -> dict:
+    case = get_case(case_id, include_events=False)
+    with _tx():
+        if case["status"] == S.NEW.value:
+            _move(case, S.TRIAGED, actor, note or f"Priority {priority.value}", priority=priority.value)
+        elif case["is_active"]:  # re-prioritise without changing status
+            conn().execute("UPDATE cases SET priority = ?, updated_at = ? WHERE id = ?", (priority.value, now_iso(), case_id))
+            _event(case_id, case["status"], case["status"], actor, f"Priority changed to {priority.value}", now_iso())
+        else:
+            raise BadRequest("Case is closed")
+    return get_case(case_id)
+
+
+def _pick_responder(case_id: int, responder_type: str, responder_id: int | None) -> dict:
+    if responder_id is None:
+        options = candidates(case_id, responder_type, limit=1)
+        if not options:
+            raise Unavailable(f"No {responder_type.lower()} is available")
+        return options[0]
+    r = get_responder(responder_id)
+    if r["type"] != responder_type:
+        raise BadRequest(f"Responder {r['code']} is not a {responder_type.lower()}")
+    if r["status"] != "AVAILABLE":
+        raise Unavailable(f"{r['code']} is {r['status'].lower()}")
+    return r
+
+
+def assign_bike(case_id: int, responder_id: int | None, actor: str) -> dict:
+    case = get_case(case_id, include_events=False)
+    if case["status"] == S.NEW.value:
+        raise BadRequest("Set a priority (triage) before assigning")
+    bike = _pick_responder(case_id, "BIKE", responder_id)
+    with _tx():
+        _move(case, S.BIKE_ASSIGNED, actor, f"Assigned {bike['code']}", bike_id=bike["id"])
+        conn().execute("UPDATE responders SET status = 'BUSY', current_case_id = ? WHERE id = ?", (case_id, bike["id"]))
+    return get_case(case_id)
+
+
+def request_ambulance(case_id: int, actor: str, note: str | None = None) -> dict:
+    case = get_case(case_id, include_events=False)
+    with _tx():
+        _move(case, S.AMBULANCE_REQUESTED, actor, note or "Ambulance needed")
+    return get_case(case_id)
+
+
+def assign_ambulance(case_id: int, responder_id: int | None, hospital_id: int | None, actor: str) -> dict:
+    case = get_case(case_id, include_events=False)
+    if case["status"] == S.TRIAGED.value:  # critical: straight to ambulance
+        request_ambulance(case_id, actor, "Direct ambulance dispatch")
+        case = get_case(case_id, include_events=False)
+    amb = _pick_responder(case_id, "AMBULANCE", responder_id)
+    if hospital_id is None and case["hospital_id"] is None:
+        hospital_id = nearest_hospital(case["lat"], case["lng"])["id"]
+    extra = {"hospital_id": hospital_id} if hospital_id else {}
+    with _tx():
+        _move(case, S.AMBULANCE_ASSIGNED, actor, f"Assigned {amb['code']}", ambulance_id=amb["id"], **extra)
+        conn().execute("UPDATE responders SET status = 'BUSY', current_case_id = ? WHERE id = ?", (case_id, amb["id"]))
+    return get_case(case_id)
+
+
+def assign_hospital(case_id: int, hospital_id: int, actor: str) -> dict:
+    case = get_case(case_id, include_events=False)
+    if not case["is_active"]:
+        raise BadRequest("Case is closed")
+    h = _one("SELECT * FROM hospitals WHERE id = ?", (hospital_id,))
+    if not h:
+        raise NotFound(f"Hospital {hospital_id} not found")
+    with _tx():
+        conn().execute("UPDATE cases SET hospital_id = ?, updated_at = ? WHERE id = ?", (hospital_id, now_iso(), case_id))
+        _event(case_id, case["status"], case["status"], actor, f"Hospital set to {h['name']} (pre-alert sent)", now_iso())
+    return get_case(case_id)
+
+
+# Assignment states need a responder, so they go through assign_* instead.
+_GENERIC_FORBIDDEN = {S.BIKE_ASSIGNED, S.AMBULANCE_ASSIGNED, S.TRIAGED}
+
+
+def transition(case_id: int, target: Status, actor: str, note: str | None = None) -> dict:
+    case = get_case(case_id, include_events=False)
+    if target in _GENERIC_FORBIDDEN and not (target == S.TRIAGED and case["status"] == S.BIKE_ASSIGNED.value):
+        raise BadRequest(f"Use the dedicated endpoint to move a case to {target.value}")
+    if target == S.PATIENT_PICKED_UP and not case["hospital_id"]:
+        raise BadRequest("Choose a destination hospital before pickup")
+    with _tx():
+        _move(case, target, actor, note)
+    return get_case(case_id)
+
+
+def update_location(responder_id: int, lat: float, lng: float) -> dict:
+    get_responder(responder_id)
+    conn().execute("UPDATE responders SET lat = ?, lng = ?, last_seen = ? WHERE id = ?", (lat, lng, now_iso(), responder_id))
+    return get_responder(responder_id)
+
+
+def set_responder_status(responder_id: int, status: str) -> dict:
+    r = get_responder(responder_id)
+    if status not in ("AVAILABLE", "OFFLINE"):
+        raise BadRequest("status must be AVAILABLE or OFFLINE")
+    if r["status"] == "BUSY":
+        raise BadRequest(f"{r['code']} is on case {r['case_code']}")
+    conn().execute("UPDATE responders SET status = ? WHERE id = ?", (status, responder_id))
+    return get_responder(responder_id)
+
+
+# ---------------------------------------------------------------- stats
+
+def stats() -> dict:
+    active = list_cases("active", limit=1000)
+    today = datetime.now(timezone.utc).date().isoformat()
+    closed_today = _all("SELECT * FROM cases WHERE closed_at >= ? ", (today,))
+    closed_ids = [c["id"] for c in closed_today]
+    on_scene_times = []
+    if closed_ids:
+        for row in _all(
+            f"SELECT c.created_at, MIN(e.at) AS on_scene_at FROM cases c JOIN case_events e ON e.case_id = c.id "
+            f"WHERE c.id IN ({','.join('?' * len(closed_ids))}) AND e.to_status IN ('BIKE_ON_SCENE','PATIENT_PICKED_UP') "
+            f"GROUP BY c.id",
+            tuple(closed_ids),
+        ):
+            on_scene_times.append(_minutes(row["created_at"], row["on_scene_at"]))
+    responders = list_responders()
+    areas = list_areas()
+    return {
+        "active": len(active),
+        "buckets": {name: sum(1 for c in active if c["bucket"] == name) for name in BUCKETS},
+        "needs_dispatcher": sum(1 for c in active if c["needs_dispatcher"]),
+        "sla_breaches_active": sum(1 for c in active if c["sla"]["assign_breached"] or c["sla"]["on_scene_breached"]),
+        "closed_today": len(closed_today),
+        "avg_on_scene_min_today": round(sum(on_scene_times) / len(on_scene_times), 1) if on_scene_times else None,
+        "bikes": {s: sum(1 for r in responders if r["type"] == "BIKE" and r["status"] == s) for s in ("AVAILABLE", "BUSY", "OFFLINE")},
+        "ambulances": {s: sum(1 for r in responders if r["type"] == "AMBULANCE" and r["status"] == s) for s in ("AVAILABLE", "BUSY", "OFFLINE")},
+        "coverage_gaps": [a["name"] for a in areas if a["coverage_gap"]],
+        "sla_targets": {"assign_min": config.SLA_ASSIGN_MIN, "on_scene_min": config.SLA_ON_SCENE_MIN},
+    }

@@ -1,0 +1,172 @@
+"""SQLite storage using Python's built-in sqlite3.
+
+SQLAlchemy's compiled extension is blocked by Windows Application Control on the dev PC,
+so Phase 0 talks to SQLite directly. All SQL lives in this file and services.py; moving
+to PostgreSQL + PostGIS later means replacing this layer, not the API.
+"""
+
+import random
+import sqlite3
+from datetime import datetime, timezone
+
+from .config import DB_PATH
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS areas (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    division TEXT NOT NULL,
+    lat REAL NOT NULL,
+    lng REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS hospitals (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    area_id INTEGER NOT NULL REFERENCES areas(id),
+    lat REAL NOT NULL,
+    lng REAL NOT NULL,
+    beds_available INTEGER NOT NULL DEFAULT 0,
+    specialties TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS responders (
+    id INTEGER PRIMARY KEY,
+    code TEXT NOT NULL UNIQUE,
+    type TEXT NOT NULL CHECK (type IN ('BIKE', 'AMBULANCE')),
+    area_id INTEGER NOT NULL REFERENCES areas(id),
+    lat REAL NOT NULL,
+    lng REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'AVAILABLE' CHECK (status IN ('AVAILABLE', 'BUSY', 'OFFLINE')),
+    current_case_id INTEGER REFERENCES cases(id),
+    last_seen TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cases (
+    id INTEGER PRIMARY KEY,
+    code TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL,
+    priority TEXT NOT NULL DEFAULT 'NORMAL',
+    source TEXT NOT NULL DEFAULT 'APP' CHECK (source IN ('APP', 'CALL')),
+    caller_name TEXT,
+    caller_phone TEXT,
+    description TEXT NOT NULL DEFAULT '',
+    lat REAL NOT NULL,
+    lng REAL NOT NULL,
+    area_id INTEGER REFERENCES areas(id),
+    bike_id INTEGER REFERENCES responders(id),
+    ambulance_id INTEGER REFERENCES responders(id),
+    hospital_id INTEGER REFERENCES hospitals(id),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    closed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS case_events (
+    id INTEGER PRIMARY KEY,
+    case_id INTEGER NOT NULL REFERENCES cases(id),
+    at TEXT NOT NULL,
+    from_status TEXT,
+    to_status TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    note TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_cases_status ON cases(status);
+CREATE INDEX IF NOT EXISTS ix_events_case ON case_events(case_id, at);
+"""
+
+# Demo master data. Areas are real Bengaluru localities with approximate centres;
+# hospital names, beds and fleet sizes are made up for the prototype.
+AREAS = [
+    ("Jayanagar", "South", 12.9250, 77.5838),
+    ("Koramangala", "South", 12.9352, 77.6245),
+    ("Indiranagar", "East", 12.9719, 77.6412),
+    ("Whitefield", "East", 12.9698, 77.7500),
+    ("Marathahalli", "East", 12.9569, 77.7011),
+    ("Hebbal", "North", 13.0358, 77.5970),
+    ("Yelahanka", "North", 13.1007, 77.5963),
+    ("Malleshwaram", "West", 13.0031, 77.5643),
+    ("Rajajinagar", "West", 12.9910, 77.5520),
+    ("Electronic City", "South", 12.8452, 77.6602),
+]
+
+HOSPITALS = [
+    ("Jayanagar General Hospital (demo)", "Jayanagar", 12.9298, 77.5801, 8, "Trauma,Cardiac,General"),
+    ("Koramangala Multi-Speciality (demo)", "Koramangala", 12.9330, 77.6170, 5, "Cardiac,Neuro,General"),
+    ("Indiranagar City Hospital (demo)", "Indiranagar", 12.9780, 77.6380, 4, "General,Orthopaedic"),
+    ("Whitefield Medical Centre (demo)", "Whitefield", 12.9750, 77.7420, 6, "Trauma,General"),
+    ("Hebbal North Hospital (demo)", "Hebbal", 13.0410, 77.5920, 7, "Cardiac,Trauma,General"),
+    ("Malleshwaram Memorial (demo)", "Malleshwaram", 13.0060, 77.5700, 3, "Neuro,General"),
+    ("Electronic City Care (demo)", "Electronic City", 12.8490, 77.6650, 5, "Trauma,General"),
+]
+
+BIKES_PER_AREA = 3
+AMBULANCE_AREAS = ["Jayanagar", "Koramangala", "Indiranagar", "Whitefield", "Hebbal", "Malleshwaram", "Electronic City", "Yelahanka"]
+
+
+def now_iso() -> str:
+    # Milliseconds, so clients can tell apart two updates in the same second.
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def parse_iso(value: str) -> datetime:
+    return datetime.fromisoformat(value)
+
+
+_conn: sqlite3.Connection | None = None
+
+
+def conn() -> sqlite3.Connection:
+    """One shared connection. All DB work runs on the server's event-loop thread."""
+    global _conn
+    if _conn is None:
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _conn = sqlite3.connect(DB_PATH, check_same_thread=False, isolation_level=None)
+        _conn.row_factory = sqlite3.Row
+        _conn.execute("PRAGMA foreign_keys = ON")
+        _conn.execute("PRAGMA journal_mode = WAL")
+    return _conn
+
+
+def init_db(seed: bool = True) -> None:
+    c = conn()
+    c.executescript(SCHEMA)
+    if seed and c.execute("SELECT COUNT(*) FROM areas").fetchone()[0] == 0:
+        _seed(c)
+
+
+def reset_db() -> None:
+    c = conn()
+    # responders and cases reference each other, so drop with FK checks off.
+    c.execute("PRAGMA foreign_keys = OFF")
+    c.executescript(
+        "DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS responders; DROP TABLE IF EXISTS cases;"
+        "DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS areas;"
+    )
+    c.execute("PRAGMA foreign_keys = ON")
+    init_db(seed=True)
+
+
+def _seed(c: sqlite3.Connection) -> None:
+    rnd = random.Random(42)
+    ts = now_iso()
+    c.execute("BEGIN")
+    area_ids = {}
+    for name, division, lat, lng in AREAS:
+        cur = c.execute("INSERT INTO areas (name, division, lat, lng) VALUES (?, ?, ?, ?)", (name, division, lat, lng))
+        area_ids[name] = (cur.lastrowid, lat, lng)
+    for name, area, lat, lng, beds, spec in HOSPITALS:
+        c.execute(
+            "INSERT INTO hospitals (name, area_id, lat, lng, beds_available, specialties) VALUES (?, ?, ?, ?, ?, ?)",
+            (name, area_ids[area][0], lat, lng, beds, spec),
+        )
+    for name, (aid, lat, lng) in area_ids.items():
+        prefix = "".join(w[0] for w in name.split()).upper() if " " in name else name[:3].upper()
+        for i in range(1, BIKES_PER_AREA + 1):
+            c.execute(
+                "INSERT INTO responders (code, type, area_id, lat, lng, last_seen) VALUES (?, 'BIKE', ?, ?, ?, ?)",
+                (f"B-{prefix}-{i}", aid, lat + rnd.uniform(-0.012, 0.012), lng + rnd.uniform(-0.012, 0.012), ts),
+            )
+    for i, name in enumerate(AMBULANCE_AREAS, start=1):
+        aid, lat, lng = area_ids[name]
+        c.execute(
+            "INSERT INTO responders (code, type, area_id, lat, lng, last_seen) VALUES (?, 'AMBULANCE', ?, ?, ?, ?)",
+            (f"AMB-{i:02d}", aid, lat + rnd.uniform(-0.006, 0.006), lng + rnd.uniform(-0.006, 0.006), ts),
+        )
+    c.execute("COMMIT")

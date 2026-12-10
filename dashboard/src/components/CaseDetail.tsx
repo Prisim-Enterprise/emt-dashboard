@@ -1,0 +1,298 @@
+import { useCallback, useEffect, useState } from "react";
+import { api } from "../api";
+import { liveSla, overrideTargets } from "../flow";
+import { STATUS_LABEL, actorLabel, clock, since } from "../format";
+import type { Case, Hospital, Priority, Responder, Status } from "../types";
+
+interface Props {
+  summary: Case;
+  lastUpdate: Case | null;
+  hospitals: Hospital[];
+  now: number;
+  onError: (msg: string) => void;
+  onClose: () => void;
+}
+
+function SlaBar({ label, value, target, done, breached }: { label: string; value: number; target: number; done: boolean; breached: boolean }) {
+  const pct = Math.min(100, (value / target) * 100);
+  return (
+    <div className="sla">
+      <div className="row small">
+        <span>{label}</span>
+        <span className={breached ? "bad" : done ? "good" : ""}>
+          {value.toFixed(1)} / {target} min {done ? "✓" : ""}
+        </span>
+      </div>
+      <div className="bar">
+        <div className={`fill ${breached ? "bad" : done ? "good" : ""}`} style={{ width: `${pct}%` }} />
+      </div>
+    </div>
+  );
+}
+
+function Candidates({ caseId, type, onAssign }: { caseId: number; type: "BIKE" | "AMBULANCE"; onAssign: (r?: Responder) => void }) {
+  const [list, setList] = useState<Responder[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    const load = () => api.candidates(caseId, type).then((l) => live && setList(l)).catch(() => undefined);
+    load();
+    const t = window.setInterval(load, 5000);
+    return () => {
+      live = false;
+      window.clearInterval(t);
+    };
+  }, [caseId, type]);
+
+  if (!list) return <p className="muted small">Finding nearest {type === "BIKE" ? "bikes" : "ambulances"}…</p>;
+  if (!list.length) return <p className="bad small">No {type === "BIKE" ? "bike" : "ambulance"} available. Escalate.</p>;
+  return (
+    <div className="cands">
+      <div className="small muted">Nearest available (straight-line ETA estimate)</div>
+      {list.map((r, i) => (
+        <div key={r.id} className="cand">
+          <span>
+            <b>{r.code}</b> <span className="muted">{r.area}</span>
+            {r.stale && <span className="warn"> · GPS stale</span>}
+          </span>
+          <span className="muted">
+            {r.distance_km} km · ~{r.eta_min} min
+          </span>
+          <button className={i === 0 ? "primary" : ""} onClick={() => onAssign(r)}>
+            Assign
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Keep whichever copy is newer, so a slow fetch can't overwrite a fresher live update. */
+function newer(prev: Case, next: Case): Case {
+  return next.updated_at >= prev.updated_at ? next : prev;
+}
+
+export function CaseDetail({ summary, lastUpdate, hospitals, now, onError, onClose }: Props) {
+  const [detail, setDetail] = useState<Case>(summary);
+  const [busy, setBusy] = useState(false);
+  const [hospitalId, setHospitalId] = useState<number | "">(summary.hospital_id ?? "");
+  const [note, setNote] = useState("");
+
+  // Live summary (from the WebSocket) wins when it's newer; the timeline comes from the fetched detail.
+  const c: Case = summary.updated_at > detail.updated_at ? { ...summary, events: detail.events } : detail;
+  const setC = useCallback((x: Case) => setDetail((p) => newer(p, x)), []);
+  const reload = useCallback(() => api.case(summary.id).then(setC).catch(() => undefined), [summary.id, setC]);
+  useEffect(() => {
+    reload();
+  }, [reload]);
+  // Another app moved this case: refresh the timeline.
+  useEffect(() => {
+    if (lastUpdate?.id === summary.id) reload();
+  }, [lastUpdate, summary.id, reload]);
+  useEffect(() => {
+    if (c.hospital_id) setHospitalId(c.hospital_id);
+  }, [c.hospital_id]);
+
+  async function act(fn: () => Promise<Case>) {
+    setBusy(true);
+    try {
+      setC(await fn());
+      setNote("");
+    } catch (e) {
+      onError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const sla = liveSla(c, now);
+  const st: Status = c.status;
+  const hid = hospitalId === "" ? undefined : hospitalId;
+  const triage = (p: Priority) => act(() => api.triage(c.id, p));
+  const go = (to: Status) => act(() => api.transition(c.id, to, note || undefined));
+
+  const hospitalPicker = (
+    <label className="small">
+      Destination hospital
+      <select
+        value={hospitalId}
+        onChange={(e) => {
+          const v = e.target.value === "" ? "" : Number(e.target.value);
+          setHospitalId(v);
+          if (v !== "" && ["AMBULANCE_ASSIGNED", "AMBULANCE_EN_ROUTE", "PATIENT_PICKED_UP", "BIKE_ON_SCENE"].includes(st))
+            act(() => api.assignHospital(c.id, v));
+        }}
+      >
+        <option value="">Nearest with a free bed (auto)</option>
+        {hospitals.map((h) => (
+          <option key={h.id} value={h.id} disabled={h.beds_available === 0}>
+            {h.name} · {h.beds_available} beds
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+
+  return (
+    <aside className="detail">
+      <div className="detail-head">
+        <div>
+          <div className="row">
+            <span className={`prio ${c.priority}`}>{c.priority}</span>
+            <h2>{c.code}</h2>
+          </div>
+          <div className="muted small">
+            {STATUS_LABEL[st]} · {c.area} · SOS {since(c.created_at, now)} ago · via {c.source === "CALL" ? "phone" : "app"}
+          </div>
+        </div>
+        <button className="icon" onClick={onClose} aria-label="Close">
+          ✕
+        </button>
+      </div>
+
+      <section>
+        <p className="desc-lg">{c.description || "No description"}</p>
+        <div className="small">
+          Caller: {c.caller_name ?? "unknown"} {c.caller_phone && <a href={`tel:${c.caller_phone}`}>{c.caller_phone}</a>}
+        </div>
+        <div className="small muted">
+          {c.bike_code && <>🏍 {c.bike_code} </>}
+          {c.ambulance_code && <>· 🚑 {c.ambulance_code} </>}
+          {c.hospital_name && <>· 🏥 {c.hospital_name}</>}
+        </div>
+      </section>
+
+      {c.is_active && (
+        <section>
+          <SlaBar label="SOS → assigned" value={sla.assign} target={sla.assignTarget} done={sla.assignDone} breached={sla.assignBreached} />
+          <SlaBar label="SOS → on scene" value={sla.onScene} target={sla.onSceneTarget} done={sla.onSceneDone} breached={sla.onSceneBreached} />
+        </section>
+      )}
+
+      {c.is_active && (
+        <section className="actions-box">
+          <h3>Next step</h3>
+          {st === "NEW" && (
+            <>
+              <p className="small">Set the priority to start dispatch.</p>
+              <div className="btns">
+                <button className="crit" disabled={busy} onClick={() => triage("CRITICAL")}>Critical</button>
+                <button className="high" disabled={busy} onClick={() => triage("HIGH")}>High</button>
+                <button disabled={busy} onClick={() => triage("NORMAL")}>Normal</button>
+              </div>
+            </>
+          )}
+
+          {st === "TRIAGED" && (
+            <>
+              <Candidates caseId={c.id} type="BIKE" onAssign={(r) => act(() => api.assignBike(c.id, r?.id))} />
+              {c.priority === "CRITICAL" && (
+                <div className="alt">
+                  <div className="small">Or skip the bike and send an ambulance now:</div>
+                  {hospitalPicker}
+                  <button className="crit" disabled={busy} onClick={() => act(() => api.assignAmbulance(c.id, undefined, hid))}>
+                    Send nearest ambulance
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+
+          {st === "BIKE_ASSIGNED" && (
+            <>
+              <p className="small">Waiting for {c.bike_code} to accept…</p>
+              <button disabled={busy} onClick={() => go("TRIAGED")}>No answer: reassign</button>
+            </>
+          )}
+
+          {(st === "BIKE_EN_ROUTE" || st === "BIKE_ON_SCENE") && (
+            <>
+              <p className="small">
+                {st === "BIKE_EN_ROUTE" ? `${c.bike_code} is on the way.` : `${c.bike_code} is assessing the patient.`}
+              </p>
+              {st === "BIKE_ON_SCENE" && (
+                <div className="btns">
+                  <button className="high" disabled={busy} onClick={() => act(() => api.requestAmbulance(c.id))}>
+                    Request ambulance
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+
+          {st === "AMBULANCE_REQUESTED" && (
+            <>
+              {hospitalPicker}
+              <Candidates caseId={c.id} type="AMBULANCE" onAssign={(r) => act(() => api.assignAmbulance(c.id, r?.id, hid))} />
+            </>
+          )}
+
+          {st === "AMBULANCE_ASSIGNED" && (
+            <>
+              <p className="small">Waiting for {c.ambulance_code} to accept…</p>
+              {hospitalPicker}
+              <button disabled={busy} onClick={() => go("AMBULANCE_REQUESTED")}>No answer: reassign</button>
+            </>
+          )}
+
+          {(st === "AMBULANCE_EN_ROUTE" || st === "PATIENT_PICKED_UP") && (
+            <>
+              <p className="small">{st === "AMBULANCE_EN_ROUTE" ? `${c.ambulance_code} is on the way.` : "Patient in transit. Hospital pre-alerted."}</p>
+              {hospitalPicker}
+            </>
+          )}
+
+          {st === "AT_HOSPITAL" && (
+            <>
+              <p className="small">Arrived at {c.hospital_name}. Waiting for the hospital to confirm handover.</p>
+              <button disabled={busy} onClick={() => go("HANDED_OVER")}>Confirm handover</button>
+            </>
+          )}
+
+          {st === "HANDED_OVER" && (
+            <>
+              <p className="small">Record the outcome and close the case.</p>
+              <button className="primary" disabled={busy} onClick={() => go("CLOSED")}>Close case</button>
+            </>
+          )}
+
+          <input className="note" placeholder="Note for the log (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
+
+          <details className="override">
+            <summary>Manual override / change priority</summary>
+            <div className="btns">
+              {(["CRITICAL", "HIGH", "NORMAL"] as Priority[])
+                .filter((p) => p !== c.priority && st !== "NEW")
+                .map((p) => (
+                  <button key={p} disabled={busy} onClick={() => triage(p)}>Set {p.toLowerCase()}</button>
+                ))}
+            </div>
+            <div className="btns">
+              {overrideTargets(c).map((to) => (
+                <button key={to} disabled={busy} className={to === "CANCELLED" || to === "DUPLICATE" ? "danger" : ""} onClick={() => go(to)}>
+                  {STATUS_LABEL[to]}
+                </button>
+              ))}
+            </div>
+            <p className="muted small">Use when a field app can't update the case itself. Every action is logged with your name.</p>
+          </details>
+        </section>
+      )}
+
+      <section>
+        <h3>Timeline</h3>
+        <ol className="timeline">
+          {(c.events ?? []).map((e) => (
+            <li key={e.id}>
+              <span className="t">{clock(e.at)}</span>
+              <span>
+                <b>{e.from_status === e.to_status ? "Update" : STATUS_LABEL[e.to_status]}</b>
+                <span className="muted"> · {actorLabel(e.actor)}</span>
+                {e.note && <div className="small">{e.note}</div>}
+              </span>
+            </li>
+          ))}
+        </ol>
+      </section>
+    </aside>
+  );
+}
