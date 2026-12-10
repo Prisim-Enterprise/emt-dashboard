@@ -1,0 +1,75 @@
+"""Roles and what each may do. Pure data: no database, no web framework.
+
+A permission is a plain string. `auth.require("cases.triage")` guards an endpoint with it. Device roles
+(responder, hospital) also need a per-record check (their own case / their own hospital): those live in
+auth.py next to the endpoint guards, and the permissions below only say that the role is *eligible*.
+"""
+
+from enum import Enum
+
+
+class Role(str, Enum):
+    # Staff
+    ADMIN = "ADMIN"
+    DISPATCH = "DISPATCH"
+    OPERATIONS = "OPERATIONS"
+    DOCTOR = "DOCTOR"
+    AUDITOR = "AUDITOR"
+    # Devices (field apps); responder and hospital accounts are bound to one record
+    USER_APP = "USER_APP"
+    RESPONDER = "RESPONDER"
+    HOSPITAL = "HOSPITAL"
+
+
+DEVICE_ROLES = {Role.USER_APP, Role.RESPONDER, Role.HOSPITAL}
+
+ALL = "*"  # ADMIN holds every permission
+
+# Permission names, with the endpoints they guard:
+#   cases.view            GET /cases, /cases/{id}                       (all cases)
+#   cases.view_scoped     same endpoints, but only the device's own case(s)
+#   cases.create          POST /cases (source APP, no priority)
+#   cases.create_call     ...with source=CALL or a priority set (phone call-taker)
+#   cases.triage          POST /cases/{id}/triage
+#   cases.assign          candidates, assign-bike, request-ambulance, assign-ambulance
+#   cases.assign_hospital POST /cases/{id}/assign-hospital
+#   cases.transition.any            POST /cases/{id}/transition, any target
+#   cases.transition.handover_close ...only HANDED_OVER and CLOSED
+#   cases.transition.assigned       ...only the responder's own assigned case, targets by vehicle type
+#   cases.transition.own_hospital   ...only HANDED_OVER, only for cases going to the device's hospital
+#   ops.view              GET /areas, /responders (all), /stats
+#   hospitals.view        GET /hospitals
+#   responders.view_self  GET /responders returns just the device's own record
+#   responders.manage     POST /responders/{id}/status for any responder
+#   responders.self       POST /responders/{id}/location and /status for the device's own responder only
+#   dev.reset             POST /dev/reset (also needs EMT_ENV=dev)
+PERMISSIONS: dict[Role, frozenset[str]] = {
+    Role.ADMIN: frozenset({ALL}),
+    Role.DISPATCH: frozenset({
+        "cases.view", "cases.create", "cases.create_call", "cases.triage", "cases.assign",
+        "cases.assign_hospital", "cases.transition.any",
+        "ops.view", "hospitals.view", "responders.manage",
+    }),
+    Role.OPERATIONS: frozenset({
+        "cases.view", "cases.assign_hospital", "cases.transition.handover_close",
+        "ops.view", "hospitals.view",
+    }),
+    Role.DOCTOR: frozenset({"cases.view"}),
+    Role.AUDITOR: frozenset({"cases.view", "ops.view", "hospitals.view"}),
+    Role.USER_APP: frozenset({"cases.create"}),
+    Role.RESPONDER: frozenset({
+        "cases.view_scoped", "cases.transition.assigned", "hospitals.view",
+        "responders.view_self", "responders.self",
+    }),
+    Role.HOSPITAL: frozenset({"cases.view_scoped", "cases.transition.own_hospital"}),
+}
+
+
+def has_permission(role: Role, permission: str) -> bool:
+    granted = PERMISSIONS[role]
+    return ALL in granted or permission in granted
+
+
+def permissions_of(role: Role) -> list[str]:
+    granted = PERMISSIONS[role]
+    return ["*"] if ALL in granted else sorted(granted)

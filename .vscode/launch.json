@@ -10,6 +10,7 @@
       "args": ["app.main:app", "--port", "8000"],
       "cwd": "${workspaceFolder}/backend",
       "python": "${workspaceFolder}/.venv/Scripts/python.exe",
+      "env": { "EMT_ENV": "dev" },
       "justMyCode": true
     },
     {

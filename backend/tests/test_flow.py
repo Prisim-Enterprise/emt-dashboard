@@ -1,22 +1,13 @@
-"""End-to-end checks of the case lifecycle through the HTTP API, on a throwaway database."""
+"""End-to-end checks of the case lifecycle through the HTTP API, on a throwaway database.
 
-import os
-import tempfile
+Logged in as the demo dispatcher (who may do every step); who else may do what is in test_permissions.py.
+"""
 
-os.environ["EMT_DB_PATH"] = os.path.join(tempfile.mkdtemp(), "test.db")
-
-from fastapi.testclient import TestClient  # noqa: E402
-
-from app.main import app  # noqa: E402
-
-SOS = {"lat": 12.9260, "lng": 77.5850, "description": "Elderly man collapsed", "source": "APP"}
+from helpers import SOS, fresh_client
 
 
 def client():
-    c = TestClient(app)
-    c.__enter__()  # runs lifespan -> init_db
-    c.post("/api/dev/reset")
-    return c
+    return fresh_client("asha")
 
 
 def responder(c, rid):
@@ -45,7 +36,7 @@ def test_full_flow_with_ambulance():
     assert responder(c, bike_id)["status"] == "BUSY"
 
     for to in ("BIKE_EN_ROUTE", "BIKE_ON_SCENE", "AMBULANCE_REQUESTED"):
-        r = c.post(f"/api/cases/{cid}/transition", json={"to": to}, headers={"X-Actor": "bike:test"})
+        r = c.post(f"/api/cases/{cid}/transition", json={"to": to})
         assert r.status_code == 200, r.text
 
     case = c.post(f"/api/cases/{cid}/assign-ambulance", json={}).json()
@@ -59,7 +50,8 @@ def test_full_flow_with_ambulance():
     case = c.get(f"/api/cases/{cid}").json()
     assert case["status"] == "CLOSED" and case["closed_at"]
     assert [e["to_status"] for e in case["events"]][:3] == ["NEW", "TRIAGED", "BIKE_ASSIGNED"]
-    assert case["events"][3]["actor"] == "bike:test"
+    # The audit actor is the logged-in user, never something the client chose.
+    assert {e["actor"] for e in case["events"]} == {"dispatcher:asha"}
     assert case["sla"]["on_scene_at"] is not None
     assert responder(c, bike_id)["status"] == "AVAILABLE"
     assert responder(c, case["ambulance_id"])["status"] == "AVAILABLE"

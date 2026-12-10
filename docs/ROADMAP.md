@@ -16,13 +16,13 @@ Build in milestone order; each numbered item is roughly one feature branch.
 | Reports & analytics | 🟡 | Today's counts and average time to scene only |
 | SLA & response-time monitoring | 🟡 | Timers + breach flags; targets are placeholders |
 | Notifications & communication | ⬜ | |
-| User roles & access | ⬜ | Actor is a header anyone can set |
+| User roles & access | 🟡 | Backend login, roles and per-record device rules done; dashboard login screen not yet |
 | Master & configuration | ⬜ | Seed data in code |
 | Data & audit logs | 🟡 | Case events recorded; no viewer, no login/access log |
 
 ## Milestone 1: Identity and master data (foundation)
 
-1. **Login and roles** ⬜
+1. **Login and roles** 🟡 (backend done on `feature/auth`; the dashboard part below is still to do)
    - Users table, password hashing with stdlib `hashlib.scrypt` (compiled hash libraries are blocked on the dev PC), JWT sessions.
    - Roles: Admin, Dispatch, Doctor, Operations, Auditor, plus device accounts for Bike, Ambulance and Hospital apps.
    - Every endpoint checks the role; the audit actor comes from the login, not the `X-Actor` header.

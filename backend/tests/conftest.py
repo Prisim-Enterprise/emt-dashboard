@@ -1,0 +1,13 @@
+"""Runs before any test module imports the app, so the settings below are in place first.
+
+They are assigned (not setdefault) on purpose: a developer's own EMT_* variables must never leak into tests.
+"""
+
+import os
+import tempfile
+
+os.environ["EMT_ENV"] = "dev"
+os.environ["EMT_DB_PATH"] = os.path.join(tempfile.mkdtemp(), "test.db")
+os.environ["EMT_JWT_SECRET"] = "test-only-secret-" + "x" * 48  # also keeps tests from writing backend/.jwt_secret
+os.environ["EMT_DEV_PASSWORD"] = "test-password-only"
+os.environ["EMT_SCRYPT_N"] = "16"  # near-zero hashing cost: every reset re-hashes ~50 demo accounts

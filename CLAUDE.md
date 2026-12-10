@@ -6,12 +6,13 @@ ambulance and hospital apps. What to build next: [docs/ROADMAP.md](docs/ROADMAP.
 
 ## Commands (PowerShell, from the repo root)
 
-- API: `& ".\.venv\Scripts\python.exe" -m uvicorn app.main:app --app-dir backend --reload --port 8000`
+- API: `$env:EMT_ENV = "dev"; & ".\.venv\Scripts\python.exe" -m uvicorn app.main:app --app-dir backend --reload --port 8000`
+  (`EMT_ENV` defaults to production, which has no demo accounts, no dev reset and requires `EMT_JWT_SECRET`)
 - Dashboard: `npm --prefix dashboard run dev` → http://localhost:5173
 - Simulator: `& ".\.venv\Scripts\python.exe" simulator\simulate.py --speed 3` (add `--auto-dispatch` for a hands-off demo)
 - Backend tests: `cd backend; ..\.venv\Scripts\python.exe -m pytest -q tests`
 - Dashboard type check + build: `npm --prefix dashboard run build`
-- Reset dev DB: `Invoke-WebRequest -Method Post http://127.0.0.1:8000/api/dev/reset`
+- Reset dev DB (admin token needed, dev only): see the snippet in README.md, "Run it"
 
 ## Windows Application Control on the dev PC (important)
 
@@ -34,6 +35,11 @@ or already known to load.
 - Endpoints that change data broadcast over the WebSocket hub (`push_case`, `hub.broadcast`) so every
   dashboard stays live. The dashboard never polls for cases.
 - Field apps (and the simulator) use only the public HTTP API; no shortcuts into the database.
+- Every endpoint is guarded with `auth.require(<permission>)` (or `current_user`); the role-to-permission table is
+  `backend/app/permissions.py`, and per-record rules for device accounts are in `backend/app/auth.py`. A new endpoint
+  without a guard fails `test_every_api_route_requires_a_token`; add it to the matrix in `tests/test_permissions.py`.
+- The audit actor is always `user.actor` from the login. Never accept an actor from the client, and never log
+  passwords or tokens.
 - Timestamps are UTC ISO strings with milliseconds (`db.now_iso()`); the UI compares them to keep the newest copy.
 
 ## Working conventions
