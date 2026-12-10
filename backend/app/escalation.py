@@ -30,6 +30,7 @@ SEVERITY = {
     "NEW_CRITICAL_SOS": "CRITICAL",
     "NO_RESPONDER_AVAILABLE": "CRITICAL",
     "ACCEPT_TIMEOUT": "WARNING",
+    "POSSIBLE_DUPLICATE": "WARNING",
     "SLA_ASSIGN_BREACH": "WARNING",
     "SLA_ON_SCENE_BREACH": "WARNING",
 }
@@ -154,6 +155,11 @@ def _raise_alerts(now: datetime, cases: dict[int, dict], available: dict, change
             tried = len(svc.tried_responders(c["id"]))
             extra = f" ({tried} already tried)" if tried else ""
             _alert("NO_RESPONDER_AVAILABLE", c, tried, f"No responder available for {c['code']} in {c['area']}{extra}", now, changes)
+        if c.get("duplicate_suggestions"):
+            best = svc.suggested_links(c["id"])[0]
+            more = f" (+{c['duplicate_suggestions'] - 1} more)" if c["duplicate_suggestions"] > 1 else ""
+            _alert("POSSIBLE_DUPLICATE", c, 0,
+                   f"{c['code']} may be the same incident as {best['other_code']} ({best['distance_m']:g} m, {best['minutes_apart']:g} min apart){more}", now, changes)
         sla = c["sla"]
         if sla["assign_breached"] and sla["assigned_at"] is None:
             _alert("SLA_ASSIGN_BREACH", c, 0, f"{c['code']} has waited {sla['assign_min']:g} min for a responder (target {sla['assign_target_min']:g})", now, changes)
@@ -172,6 +178,8 @@ def _still_true(alert: dict, case: dict | None, available: dict) -> bool:
         return status not in _ACCEPTED
     if kind == "NO_RESPONDER_AVAILABLE":
         return _nobody_free(case, available)
+    if kind == "POSSIBLE_DUPLICATE":
+        return bool(case.get("duplicate_suggestions"))
     if kind == "SLA_ASSIGN_BREACH":
         return case["sla"]["assigned_at"] is None
     if kind == "SLA_ON_SCENE_BREACH":

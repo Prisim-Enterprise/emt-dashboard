@@ -57,6 +57,8 @@ ROWS = [
         {R.ADMIN, R.DISPATCH}),
     Row("POST assign-bike", "TRIAGED", "POST", lambda x: f"/api/cases/{x['case']}/assign-bike", {},
         {R.ADMIN, R.DISPATCH}),
+    Row("GET cases/nearby", "NEW", "GET", lambda x: "/api/cases/nearby?lat=12.926&lng=77.585", None, {R.ADMIN, R.DISPATCH}),
+    Row("POST callers", "NEW", "POST", lambda x: f"/api/cases/{x['case']}/callers", {"description": "again"}, {R.ADMIN, R.DISPATCH}),
     Row("POST reassign", "BIKE_ASSIGNED", "POST", lambda x: f"/api/cases/{x['case']}/reassign", None, {R.ADMIN, R.DISPATCH}),
     Row("POST request-ambulance", "BIKE_ON_SCENE", "POST", lambda x: f"/api/cases/{x['case']}/request-ambulance", None,
         {R.ADMIN, R.DISPATCH}),

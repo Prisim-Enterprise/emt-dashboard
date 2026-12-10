@@ -306,3 +306,17 @@ dl.diff dd { margin: 0; word-break: break-word; }
 .alert-row .roles-col { display: flex; flex-direction: column; gap: 6px; }
 .alert-row .roles { align-items: center; }
 .alert-row input.mini { width: 70px; }
+
+/* duplicate SOS */
+.case-card .dup-badge { font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 10px; background: #1e3a5f; color: #bfdbfe; white-space: nowrap; }
+.dup-card { border: 1px solid var(--line); border-left: 4px solid #60a5fa; border-radius: 8px; padding: 8px 10px; background: #0f1a2b; display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+.dup-compare { width: 100%; border-collapse: collapse; font-size: 12px; table-layout: fixed; }
+.dup-compare th, .dup-compare td { text-align: left; vertical-align: top; padding: 3px 6px 3px 0; word-break: break-word; }
+.dup-compare th { color: var(--muted); font-weight: 600; width: 22%; }
+.dup-compare thead th { color: var(--text, inherit); }
+.dup-link { background: none; border: none; padding: 0; color: #93c5fd; text-decoration: underline; cursor: pointer; font: inherit; }
+.dup-note { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 13px; background: #121826; }
+.timeline li.is-link .t { color: #93c5fd; }
+.dup-found { border: 1px solid #1e3a5f; border-radius: 8px; padding: 8px 10px; background: #0f1a2b; display: flex; flex-direction: column; gap: 6px; }
+.dup-found .item { display: flex; flex-direction: column; gap: 4px; border-top: 1px dashed var(--line); padding-top: 6px; }
+.dup-found .item:first-of-type { border-top: none; padding-top: 0; }

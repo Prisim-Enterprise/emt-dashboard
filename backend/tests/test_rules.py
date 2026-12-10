@@ -23,7 +23,8 @@ def test_rules_are_seeded_from_config_defaults():
     assert set(rules["sla"]) == {"CRITICAL", "HIGH", "NORMAL"}
     for priority in rules["sla"].values():
         assert priority == {"assign_min": 2.0, "on_scene_min": 8.0}          # config.py's SLA_* placeholders
-    assert rules["dispatch"] == {"accept_timeout_sec": 60.0, "min_bikes_per_area": 3.0, "auto_reassign": 1.0}
+    assert rules["dispatch"] == {"accept_timeout_sec": 60.0, "min_bikes_per_area": 3.0, "auto_reassign": 1.0,
+                                 "duplicate_radius_m": 200.0, "duplicate_window_min": 10.0}
 
 
 def test_sla_block_and_stats_use_the_rule_for_each_cases_priority():
@@ -76,7 +77,8 @@ def test_sla_rule_validation():
 def test_dispatch_settings_are_editable_and_validated():
     c = admin()
     r = c.put("/api/admin/rules/dispatch", json={"accept_timeout_sec": 90})
-    assert r.status_code == 200 and r.json() == {"accept_timeout_sec": 90.0, "min_bikes_per_area": 3.0, "auto_reassign": 1.0}  # partial update
+    assert r.status_code == 200 and r.json() == {"accept_timeout_sec": 90.0, "min_bikes_per_area": 3.0, "auto_reassign": 1.0,
+                                 "duplicate_radius_m": 200.0, "duplicate_window_min": 10.0}  # partial update
     assert c.get("/api/rules").json()["dispatch"]["accept_timeout_sec"] == 90
     for body in ({}, {"accept_timeout_sec": 1}, {"accept_timeout_sec": 99999}, {"min_bikes_per_area": -1}, {"min_bikes_per_area": 99}):
         assert c.put("/api/admin/rules/dispatch", json=body).status_code == 422, body
@@ -90,7 +92,7 @@ def test_dispatch_settings_are_editable_and_validated():
 def test_alert_settings_store_and_validate():
     c = admin()
     alerts = {a["alert_type"]: a for a in c.get("/api/alert-settings").json()}
-    assert set(alerts) == {"NEW_CRITICAL_SOS", "SLA_ASSIGN_BREACH", "SLA_ON_SCENE_BREACH", "NO_RESPONDER_AVAILABLE", "ACCEPT_TIMEOUT"}
+    assert set(alerts) == {"NEW_CRITICAL_SOS", "SLA_ASSIGN_BREACH", "SLA_ON_SCENE_BREACH", "NO_RESPONDER_AVAILABLE", "ACCEPT_TIMEOUT", "POSSIBLE_DUPLICATE"}
     assert alerts["NEW_CRITICAL_SOS"] == {
         "alert_type": "NEW_CRITICAL_SOS", "enabled": True, "roles": ["DISPATCH", "OPERATIONS"],
         "escalate_after_minutes": 2.0, "escalate_to_roles": ["OPERATIONS", "ADMIN"],   # placeholders

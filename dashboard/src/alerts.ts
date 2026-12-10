@@ -7,6 +7,7 @@ export const ALERT_LABEL: Record<string, string> = {
   NO_RESPONDER_AVAILABLE: "No responder available",
   SLA_ASSIGN_BREACH: "SLA: not assigned in time",
   SLA_ON_SCENE_BREACH: "SLA: not on scene in time",
+  POSSIBLE_DUPLICATE: "Possible duplicate SOS",
 };
 
 const SEVERITY_RANK = { CRITICAL: 0, WARNING: 1, INFO: 2 } as const;

@@ -239,6 +239,25 @@ The dashboard shows a bell with the unread count and a panel (most severe, newes
 escalations, an alarm sound for a new critical SOS (with a mute toggle; browsers allow sound only after your first click on the page), an alert badge on case cards,
 and the alert history inside the case timeline. The simulator's `--ignore-rate 0.3` makes responders sometimes never answer, to exercise the timeout.
 
+## Duplicate SOS detection
+
+When a case is created, `services._detect_duplicates` looks for other **open** cases created within `duplicate_window_min` (default 10) and
+`duplicate_radius_m` (default 200 m), both dispatch rules on the Rules page. Each hit is stored in `case_duplicate_links`
+(`case_id` = the newer case, `other_case_id`, `distance_m`, `minutes_apart`, `status` SUGGESTED / DISMISSED / MERGED, `resolved_by/at`) and the newer case
+raises a `POSSIBLE_DUPLICATE` alert (default recipients Dispatch; configurable like the others). The alert resolves when every suggestion is settled.
+Cases also gain `duplicate_of`; `case_events` gain `kind` (`ADDITIONAL_CALLER`, `MERGED_INTO`, `NOT_DUPLICATE`) and `ref_case_id`.
+
+| Who | Endpoint | What |
+|---|---|---|
+| Dispatch, Admin (`cases.create_call`) | `GET /api/cases/nearby?lat&lng` | Open cases near a point, for the phone dialog |
+| Dispatch, Admin (`cases.merge`) | `POST /api/cases/{id}/merge` `{into_case_id, raise_priority}` | Moves the case to DUPLICATE through the state machine, releases its responder, adds an "Additional caller" event to the primary. The primary's priority is never lowered; with a higher duplicate the reply has `priority_offer`, and `raise_priority: true` applies it. Refused once a responder has reached the patient |
+| Dispatch, Admin | `POST /api/cases/{id}/duplicates/{other_id}/dismiss` | "Not a duplicate", recorded with who and when |
+| Dispatch, Admin | `POST /api/cases/{id}/callers` `{caller_name, caller_phone, description}` | Adds a caller to an existing case without creating one |
+
+Dashboard: a "Possible duplicate" badge on the case card, a side-by-side comparison with **Merge** / **Not a duplicate** in the case detail, links between
+the two cases in both timelines (closed and merged cases open by link), and a "Same incident?" step in the New call dialog.
+The simulator's `--dup-rate 1` reports every SOS a second time from about 30 m away, a minute later.
+
 ## API contract for the other apps
 
 | Who may call | Call | Purpose |
@@ -289,6 +308,7 @@ The production server won't have these limits; PostgreSQL + PostGIS replaces SQL
   [backend/app/config.py](backend/app/config.py); after first start they live in the database (`sla_rules`) and are edited with `PUT /api/admin/rules/sla/{priority}`.
 - Responder accept timeout 60 s and minimum 3 bikes per area (same: seeded, then edited in `settings`).
 - Alert recipients per alert type are my defaults, not confirmed.
+- Duplicate SOS radius 200 m and window 10 min (rules, editable); POSSIBLE_DUPLICATE goes to Dispatch.
 - ETAs are straight-line estimates; production needs road routing (Google / Ola Maps).
 - Hospitals and fleet in the seed data are demo values.
 

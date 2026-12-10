@@ -123,6 +123,17 @@ class AssignAmbulanceIn(AssignIn):
     hospital_id: int | None = None  # omit to pick the nearest hospital with a free bed
 
 
+class MergeIn(BaseModel):
+    into_case_id: int
+    raise_priority: bool = False  # also raise the primary's priority when this case's is higher
+
+
+class CallerIn(BaseModel):
+    caller_name: str | None = Field(default=None, max_length=120)
+    caller_phone: str | None = Field(default=None, max_length=20)
+    description: str = Field(default="", max_length=1000)
+
+
 class HospitalIn(BaseModel):
     hospital_id: int
 
@@ -227,6 +238,12 @@ async def cases(
     return [svc.get_case(current, include_events=False)] if current else []
 
 
+@app.get("/api/cases/nearby")
+async def nearby_cases(lat: float = Query(**LAT), lng: float = Query(**LNG), _: User = Depends(require("cases.create_call"))):
+    """Open cases close to a point and recent enough to be the same incident: the call-taker's "Same incident?" check."""
+    return svc.nearby_cases(lat, lng)
+
+
 @app.get("/api/cases/{case_id}")
 async def case(case_id: int, user: User = Depends(require("cases.view", "cases.view_scoped"))):
     found = svc.get_case(case_id)
@@ -262,6 +279,32 @@ async def triage(case_id: int, body: TriageIn, user: User = Depends(require("cas
 @app.post("/api/cases/{case_id}/assign-bike")
 async def assign_bike(case_id: int, body: AssignIn, user: User = Depends(require("cases.assign"))):
     return await push_case(svc.assign_bike(case_id, body.responder_id, user.actor))
+
+
+@app.post("/api/cases/{case_id}/merge")
+async def merge_case(case_id: int, body: MergeIn, user: User = Depends(require("cases.merge"))):
+    """Merge this case into another as a duplicate. Returns the primary case (with `priority_offer` if this case's
+    priority was higher and `raise_priority` was not set)."""
+    before = svc.get_case(case_id, include_events=False)
+    primary = svc.merge_case(case_id, body.into_case_id, user.actor, body.raise_priority)
+    await push_case_and_released(before, svc.get_case(case_id))  # the duplicate: closed, responders freed
+    await push_case(svc.get_case(primary["id"]))
+    await escalation.tick()  # its alerts resolve at once
+    return primary
+
+
+@app.post("/api/cases/{case_id}/duplicates/{other_id}/dismiss")
+async def dismiss_duplicate(case_id: int, other_id: int, user: User = Depends(require("cases.merge"))):
+    """"Not a duplicate": settle the suggestion; the possible-duplicate alert resolves."""
+    done = await push_case(svc.dismiss_duplicate(case_id, other_id, user.actor))
+    await escalation.tick()
+    return done
+
+
+@app.post("/api/cases/{case_id}/callers")
+async def add_caller(case_id: int, body: CallerIn, user: User = Depends(require("cases.merge"))):
+    """Attach a further phone caller to an existing case (an "Additional caller" event, no new case)."""
+    return await push_case(svc.add_caller(case_id, user.actor, body.caller_name, body.caller_phone, body.description))
 
 
 @app.post("/api/cases/{case_id}/reassign")

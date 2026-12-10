@@ -106,7 +106,8 @@ CREATE TABLE IF NOT EXISTS cases (
     hospital_id INTEGER REFERENCES hospitals(id),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    closed_at TEXT
+    closed_at TEXT,
+    duplicate_of INTEGER REFERENCES cases(id)   -- the primary case this one was merged into
 );
 CREATE TABLE IF NOT EXISTS case_events (
     id INTEGER PRIMARY KEY,
@@ -115,10 +116,27 @@ CREATE TABLE IF NOT EXISTS case_events (
     from_status TEXT,
     to_status TEXT NOT NULL,
     actor TEXT NOT NULL,
-    note TEXT
+    note TEXT,
+    kind TEXT,                                  -- ADDITIONAL_CALLER, MERGED_INTO, NOT_DUPLICATE, PRIORITY_RAISED; NULL = a plain status change
+    ref_case_id INTEGER REFERENCES cases(id)    -- the other case an event points at
 );
 CREATE INDEX IF NOT EXISTS ix_cases_status ON cases(status);
 CREATE INDEX IF NOT EXISTS ix_events_case ON case_events(case_id, at);
+
+-- Possible duplicates found when a case is created: this case (case_id) may be the same incident as an open one
+-- (other_case_id). SUGGESTED until a dispatcher merges it or says it is not a duplicate.
+CREATE TABLE IF NOT EXISTS case_duplicate_links (
+    id INTEGER PRIMARY KEY,
+    case_id INTEGER NOT NULL REFERENCES cases(id),
+    other_case_id INTEGER NOT NULL REFERENCES cases(id),
+    distance_m REAL NOT NULL,
+    minutes_apart REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'SUGGESTED' CHECK (status IN ('SUGGESTED', 'DISMISSED', 'MERGED')),
+    created_at TEXT NOT NULL,
+    resolved_by TEXT,
+    resolved_at TEXT,
+    UNIQUE (case_id, other_case_id)
+);
 
 -- Editable rules, seeded from config.py. One SLA row per priority.
 CREATE TABLE IF NOT EXISTS sla_rules (
@@ -312,7 +330,7 @@ def reset_db() -> None:
     # describes the demo rows being wiped, and their ids restart from 1 (dev only; production has no reset).
     c.execute("PRAGMA foreign_keys = OFF")
     c.executescript(
-        "DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
+        "DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
         "DROP TABLE IF EXISTS cases; DROP TABLE IF EXISTS doctors; DROP TABLE IF EXISTS hospital_specialties;"
         "DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS specialties; DROP TABLE IF EXISTS ambulance_partners;"
         "DROP TABLE IF EXISTS wards; DROP TABLE IF EXISTS areas; DROP TABLE IF EXISTS divisions;"
@@ -365,6 +383,9 @@ def migrate(c: sqlite3.Connection) -> None:
         _add_column(c, "responders", "partner_id", "INTEGER REFERENCES ambulance_partners(id)")
         _add_column(c, "responders", "active", "INTEGER NOT NULL DEFAULT 1")
         _add_column(c, "cases", "ward_id", "INTEGER REFERENCES wards(id)")
+        _add_column(c, "cases", "duplicate_of", "INTEGER REFERENCES cases(id)")
+        _add_column(c, "case_events", "kind", "TEXT")
+        _add_column(c, "case_events", "ref_case_id", "INTEGER REFERENCES cases(id)")
         c.execute("UPDATE case_tried_responders SET reason = 'TIMED_OUT' WHERE reason = 'ACCEPT_TIMEOUT'")
         _add_column(c, "alert_settings", "escalate_after_minutes", "REAL NOT NULL DEFAULT 2")
         _add_column(c, "alert_settings", "escalate_to_roles", "TEXT NOT NULL DEFAULT '[\"OPERATIONS\",\"ADMIN\"]'")
@@ -395,6 +416,7 @@ ALERT_DEFAULTS = {
     "NO_RESPONDER_AVAILABLE": ["DISPATCH", "OPERATIONS"],
     "SLA_ASSIGN_BREACH": ["DISPATCH", "OPERATIONS"],
     "SLA_ON_SCENE_BREACH": ["DISPATCH", "OPERATIONS"],
+    "POSSIBLE_DUPLICATE": ["DISPATCH"],
 }
 # Escalation placeholders: an alert nobody acknowledges within this many minutes is also sent to these roles.
 ESCALATE_AFTER_MIN = 2
@@ -415,6 +437,8 @@ def seed_rules(c: sqlite3.Connection) -> None:
         ("accept_timeout_sec", config.ACCEPT_TIMEOUT_SEC),
         ("min_bikes_per_area", config.MIN_BIKES_PER_AREA),
         ("auto_reassign", 1),  # after an accept timeout, offer the case to the next nearest responder
+        ("duplicate_radius_m", 200),   # a new case within this distance of an open case may be the same incident...
+        ("duplicate_window_min", 10),  # ...if the two SOS arrived within this many minutes (placeholders)
     ):
         c.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (key, value))
     for alert_type, roles in ALERT_DEFAULTS.items():

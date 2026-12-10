@@ -152,8 +152,8 @@ def get_responder(responder_id: int) -> dict:
 
 _CASE_SELECT = (
     "SELECT c.*, a.name AS area, w.name AS ward, w.number AS ward_number, "
-    "b.code AS bike_code, m.code AS ambulance_code, h.name AS hospital_name "
-    "FROM cases c LEFT JOIN areas a ON a.id = c.area_id LEFT JOIN wards w ON w.id = c.ward_id "
+    "b.code AS bike_code, m.code AS ambulance_code, h.name AS hospital_name, dp.code AS duplicate_of_code "
+    "FROM cases c LEFT JOIN cases dp ON dp.id = c.duplicate_of LEFT JOIN areas a ON a.id = c.area_id LEFT JOIN wards w ON w.id = c.ward_id "
     "LEFT JOIN responders b ON b.id = c.bike_id LEFT JOIN responders m ON m.id = c.ambulance_id "
     "LEFT JOIN hospitals h ON h.id = c.hospital_id"
 )
@@ -202,8 +202,14 @@ def get_case(case_id: int, include_events: bool = True) -> dict:
     case = _one(_CASE_SELECT + " WHERE c.id = ?", (case_id,))
     if not case:
         raise NotFound(f"Case {case_id} not found")
-    events = _all("SELECT * FROM case_events WHERE case_id = ? ORDER BY at, id", (case_id,))
-    return _decorate(case, events, include_events)
+    events = _all("SELECT e.*, rc.code AS ref_case_code FROM case_events e LEFT JOIN cases rc ON rc.id = e.ref_case_id "
+                  "WHERE e.case_id = ? ORDER BY e.at, e.id", (case_id,))
+    case = _decorate(case, events, include_events)
+    case["duplicate_suggestions"] = len([link for link in duplicate_links(case_id) if link["status"] == "SUGGESTED"])
+    if include_events:
+        case["duplicate_links"] = duplicate_links(case_id)
+        case["merged_cases"] = _all("SELECT id, code, caller_name, caller_phone, description, created_at FROM cases WHERE duplicate_of = ? ORDER BY created_at", (case_id,))
+    return case
 
 
 def list_cases(scope: str = "active", limit: int = 200, hospital_id: int | None = None) -> list[dict]:
@@ -226,7 +232,17 @@ def list_cases(scope: str = "active", limit: int = 200, hospital_id: int | None 
     ):
         events[e["case_id"]].append(e)
     rules = load_rules()  # once per list, not once per case
-    return [_decorate(r, events[r["id"]], include_events=False, rules=rules) for r in rows]
+    suggested = {
+        r["case_id"]: r["n"]
+        for r in _all(
+            f"SELECT case_id, COUNT(*) AS n FROM case_duplicate_links WHERE status = 'SUGGESTED' AND case_id IN ({','.join('?' * len(ids))}) GROUP BY case_id",
+            tuple(ids),
+        )
+    }
+    out = [_decorate(r, events[r["id"]], include_events=False, rules=rules) for r in rows]
+    for r in out:
+        r["duplicate_suggestions"] = suggested.get(r["id"], 0)
+    return out
 
 
 def candidates(case_id: int, responder_type: str, limit: int = 5, skip_tried: bool = False) -> list[dict]:
@@ -281,10 +297,11 @@ def locate(lat: float, lng: float) -> tuple[int, int | None]:
     return min(areas, key=lambda a: haversine_km(lat, lng, a["lat"], a["lng"]))["id"], None
 
 
-def _event(case_id: int, from_s: str | None, to_s: str, actor: str, note: str | None, at: str) -> None:
+def _event(case_id: int, from_s: str | None, to_s: str, actor: str, note: str | None, at: str,
+           kind: str | None = None, ref_case_id: int | None = None) -> None:
     conn().execute(
-        "INSERT INTO case_events (case_id, at, from_status, to_status, actor, note) VALUES (?, ?, ?, ?, ?, ?)",
-        (case_id, at, from_s, to_s, actor, note),
+        "INSERT INTO case_events (case_id, at, from_status, to_status, actor, note, kind, ref_case_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (case_id, at, from_s, to_s, actor, note, kind, ref_case_id),
     )
 
 
@@ -295,8 +312,10 @@ def _release(responder_id: int | None) -> None:
         )
 
 
-def _move(case: dict, target: Status, actor: str, note: str | None = None, **fields) -> None:
-    """Validate and apply one status transition plus its side effects. Caller manages the transaction."""
+def _move(case: dict, target: Status, actor: str, note: str | None = None, *, event_kind: str | None = None,
+          event_ref: int | None = None, **fields) -> None:
+    """Validate and apply one status transition plus its side effects. Caller manages the transaction.
+    `event_kind` / `event_ref` label the logged event (for example MERGED_INTO another case)."""
     current = Status(case["status"])
     check(current, target)
     ts = now_iso()
@@ -317,7 +336,7 @@ def _move(case: dict, target: Status, actor: str, note: str | None = None, **fie
         )
     cols = ", ".join(f"{k} = ?" for k in sets)
     conn().execute(f"UPDATE cases SET {cols} WHERE id = ?", (*sets.values(), case["id"]))
-    _event(case["id"], current.value, target.value, actor, note, ts)
+    _event(case["id"], current.value, target.value, actor, note, ts, event_kind, event_ref)
 
 
 class _tx:
@@ -355,6 +374,7 @@ def create_case(data: dict, actor: str) -> dict:
         code = f"EMT-{datetime.now(timezone.utc):%y%m%d}-{case_id:04d}"
         conn().execute("UPDATE cases SET code = ? WHERE id = ?", (code, case_id))
         _event(case_id, None, S.NEW.value, actor, f"SOS via {data.get('source', 'APP')}", ts)
+        _detect_duplicates(case_id, data["lat"], data["lng"], ts)
     return get_case(case_id)
 
 
@@ -444,6 +464,8 @@ def transition(case_id: int, target: Status, actor: str, note: str | None = None
         raise BadRequest(f"Use the dedicated endpoint to move a case to {target.value}")
     if target == S.PATIENT_PICKED_UP and not case["hospital_id"]:
         raise BadRequest("Choose a destination hospital before pickup")
+    if target == S.DUPLICATE:
+        _require_no_care_yet(case)
     with _tx():
         status = Status(case["status"])
         if status in _WITHDRAW and target == _WITHDRAW[status][0]:
@@ -490,6 +512,142 @@ def set_responder_status(responder_id: int, status: str) -> dict:
         raise BadRequest(f"{r['code']} is on case {r['case_code']}")
     conn().execute("UPDATE responders SET status = ? WHERE id = ?", (status, responder_id))
     return get_responder(responder_id)
+
+
+# ---------------------------------------------------------------- duplicate SOS detection and merging
+
+def _distance_m(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    return haversine_km(lat1, lng1, lat2, lng2) * 1000
+
+
+def _open_cases_near(lat: float, lng: float, at: datetime, exclude_id: int | None = None) -> list[dict]:
+    """Open (not closed, cancelled or merged) cases within the duplicate radius whose SOS arrived within the time window of
+    `at`, nearest first. Each carries `distance_m` and `minutes_apart`."""
+    radius = dispatch_setting("duplicate_radius_m", 200)
+    window = dispatch_setting("duplicate_window_min", 10)
+    marks = ",".join("?" * len(TERMINAL))
+    found = []
+    for o in _all(f"SELECT * FROM cases WHERE status NOT IN ({marks})", tuple(s.value for s in TERMINAL)):
+        if o["id"] == exclude_id:
+            continue
+        distance = _distance_m(lat, lng, o["lat"], o["lng"])
+        minutes = abs((at - parse_iso(o["created_at"])).total_seconds()) / 60
+        if distance <= radius and minutes <= window:
+            found.append({**o, "distance_m": round(distance, 1), "minutes_apart": round(minutes, 1)})
+    return sorted(found, key=lambda o: o["distance_m"])
+
+
+def _detect_duplicates(case_id: int, lat: float, lng: float, created_at: str) -> None:
+    """Store a suggestion for every open case near the new one. Called inside create_case's transaction."""
+    for o in _open_cases_near(lat, lng, parse_iso(created_at), exclude_id=case_id):
+        conn().execute(
+            "INSERT OR IGNORE INTO case_duplicate_links (case_id, other_case_id, distance_m, minutes_apart, created_at) VALUES (?, ?, ?, ?, ?)",
+            (case_id, o["id"], o["distance_m"], o["minutes_apart"], created_at),
+        )
+
+
+def nearby_cases(lat: float, lng: float) -> list[dict]:
+    """For the phone-call dialog: open cases that this caller might be reporting."""
+    keep = ("id", "code", "status", "priority", "description", "caller_name", "caller_phone", "created_at", "lat", "lng", "source", "distance_m", "minutes_apart")
+    return [{k: o[k] for k in keep} for o in _open_cases_near(lat, lng, datetime.now(timezone.utc))]
+
+
+def duplicate_links(case_id: int) -> list[dict]:
+    """This case's suggestions (and how each was settled), with the other case's details for a side-by-side view."""
+    return _all(
+        "SELECT l.id, l.other_case_id, l.distance_m, l.minutes_apart, l.status, l.created_at, l.resolved_by, l.resolved_at, "
+        "o.code AS other_code, o.status AS other_status, o.priority AS other_priority, o.description AS other_description, "
+        "o.caller_name AS other_caller_name, o.caller_phone AS other_caller_phone, o.created_at AS other_created_at, o.source AS other_source "
+        "FROM case_duplicate_links l JOIN cases o ON o.id = l.other_case_id WHERE l.case_id = ? ORDER BY l.distance_m, l.id",
+        (case_id,),
+    )
+
+
+def suggested_links(case_id: int) -> list[dict]:
+    return [link for link in duplicate_links(case_id) if link["status"] == "SUGGESTED"]
+
+
+_PRIORITY_RANK = {"NORMAL": 0, "HIGH": 1, "CRITICAL": 2}
+
+
+def _require_no_care_yet(case: dict) -> None:
+    """A case is merged away only before a responder has reached the patient: after that it is real work, not a double."""
+    if _one("SELECT 1 AS x FROM case_events WHERE case_id = ? AND to_status IN ('BIKE_ON_SCENE', 'PATIENT_PICKED_UP')", (case["id"],)):
+        raise BadRequest("A responder has already reached this case, so it cannot be marked as a duplicate")
+
+
+def _caller_line(c: dict) -> str:
+    who = c.get("caller_name") or "unknown caller"
+    phone = f", phone {c['caller_phone']}" if c.get("caller_phone") else ""
+    text = f". {c['description']}" if c.get("description") else ""
+    return f"Additional caller: {who}{phone}{text}"
+
+
+def merge_case(case_id: int, into_id: int, actor: str, raise_priority: bool = False) -> dict:
+    """Mark a case as a duplicate of another open case. The duplicate goes to DUPLICATE through the state machine (its
+    responders are released), the primary gets an "Additional caller" event with the caller's details, and both
+    timelines point at each other. The primary's priority is never lowered; with `raise_priority` it is raised to the
+    duplicate's when that is higher. Returns the primary case, plus what priority change was on offer."""
+    if case_id == into_id:
+        raise BadRequest("A case cannot be merged into itself")
+    with _tx():
+        dup = get_case(case_id, include_events=False)
+        primary = get_case(into_id, include_events=False)
+        if not dup["is_active"]:
+            raise BadRequest("This case is already closed")
+        if not primary["is_active"]:
+            raise BadRequest(f"{primary['code']} is closed, so nothing can be merged into it")
+        _require_no_care_yet(dup)
+        higher = _PRIORITY_RANK[dup["priority"]] > _PRIORITY_RANK[primary["priority"]]
+        ts = now_iso()
+        _move(
+            dup, S.DUPLICATE, actor, f"Merged into {primary['code']}: same incident",
+            event_kind="MERGED_INTO", event_ref=into_id, duplicate_of=into_id,
+        )
+        _event(into_id, primary["status"], primary["status"], actor, f"{_caller_line(dup)} (merged from {dup['code']})", ts,
+               "ADDITIONAL_CALLER", case_id)
+        if higher and raise_priority:
+            conn().execute("UPDATE cases SET priority = ?, updated_at = ? WHERE id = ?", (dup["priority"], ts, into_id))
+            _event(into_id, primary["status"], primary["status"], actor,
+                   f"Priority raised from {primary['priority']} to {dup['priority']} (merged {dup['code']})", ts, "PRIORITY_RAISED", case_id)
+        conn().execute(
+            "INSERT INTO case_duplicate_links (case_id, other_case_id, distance_m, minutes_apart, status, created_at, resolved_by, resolved_at) "
+            "VALUES (?, ?, ?, ?, 'MERGED', ?, ?, ?) ON CONFLICT(case_id, other_case_id) DO UPDATE SET "
+            "status = 'MERGED', resolved_by = excluded.resolved_by, resolved_at = excluded.resolved_at",
+            (case_id, into_id, _distance_m(dup["lat"], dup["lng"], primary["lat"], primary["lng"]),
+             abs((parse_iso(dup["created_at"]) - parse_iso(primary["created_at"])).total_seconds()) / 60, ts, actor, ts),
+        )
+    result = get_case(into_id)
+    result["priority_offer"] = {"from": primary["priority"], "to": dup["priority"]} if higher and not raise_priority else None
+    return result
+
+
+def dismiss_duplicate(case_id: int, other_id: int, actor: str) -> dict:
+    """"Not a duplicate": settle one suggestion. Who and when are kept on the link and in the case's timeline."""
+    with _tx():
+        link = _one("SELECT * FROM case_duplicate_links WHERE case_id = ? AND other_case_id = ?", (case_id, other_id))
+        if not link:
+            raise NotFound("No such duplicate suggestion")
+        if link["status"] != "SUGGESTED":
+            raise BadRequest(f"This suggestion was already settled ({link['status'].lower()})")
+        case = get_case(case_id, include_events=False)
+        other = get_case(other_id, include_events=False)
+        ts = now_iso()
+        conn().execute("UPDATE case_duplicate_links SET status = 'DISMISSED', resolved_by = ?, resolved_at = ? WHERE id = ?", (actor, ts, link["id"]))
+        _event(case_id, case["status"], case["status"], actor, f"Not a duplicate of {other['code']}", ts, "NOT_DUPLICATE", other_id)
+    return get_case(case_id)
+
+
+def add_caller(case_id: int, actor: str, name: str | None, phone: str | None, description: str) -> dict:
+    """A further caller reports an incident that is already a case: record them on it instead of creating a new case."""
+    with _tx():
+        case = get_case(case_id, include_events=False)
+        if not case["is_active"]:
+            raise BadRequest("This case is already closed")
+        line = _caller_line({"caller_name": name, "caller_phone": phone, "description": description})
+        _event(case_id, case["status"], case["status"], actor, line + " (phone call)", now_iso(), "ADDITIONAL_CALLER")
+        conn().execute("UPDATE cases SET updated_at = ? WHERE id = ?", (now_iso(), case_id))
+    return get_case(case_id)
 
 
 # ---------------------------------------------------------------- tried responders, accept timeout, alerts

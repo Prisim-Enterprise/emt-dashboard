@@ -1,5 +1,5 @@
 import { getToken, logout, markMustChangePassword } from "./auth";
-import type { AlertItem, Area, Case, Hospital, Priority, Responder, Stats, Status } from "./types";
+import type { AlertItem, Area, Case, Hospital, NearbyCase, Priority, Responder, Stats, Status } from "./types";
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly fields: Record<string, string> = {}) {
@@ -74,6 +74,12 @@ export const api = {
     lat: number; lng: number; description: string; caller_name?: string; caller_phone?: string;
     source: "CALL" | "APP"; priority?: Priority;
   }) => post<Case>("/cases", b),
+  nearby: (lat: number, lng: number) => get<NearbyCase[]>(`/cases/nearby?lat=${lat}&lng=${lng}`),
+  merge: (id: number, into_case_id: number, raise_priority = false) =>
+    post<Case>(`/cases/${id}/merge`, { into_case_id, raise_priority }),
+  notDuplicate: (id: number, otherId: number) => post<Case>(`/cases/${id}/duplicates/${otherId}/dismiss`),
+  addCaller: (id: number, b: { caller_name?: string; caller_phone?: string; description?: string }) =>
+    post<Case>(`/cases/${id}/callers`, b),
   triage: (id: number, priority: Priority) => post<Case>(`/cases/${id}/triage`, { priority }),
   reassign: (id: number) => post<Case>(`/cases/${id}/reassign`),
   assignBike: (id: number, responder_id?: number) => post<Case>(`/cases/${id}/assign-bike`, { responder_id }),

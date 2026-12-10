@@ -69,13 +69,16 @@ function DispatchForm({ value, onSaved }: { value: Rules["dispatch"]; onSaved: (
   const [timeout, setTimeoutV] = useState(String(value.accept_timeout_sec));
   const [minBikes, setMinBikes] = useState(String(value.min_bikes_per_area));
   const [auto, setAuto] = useState(value.auto_reassign >= 1);
+  const [radius, setRadius] = useState(String(value.duplicate_radius_m));
+  const [window_, setWindow] = useState(String(value.duplicate_window_min));
   const [saved, setSaved] = useState(false);
-  const s = useSubmit(["accept_timeout_sec", "min_bikes_per_area", "auto_reassign"]);
+  const s = useSubmit(["accept_timeout_sec", "min_bikes_per_area", "auto_reassign", "duplicate_radius_m", "duplicate_window_min"]);
   const { ref, hidden } = useHiddenErrors<HTMLElement>(s);
-  useEffect(() => { setTimeoutV(String(value.accept_timeout_sec)); setMinBikes(String(value.min_bikes_per_area)); setAuto(value.auto_reassign >= 1); }, [value.accept_timeout_sec, value.min_bikes_per_area, value.auto_reassign]);
-  const dirty = Number(timeout) !== value.accept_timeout_sec || Number(minBikes) !== value.min_bikes_per_area || auto !== (value.auto_reassign >= 1);
+  useEffect(() => { setTimeoutV(String(value.accept_timeout_sec)); setMinBikes(String(value.min_bikes_per_area)); setAuto(value.auto_reassign >= 1); setRadius(String(value.duplicate_radius_m)); setWindow(String(value.duplicate_window_min)); }, [value.accept_timeout_sec, value.min_bikes_per_area, value.auto_reassign, value.duplicate_radius_m, value.duplicate_window_min]);
+  const dirty = Number(timeout) !== value.accept_timeout_sec || Number(minBikes) !== value.min_bikes_per_area || auto !== (value.auto_reassign >= 1)
+    || Number(radius) !== value.duplicate_radius_m || Number(window_) !== value.duplicate_window_min;
   const save = async () => {
-    const r = await s.run(() => http.put("/admin/rules/dispatch", { accept_timeout_sec: Number(timeout), min_bikes_per_area: Number(minBikes), auto_reassign: auto }));
+    const r = await s.run(() => http.put("/admin/rules/dispatch", { accept_timeout_sec: Number(timeout), min_bikes_per_area: Number(minBikes), auto_reassign: auto, duplicate_radius_m: Number(radius), duplicate_window_min: Number(window_) }));
     if (r) { setSaved(true); onSaved(); window.setTimeout(() => setSaved(false), 2500); }
   };
   return (
@@ -87,6 +90,14 @@ function DispatchForm({ value, onSaved }: { value: Rules["dispatch"]; onSaved: (
         </Field>
         <Field label="Minimum bikes per area" error={s.fields.min_bikes_per_area} hint="Areas below this are flagged as coverage gaps">
           <input value={minBikes} onChange={(e) => setMinBikes(e.target.value)} inputMode="numeric" />
+        </Field>
+      </div>
+      <div className="two narrow">
+        <Field label="Duplicate SOS radius (metres)" error={s.fields.duplicate_radius_m} hint="10 to 5000. A new case this close to an open one is flagged">
+          <input value={radius} onChange={(e) => setRadius(e.target.value)} inputMode="numeric" />
+        </Field>
+        <Field label="Duplicate SOS time window (minutes)" error={s.fields.duplicate_window_min} hint="1 to 240. How recent the other case must be">
+          <input value={window_} onChange={(e) => setWindow(e.target.value)} inputMode="numeric" />
         </Field>
       </div>
       <label className="toggle inline">

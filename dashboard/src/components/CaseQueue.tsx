@@ -59,6 +59,7 @@ export function CaseQueue({ cases, areas, selectedId, onSelect, now, actionable,
                   const crit = open.some((a) => a.severity === "CRITICAL");
                   return <span className={`alert-badge ${crit ? "crit" : ""}`} title={open.map((a) => a.message).join("\n")}>⚠ {open.length}</span>;
                 })()}
+                {!!c.duplicate_suggestions && <span className="dup-badge" title="Another open case is close by and recent. Open this case to compare.">Possible duplicate</span>}
                 <span className={`timer ${breached ? "bad" : ""}`} title="Time since SOS">
                   {since(c.created_at, now)}
                 </span>
