@@ -1,8 +1,9 @@
 import L from "leaflet";
 import { useEffect } from "react";
-import { Circle, CircleMarker, MapContainer, Marker, Polyline, TileLayer, Tooltip, useMap, useMapEvents } from "react-leaflet";
+import { Circle, CircleMarker, MapContainer, Marker, Polygon, Polyline, TileLayer, Tooltip, useMap, useMapEvents } from "react-leaflet";
+import { toLatLngs } from "./admin/maps";
 import { STATUS_LABEL } from "../format";
-import type { Area, Case, Hospital, Responder } from "../types";
+import type { Area, Case, Hospital, Responder, Ward } from "../types";
 
 const BENGALURU: [number, number] = [12.97, 77.63];
 
@@ -47,6 +48,8 @@ interface Props {
   responders: Responder[];
   hospitals: Hospital[];
   areas: Area[];
+  /** Ward outlines to draw (empty when the layer is off). */
+  wards?: Ward[];
   selected: Case | null;
   picking: boolean;
   /** Pulse markers of cases that need a dispatcher (only meaningful for users who dispatch). */
@@ -55,7 +58,7 @@ interface Props {
   onSelect: (id: number) => void;
 }
 
-export function MapView({ cases, responders, hospitals, areas, selected, picking, pulse, onPick, onSelect }: Props) {
+export function MapView({ cases, responders, hospitals, areas, wards = [], selected, picking, pulse, onPick, onSelect }: Props) {
   const byId = new Map(responders.map((r) => [r.id, r]));
   const hospital = selected?.hospital_id ? hospitals.find((h) => h.id === selected.hospital_id) : undefined;
   const bike = selected?.bike_id ? byId.get(selected.bike_id) : undefined;
@@ -69,6 +72,15 @@ export function MapView({ cases, responders, hospitals, areas, selected, picking
       />
       <ClickToPick active={picking} onPick={onPick} />
       <FlyToSelected c={selected} />
+
+      {wards.filter((w) => w.boundary).map((w) => (
+        <Polygon
+          key={`w${w.id}`}
+          positions={toLatLngs(w.boundary!)}
+          pathOptions={{ color: "#a78bfa", weight: 1.5, fillOpacity: 0.05 }}
+          interactive={false}
+        />
+      ))}
 
       {areas.map((a) => (
         <Circle

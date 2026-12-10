@@ -17,7 +17,7 @@ Build in milestone order; each numbered item is roughly one feature branch.
 | SLA & response-time monitoring | 🟡 | Timers + breach flags; targets are placeholders |
 | Notifications & communication | ⬜ | |
 | User roles & access | 🟡 | Backend login, roles and per-record device rules done; dashboard login screen not yet |
-| Master & configuration | ⬜ | Seed data in code |
+| Master & configuration | 🟡 | Admin screens for hierarchy, hospitals, doctors, fleet, rules, alerts, users; roster/shifts not yet |
 | Data & audit logs | 🟡 | Case events recorded; no viewer, no login/access log |
 
 ## Milestone 1: Identity and master data (foundation)
@@ -28,7 +28,7 @@ Build in milestone order; each numbered item is roughly one feature branch.
    - Every endpoint checks the role; the audit actor comes from the login, not the `X-Actor` header.
    - Dashboard: login screen, role-based menus, logout, session expiry.
    - Done when: each role can only do its blueprint actions, and every case event shows a real user.
-2. **Master & configuration screens (Admin)** 🟡 (backend done on `feature/master-data`; the dashboard screens are still to do)
+2. **Master & configuration screens (Admin)** ✅ (backend and dashboard done on `feature/master-data`, pending the owner's manual test)
    - Bengaluru hierarchy Divisions → Areas → Wards (ward boundaries as polygons).
    - Hospitals, doctors, specialties; bike teams (≥3 per area); ambulance fleet and partner network.
    - SLA rules and alert settings editable in the UI (move constants out of `config.py`).

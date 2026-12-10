@@ -1,0 +1,43 @@
+import { can } from "../../auth";
+import { href } from "../../router";
+import type { Me } from "../../types";
+import { FleetPage } from "./FleetPage";
+import { HierarchyPage } from "./HierarchyPage";
+import { HospitalsPage } from "./HospitalsPage";
+import { RulesPage } from "./RulesPage";
+import { UsersPage } from "./UsersPage";
+
+interface AdminPage { key: string; label: string; permission: string }
+
+// Each page appears only for the permission that lets it save changes; the server still checks every call.
+const PAGES: AdminPage[] = [
+  { key: "hierarchy", label: "Hierarchy", permission: "master.manage" },
+  { key: "hospitals", label: "Hospitals and doctors", permission: "master.manage" },
+  { key: "fleet", label: "Fleet", permission: "master.manage" },
+  { key: "rules", label: "Rules and alerts", permission: "rules.manage" },
+  { key: "users", label: "Users", permission: "users.manage" },
+];
+
+export const adminPages = (user: Me) => PAGES.filter((p) => can(user, p.permission));
+
+export function AdminView({ user, page, refresh }: { user: Me; page: string; refresh: number }) {
+  const pages = adminPages(user);
+  const current = pages.find((p) => p.key === page) ?? pages[0];
+  if (!current) return <div className="page"><p>Your role has no administration pages.</p></div>;
+  return (
+    <div className="admin">
+      <nav className="subnav" aria-label="Administration">
+        {pages.map((p) => (
+          <a key={p.key} href={href("admin", p.key)} className={p.key === current.key ? "on" : ""}>{p.label}</a>
+        ))}
+      </nav>
+      <div className="admin-body">
+        {current.key === "hierarchy" && <HierarchyPage refresh={refresh} />}
+        {current.key === "hospitals" && <HospitalsPage refresh={refresh} />}
+        {current.key === "fleet" && <FleetPage refresh={refresh} />}
+        {current.key === "rules" && <RulesPage refresh={refresh} />}
+        {current.key === "users" && <UsersPage me={user} refresh={refresh} />}
+      </div>
+    </div>
+  );
+}

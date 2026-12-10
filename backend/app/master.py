@@ -61,7 +61,21 @@ def audit(actor: str, entity: str, entity_id, action: str, before: dict | None, 
     )
 
 
-def list_audit(entity: str | None = None, entity_id: str | None = None, limit: int = 200) -> list[dict]:
+def _next_day(day: str) -> str:
+    from datetime import date, timedelta
+
+    try:
+        return (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+    except ValueError as e:
+        raise BadRequest("Dates must look like 2026-12-31") from e
+
+
+def list_audit(
+    entity: str | None = None, entity_id: str | None = None, limit: int = 200,
+    actor: str | None = None, since: str | None = None, until: str | None = None,
+) -> list[dict]:
+    """Newest first. `actor` matches part of the actor name; `since` / `until` are ISO dates or times (UTC);
+    a bare `until` date includes that whole day."""
     where, args = [], []
     if entity:
         where.append("entity = ?")
@@ -69,6 +83,15 @@ def list_audit(entity: str | None = None, entity_id: str | None = None, limit: i
     if entity_id:
         where.append("entity_id = ?")
         args.append(entity_id)
+    if actor:
+        where.append("actor LIKE ? ESCAPE '\\'")
+        args.append("%" + actor.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
+    if since:
+        where.append("at >= ?")
+        args.append(since)
+    if until:
+        where.append("at < ?" if len(until) == 10 else "at <= ?")
+        args.append(_next_day(until) if len(until) == 10 else until)
     rows = _all(
         "SELECT * FROM config_audit" + (f" WHERE {' AND '.join(where)}" if where else "") + " ORDER BY id DESC LIMIT ?",
         (*args, limit),

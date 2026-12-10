@@ -1,0 +1,32 @@
+import { useEffect, useState } from "react";
+
+/** Simple hash routing so a reload keeps the view: #/ops, #/admin/hospitals, #/audit. */
+export interface Route {
+  view: "ops" | "admin" | "audit";
+  page: string; // sub-page for admin, "" otherwise
+}
+
+export function parseHash(hash: string): Route {
+  const [view, page = ""] = hash.replace(/^#\/?/, "").split("/");
+  if (view === "admin") return { view: "admin", page };
+  if (view === "audit") return { view: "audit", page: "" };
+  return { view: "ops", page: "" };
+}
+
+export function href(view: Route["view"], page = ""): string {
+  return `#/${view}${page ? `/${page}` : ""}`;
+}
+
+export function navigate(view: Route["view"], page = ""): void {
+  window.location.hash = href(view, page);
+}
+
+export function useRoute(): Route {
+  const [route, setRoute] = useState(() => parseHash(window.location.hash));
+  useEffect(() => {
+    const on = () => setRoute(parseHash(window.location.hash));
+    window.addEventListener("hashchange", on);
+    return () => window.removeEventListener("hashchange", on);
+  }, []);
+  return route;
+}

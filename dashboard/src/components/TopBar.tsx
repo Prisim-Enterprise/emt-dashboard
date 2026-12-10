@@ -1,26 +1,29 @@
+import { useEffect, useRef, useState } from "react";
 import { ROLE_LABEL } from "../auth";
 import type { Me, Stats } from "../types";
 
-function Kpi({ label, value, tone }: { label: string; value: string | number; tone?: string }) {
-  return (
-    <div className={`kpi ${tone ?? ""}`}>
-      <div className="kpi-value">{value}</div>
-      <div className="kpi-label">{label}</div>
-    </div>
-  );
-}
+export interface NavTab { key: string; label: string; href: string; active: boolean }
 
 interface Props {
   user: Me;
-  stats: Stats | null; // null for roles without access to the KPIs (e.g. doctor): the bar is simply not shown
+  tabs: NavTab[];
   connected: boolean;
   liveError: string | null;
-  onNewCall?: () => void; // only given to users who may log phone calls
+  onChangePassword: () => void;
   onLogout: () => void;
 }
 
-export function TopBar({ user, stats, connected, liveError, onNewCall, onLogout }: Props) {
-  const s = stats;
+/** Brand, view tabs (only the ones this user may open), live status and the user menu. */
+export function TopBar({ user, tabs, connected, liveError, onChangePassword, onLogout }: Props) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const on = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    document.addEventListener("mousedown", on);
+    return () => document.removeEventListener("mousedown", on);
+  }, [open]);
+
   return (
     <header className="topbar">
       <div className="brand">
@@ -32,6 +35,45 @@ export function TopBar({ user, stats, connected, liveError, onNewCall, onLogout 
           </div>
         </div>
       </div>
+      <nav className="tabs main-tabs" aria-label="Views">
+        {tabs.map((t) => (
+          <a key={t.key} href={t.href} className={t.active ? "tab on" : "tab"} aria-current={t.active ? "page" : undefined}>{t.label}</a>
+        ))}
+      </nav>
+      <div className="user-box" ref={box}>
+        <button className="user-btn" onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open}>
+          <div className="user-id">
+            <div className="user-name" title={`Signed in as ${user.username}`}>{user.display_name}</div>
+            <span className={`role-badge role-${user.role}`}>{ROLE_LABEL[user.role]}</span>
+          </div>
+          <span aria-hidden>▾</span>
+        </button>
+        {open && (
+          <div className="user-menu" role="menu">
+            <button role="menuitem" onClick={() => { setOpen(false); onChangePassword(); }}>Change password</button>
+            <button role="menuitem" onClick={onLogout}>Log out</button>
+          </div>
+        )}
+      </div>
+    </header>
+  );
+}
+
+function Kpi({ label, value, tone }: { label: string; value: string | number; tone?: string }) {
+  return (
+    <div className={`kpi ${tone ?? ""}`}>
+      <div className="kpi-value">{value}</div>
+      <div className="kpi-label">{label}</div>
+    </div>
+  );
+}
+
+/** The KPI strip of the Operations view (with the "New call" button for users who log phone calls). */
+export function KpiBar({ stats, onNewCall }: { stats: Stats | null; onNewCall?: () => void }) {
+  const s = stats;
+  if (!s && !onNewCall) return null;
+  return (
+    <div className="kpibar">
       {s ? (
         <div className="kpis">
           <Kpi label="Needs action" value={s.needs_dispatcher} tone={s.needs_dispatcher ? "warn" : ""} />
@@ -40,11 +82,7 @@ export function TopBar({ user, stats, connected, liveError, onNewCall, onLogout 
           <Kpi label="To hospital" value={s.buckets.in_transit} />
           <Kpi label="At hospital" value={s.buckets.at_hospital} />
           <Kpi label="SLA breaches" value={s.sla_breaches_active} tone={s.sla_breaches_active ? "bad" : "good"} />
-          <Kpi
-            label="Bikes free"
-            value={`${s.bikes.AVAILABLE}/${s.bikes.AVAILABLE + s.bikes.BUSY + s.bikes.OFFLINE}`}
-            tone={s.coverage_gaps.length ? "warn" : ""}
-          />
+          <Kpi label="Bikes free" value={`${s.bikes.AVAILABLE}/${s.bikes.AVAILABLE + s.bikes.BUSY + s.bikes.OFFLINE}`} tone={s.coverage_gaps.length ? "warn" : ""} />
           <Kpi label="Ambulances free" value={`${s.ambulances.AVAILABLE}/${s.ambulances.AVAILABLE + s.ambulances.BUSY + s.ambulances.OFFLINE}`} />
           <Kpi label="Closed today" value={s.closed_today} />
           <Kpi label="Avg to scene" value={s.avg_on_scene_min_today != null ? `${s.avg_on_scene_min_today}m` : "–"} />
@@ -52,18 +90,7 @@ export function TopBar({ user, stats, connected, liveError, onNewCall, onLogout 
       ) : (
         <div className="kpis" />
       )}
-      {onNewCall && (
-        <button className="primary" onClick={onNewCall}>
-          + New call
-        </button>
-      )}
-      <div className="user-box">
-        <div className="user-id">
-          <div className="user-name" title={`Signed in as ${user.username}`}>{user.display_name}</div>
-          <span className={`role-badge role-${user.role}`}>{ROLE_LABEL[user.role]}</span>
-        </div>
-        <button onClick={onLogout}>Log out</button>
-      </div>
-    </header>
+      {onNewCall && <button className="primary" onClick={onNewCall}>+ New call</button>}
+    </div>
   );
 }

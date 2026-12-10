@@ -326,3 +326,20 @@ def test_master_data_changes_are_broadcast_as_config_messages():
         hid = c.get("/api/hospitals").json()[0]["id"]
         c.patch(f"/api/admin/hospitals/{hid}", json={"beds_available": 12})
         assert ws.receive_json() == {"type": "config", "entity": "hospital", "action": "update", "id": hid}
+
+
+def test_audit_log_filters_by_actor_entity_and_date():
+    c = admin()
+    c.post("/api/admin/specialties", json={"name": "Filter-Test"})
+    c.put("/api/admin/rules/sla/HIGH", json={"assign_min": 3, "on_scene_min": 9})
+    all_rows = c.get("/api/admin/audit?limit=500").json()
+    assert {r["entity"] for r in all_rows} >= {"specialty", "sla_rule"}
+    assert {r["entity"] for r in c.get("/api/admin/audit?entity=specialty").json()} == {"specialty"}
+    assert len(c.get("/api/admin/audit?actor=dmin").json()) == len(all_rows)        # part of "admin:admin"
+    assert c.get("/api/admin/audit?actor=nobody").json() == []
+    assert c.get("/api/admin/audit?actor=%25").json() == []                          # % is literal, not a wildcard
+    today = all_rows[0]["at"][:10]
+    assert len(c.get(f"/api/admin/audit?since={today}&until={today}&limit=500").json()) == len(all_rows)  # whole day included
+    assert c.get("/api/admin/audit?until=2000-01-01").json() == []
+    assert c.get("/api/admin/audit?since=2999-01-01").json() == []
+    assert c.get("/api/admin/audit?until=not-a-date").status_code == 400

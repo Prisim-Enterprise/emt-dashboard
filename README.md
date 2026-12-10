@@ -128,7 +128,7 @@ hashes it exactly like the login does and refuses a username that already exists
 
 Run it from `backend/`, with `EMT_DB_PATH` pointing at the production
 database. Roles: `ADMIN DISPATCH OPERATIONS DOCTOR AUDITOR` for staff; device accounts use `USER_APP RESPONDER HOSPITAL`.
-Later users are created the same way until the Admin screens (roadmap item 2) exist.
+Later users are created in the dashboard (Admin, Users) or the same way.
 
 ## Dashboard login and what each role sees
 
@@ -183,7 +183,7 @@ An existing database is upgraded in place at start-up (idempotent, in one transa
 | Admin (`master.manage`) | `POST /api/admin/{divisions,areas,wards,specialties,hospitals,doctors,partners,responders}`, `PATCH .../{id}`, `POST .../{id}/deactivate`, `POST .../{id}/activate` | Create, edit, deactivate. Responses carry `warnings` (for example an area dropping below the minimum bikes: warned, never blocked). A BUSY responder cannot be deactivated (409) |
 | Admin (`rules.manage`) | `PUT /api/admin/rules/sla/{CRITICAL\|HIGH\|NORMAL}`, `PUT /api/admin/rules/dispatch`, `PUT /api/admin/alert-settings/{type}` | Edit rules and alert settings |
 | Admin (`users.manage`) | `GET /api/admin/users`, `POST /api/admin/users`, `PATCH /api/admin/users/{id}`, `POST .../{id}/deactivate`, `.../activate`, `.../reset-password` | User management. Create and reset give a temporary password (shown once) and set `must_change_password`. An admin cannot deactivate themselves or the last active admin |
-| Admin, auditor (`config.audit_view`) | `GET /api/admin/audit?entity=&entity_id=&limit=` | The change log |
+| Admin, auditor (`config.audit_view`) | `GET /api/admin/audit?entity=&entity_id=&actor=&since=&until=&limit=` | The change log |
 | Any signed-in account | `POST /api/me/password` `{current_password, new_password}` | Change your own password (12+ characters; wrong current passwords count towards the lockout) |
 
 **Forced password change.** After a reset (or when an admin creates an account) login returns
@@ -193,6 +193,14 @@ The dashboard has no change-password screen yet, so such an account is told to u
 
 SLA targets, coverage gaps and the stats all read these rules, using each case's own priority:
 `case.sla.assign_target_min` / `on_scene_target_min` are those of its priority, and `stats.sla_targets` is a map per priority.
+
+## Dashboard: Admin and Audit log views
+
+The top bar shows only the views the signed-in role may open (`#/ops`, `#/admin/<page>`, `#/audit`; a reload keeps the view).
+- **Admin** (ADMIN): Hierarchy (divisions, areas, wards with a pasted or uploaded GeoJSON boundary and a map preview), Hospitals and doctors (location picked on a map, specialties), Fleet (bikes, ambulances, partners), Rules and alerts (SLA per priority, accept timeout, minimum bikes, alert recipients), Users (create, change role, deactivate, reset password; a temporary password is shown once). Nothing is deleted; lists have "Show inactive". Server validation errors appear next to the field and `warnings` are shown after saving.
+- **Audit log** (ADMIN, AUDITOR): filter by entity, user and date, with a before/after view per change.
+- **Operations** refreshes hospitals, vehicles and areas when an admin saves (WebSocket `config` message); "Ward boundaries" is an optional map layer.
+- **Passwords:** a temporary password forces a change screen before anything else; everyone has "Change password" in the user menu.
 
 ## API contract for the other apps
 

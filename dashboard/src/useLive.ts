@@ -7,6 +7,7 @@ type Msg =
   | { type: "case"; case: Case }
   | { type: "responder"; responder: Responder }
   | { type: "stats"; stats: Stats }
+  | { type: "config"; entity: string; action: string; id: number | string | null }
   | { type: "reset" };
 
 export interface Live {
@@ -19,6 +20,8 @@ export interface Live {
   /** Set when the server refuses the live feed for this account (no reconnecting). */
   liveError: string | null;
   lastCaseUpdate: Case | null;
+  /** Bumps every time an admin changes master data or rules; screens that show it refetch when it changes. */
+  configVersion: number;
 }
 
 const byId = <T extends { id: number }>(xs: T[]) => new Map(xs.map((x) => [x.id, x]));
@@ -40,7 +43,9 @@ export function useLive(user: Me): Live {
   const [connected, setConnected] = useState(false);
   const [liveError, setLiveError] = useState<string | null>(null);
   const [lastCaseUpdate, setLastCaseUpdate] = useState<Case | null>(null);
+  const [configVersion, setConfigVersion] = useState(0);
   const areasTimer = useRef<number | undefined>(undefined);
+  const configTimer = useRef<number | undefined>(undefined);
 
   const seeCases = can(user, "cases.view");
   const seeOps = can(user, "ops.view"); // fleet, areas, KPIs
@@ -109,6 +114,17 @@ export function useLive(user: Me): Live {
             if (seeOps) api.areas().then(setAreas).catch(() => undefined);
             if (seeHospitals) api.hospitals().then(setHospitals).catch(() => undefined);
           }, 1000);
+        } else if (msg.type === "config") {
+          // An admin changed master data: refetch what the map and dropdowns show, once, after a short pause
+          // so a burst of edits causes one refresh. No page reload needed.
+          window.clearTimeout(configTimer.current);
+          configTimer.current = window.setTimeout(() => {
+            if (seeOps) api.responders().then((r) => setResponders(byId(r))).catch(() => undefined);
+            if (seeOps) api.areas().then(setAreas).catch(() => undefined);
+            if (seeHospitals) api.hospitals().then(setHospitals).catch(() => undefined);
+            if (seeOps) api.stats().then(setStats).catch(() => undefined);
+            setConfigVersion((v) => v + 1);
+          }, 400);
         } else if (msg.type === "reset") {
           loadAll().catch(() => undefined);
         }
@@ -119,11 +135,12 @@ export function useLive(user: Me): Live {
       stopped = true;
       window.clearTimeout(timer);
       window.clearTimeout(areasTimer.current);
+      window.clearTimeout(configTimer.current);
       ws?.close();
     };
   }, [loadAll, seeOps, seeHospitals]);
 
-  return { cases, responders, hospitals, areas, stats, connected, liveError, lastCaseUpdate };
+  return { cases, responders, hospitals, areas, stats, connected, liveError, lastCaseUpdate, configVersion };
 }
 
 /** Re-renders every second so timers and SLA countdowns stay live. */

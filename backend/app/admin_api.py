@@ -227,10 +227,13 @@ async def alert_settings(_: User = Depends(view)):
 async def audit_log(
     entity: str | None = None,
     entity_id: str | None = None,
+    actor: str | None = Query(default=None, max_length=80),
+    since: str | None = Query(default=None, max_length=40),
+    until: str | None = Query(default=None, max_length=40),
     limit: int = Query(default=100, ge=1, le=500),
     _: User = Depends(require("config.audit_view")),
 ):
-    return master.list_audit(entity, entity_id, limit)
+    return master.list_audit(entity, entity_id, limit, actor, since, until)
 
 
 # ---------------------------------------------------------------- master data writes
