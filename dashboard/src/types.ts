@@ -1,5 +1,21 @@
 // Mirrors the FastAPI responses in backend/app/services.py.
 
+export type Role =
+  | "ADMIN" | "DISPATCH" | "OPERATIONS" | "DOCTOR" | "AUDITOR"
+  | "USER_APP" | "RESPONDER" | "HOSPITAL";
+
+/** GET /api/me. `permissions` is the only thing the UI uses to decide what to show; ["*"] means everything. */
+export interface Me {
+  id: number;
+  username: string;
+  display_name: string;
+  role: Role;
+  responder_id: number | null;
+  hospital_id: number | null;
+  actor: string;
+  permissions: string[];
+}
+
 export type Priority = "CRITICAL" | "HIGH" | "NORMAL";
 
 export type Status =

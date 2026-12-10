@@ -22,7 +22,7 @@ Build in milestone order; each numbered item is roughly one feature branch.
 
 ## Milestone 1: Identity and master data (foundation)
 
-1. **Login and roles** 🟡 (backend done on `feature/auth`; the dashboard part below is still to do)
+1. **Login and roles** ✅ (backend and dashboard done on `feature/auth`, pending the owner's manual test)
    - Users table, password hashing with stdlib `hashlib.scrypt` (compiled hash libraries are blocked on the dev PC), JWT sessions.
    - Roles: Admin, Dispatch, Doctor, Operations, Auditor, plus device accounts for Bike, Ambulance and Hospital apps.
    - Every endpoint checks the role; the audit actor comes from the login, not the `X-Actor` header.

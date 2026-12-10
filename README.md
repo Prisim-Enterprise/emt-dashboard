@@ -53,8 +53,7 @@ Three terminals, all from `D:\EMT Dashboard`.
 
    (The VS Code task "Reset database" does the same.)
 
-   **The dashboard has no login screen yet**, so until the next step it cannot reach the API; use `/docs`
-   ("Authorize" with a token from `POST /api/auth/login`) or the simulator.
+   Open the dashboard and sign in with a demo account (see "Sign-in, roles and demo accounts" below).
 
 First-time setup on a new machine:
 
@@ -114,8 +113,36 @@ login success and failure is stored in the `auth_events` table.
 | `EMT_CORS_ORIGINS` | the Vite dev URLs | Comma-separated allowed browser origins. |
 
 Existing development databases upgrade in place: the new tables are created and demo accounts are added at the
-next start (or after a dev reset). Production starts with **no users**; creating the first admin there is part of
-the Admin screens in roadmap item 2.
+next start (or after a dev reset).
+
+**Creating the first admin (production).** Production starts with **no users**. Create one on the server with the
+CLI; it needs neither `EMT_ENV=dev` nor a JWT secret, asks for the password with `getpass` (never as an argument),
+hashes it exactly like the login does and refuses a username that already exists:
+
+```powershell
+& ".\.venv\Scripts\python.exe" -m app.manage create-user --username jane.admin --role ADMIN --display-name "Jane Admin"
+# Password: ********   (12+ characters)
+# Repeat password: ********
+# Created user 'jane.admin' with role ADMIN (id 12).
+```
+
+Run it from `backend/`, with `EMT_DB_PATH` pointing at the production
+database. Roles: `ADMIN DISPATCH OPERATIONS DOCTOR AUDITOR` for staff; device accounts use `USER_APP RESPONDER HOSPITAL`.
+Later users are created the same way until the Admin screens (roadmap item 2) exist.
+
+## Dashboard login and what each role sees
+
+The dashboard shows a login screen first. The token is kept in memory and `sessionStorage` (cleared when the tab
+closes; never `localStorage`), sent as `Authorization: Bearer`, and any 401 or the 12-hour expiry returns you to the
+login screen with a message. Field-app accounts are refused ("This account is for the field app"). What is shown comes
+only from the permission list in `GET /api/me`; the server still enforces every rule, and shows its message if it says no.
+
+| Role | Sees | Can do |
+|---|---|---|
+| ADMIN, DISPATCH | Everything | New call, triage, assign bike/ambulance, hospital, handover, close, manual override |
+| OPERATIONS | Everything | Only change hospital, confirm handover, close case |
+| DOCTOR | Case queue, case markers, case details | Nothing (read only); no KPI bar, no fleet layer |
+| AUDITOR | Everything | Nothing (read only) |
 
 ## API contract for the other apps
 

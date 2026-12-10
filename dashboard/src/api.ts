@@ -1,13 +1,20 @@
+import { getToken, logout } from "./auth";
 import type { Area, Case, Hospital, Priority, Responder, Stats, Status } from "./types";
 
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
 
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const token = getToken();
   const res = await fetch(`/api${path}`, {
     method,
-    headers: { "Content-Type": "application/json", "X-Actor": "dispatcher" },
+    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+  if (res.status === 401) logout("Your session has ended or expired. Please sign in again.");
   if (!res.ok) {
     let detail = res.statusText;
     try {
@@ -16,7 +23,7 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
     } catch {
       /* keep statusText */
     }
-    throw new ApiError(detail);
+    throw new ApiError(detail, res.status); // a 403 carries the server's own wording
   }
   return res.json() as Promise<T>;
 }

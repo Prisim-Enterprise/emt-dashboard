@@ -49,11 +49,13 @@ interface Props {
   areas: Area[];
   selected: Case | null;
   picking: boolean;
+  /** Pulse markers of cases that need a dispatcher (only meaningful for users who dispatch). */
+  pulse: boolean;
   onPick: (p: { lat: number; lng: number }) => void;
   onSelect: (id: number) => void;
 }
 
-export function MapView({ cases, responders, hospitals, areas, selected, picking, onPick, onSelect }: Props) {
+export function MapView({ cases, responders, hospitals, areas, selected, picking, pulse, onPick, onSelect }: Props) {
   const byId = new Map(responders.map((r) => [r.id, r]));
   const hospital = selected?.hospital_id ? hospitals.find((h) => h.id === selected.hospital_id) : undefined;
   const bike = selected?.bike_id ? byId.get(selected.bike_id) : undefined;
@@ -129,7 +131,7 @@ export function MapView({ cases, responders, hospitals, areas, selected, picking
         <Marker
           key={`c${c.id}`}
           position={[c.lat, c.lng]}
-          icon={icon(`mk-case ${c.priority} ${c.needs_dispatcher ? "pulse" : ""} ${selected?.id === c.id ? "sel" : ""}`, "", 18)}
+          icon={icon(`mk-case ${c.priority} ${pulse && c.needs_dispatcher ? "pulse" : ""} ${selected?.id === c.id ? "sel" : ""}`, "", 18)}
           zIndexOffset={1000}
           eventHandlers={{ click: () => onSelect(c.id) }}
         >

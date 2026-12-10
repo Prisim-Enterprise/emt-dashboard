@@ -50,6 +50,17 @@ def test_login_success_returns_token_and_user():
     assert me.status_code == 200 and me.json() == body["user"]
 
 
+def test_me_returns_the_permissions_the_dashboard_uses():
+    c = fresh_client()
+    perms = lambda user: c.get("/api/me", headers=H(c, user)).json()["permissions"]  # noqa: E731
+    assert perms("admin") == ["*"]
+    assert perms("dr.rao") == ["cases.view"]
+    assert "cases.create_call" in perms("asha") and "cases.triage" in perms("asha")
+    assert "cases.triage" not in perms("vikram") and "cases.transition.handover_close" in perms("vikram")
+    assert perms("auditor") == sorted(perms("auditor")) and not any("transition" in p for p in perms("auditor"))
+    assert "cases.view" not in perms("demo-app")
+
+
 def test_username_is_case_insensitive():
     c = fresh_client()
     assert login(c, "ASHA").status_code == 200
@@ -241,9 +252,11 @@ def test_demo_accounts_are_only_seeded_in_dev(monkeypatch, tmp_path):
 # ---------------------------------------------------------------- WebSocket
 
 def _ws_refused(c, url, code):
-    with pytest.raises(WebSocketDisconnect) as e:
-        with c.websocket_connect(url):
-            pass
+    # The server accepts and immediately closes with our code (a browser can't read a code from a refused
+    # handshake). Nothing is sent before the close.
+    with c.websocket_connect(url) as ws:
+        with pytest.raises(WebSocketDisconnect) as e:
+            ws.receive_text()
     assert e.value.code == code
 
 

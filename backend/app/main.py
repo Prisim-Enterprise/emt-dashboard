@@ -300,12 +300,16 @@ async def dev_reset(_: User = Depends(require("dev.reset"))):
 @app.websocket("/ws")
 async def ws(websocket: WebSocket, token: str | None = Query(default=None)):
     """Live feed for staff dashboards. Connect with /ws?token=<jwt>. Device accounts are refused."""
+    # Accept first, then close with our own code: closing before accept becomes a bare HTTP 403 during the
+    # handshake, and a browser can't read a close code from that. Nothing is sent before the close.
     found = auth.user_from_token(token)
     if not found:
+        await websocket.accept()
         await websocket.close(code=WS_CLOSE_UNAUTHORIZED)
         return
     user, expires = found
     if not user.can("cases.view"):
+        await websocket.accept()
         await websocket.close(code=WS_CLOSE_FORBIDDEN)
         return
     await hub.connect(websocket, user.can, expires)

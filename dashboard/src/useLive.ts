@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import type { Area, Case, Hospital, Responder, Stats } from "./types";
+import { can, getToken, logout } from "./auth";
+import type { Area, Case, Hospital, Me, Responder, Stats } from "./types";
 
 type Msg =
   | { type: "case"; case: Case }
@@ -15,30 +16,50 @@ export interface Live {
   areas: Area[];
   stats: Stats | null;
   connected: boolean;
+  /** Set when the server refuses the live feed for this account (no reconnecting). */
+  liveError: string | null;
   lastCaseUpdate: Case | null;
 }
 
 const byId = <T extends { id: number }>(xs: T[]) => new Map(xs.map((x) => [x.id, x]));
 
-/** Loads everything once, then keeps it current from the /ws push channel. Reconnects with backoff. */
-export function useLive(): Live {
+// Close codes sent by the backend (backend/app/realtime.py).
+const WS_UNAUTHORIZED = 4401;
+const WS_FORBIDDEN = 4403;
+
+/**
+ * Loads what this user may see, then keeps it current from the /ws push channel. Reconnects with backoff.
+ * It only asks for data the user's permissions cover, so a role with less access never triggers a 403.
+ */
+export function useLive(user: Me): Live {
   const [cases, setCases] = useState(new Map<number, Case>());
   const [responders, setResponders] = useState(new Map<number, Responder>());
   const [hospitals, setHospitals] = useState<Hospital[]>([]);
   const [areas, setAreas] = useState<Area[]>([]);
   const [stats, setStats] = useState<Stats | null>(null);
   const [connected, setConnected] = useState(false);
+  const [liveError, setLiveError] = useState<string | null>(null);
   const [lastCaseUpdate, setLastCaseUpdate] = useState<Case | null>(null);
   const areasTimer = useRef<number | undefined>(undefined);
 
+  const seeCases = can(user, "cases.view");
+  const seeOps = can(user, "ops.view"); // fleet, areas, KPIs
+  const seeHospitals = can(user, "hospitals.view");
+
   const loadAll = useCallback(async () => {
-    const [c, r, h, a, s] = await Promise.all([api.cases(), api.responders(), api.hospitals(), api.areas(), api.stats()]);
+    const [c, r, h, a, s] = await Promise.all([
+      seeCases ? api.cases() : [],
+      seeOps ? api.responders() : [],
+      seeHospitals ? api.hospitals() : [],
+      seeOps ? api.areas() : [],
+      seeOps ? api.stats() : null,
+    ]);
     setCases(byId(c));
     setResponders(byId(r));
     setHospitals(h);
     setAreas(a);
     setStats(s);
-  }, []);
+  }, [seeCases, seeOps, seeHospitals]);
 
   useEffect(() => {
     let ws: WebSocket | null = null;
@@ -48,15 +69,25 @@ export function useLive(): Live {
 
     const connect = () => {
       const proto = location.protocol === "https:" ? "wss" : "ws";
-      ws = new WebSocket(`${proto}://${location.host}/ws`);
+      ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(getToken() ?? "")}`);
       ws.onopen = () => {
         retry = 0;
         setConnected(true);
-        loadAll().catch(() => undefined); // catch up on anything missed while disconnected
+        setLiveError(null);
+        loadAll().catch(() => undefined); // catch up on anything missed while disconnected (a 401 logs out via api.ts)
       };
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         setConnected(false);
-        if (!stopped) timer = window.setTimeout(connect, Math.min(1000 * 2 ** retry++, 10000));
+        if (stopped) return;
+        if (ev.code === WS_UNAUTHORIZED) {
+          stopped = true;
+          logout("Your session has ended or expired. Please sign in again.");
+        } else if (ev.code === WS_FORBIDDEN) {
+          stopped = true; // retrying can't help: this role may not use the live feed
+          setLiveError("Live updates are not available for your account.");
+        } else {
+          timer = window.setTimeout(connect, Math.min(1000 * 2 ** retry++, 10000));
+        }
       };
       ws.onmessage = (ev) => {
         const msg = JSON.parse(ev.data) as Msg;
@@ -75,8 +106,8 @@ export function useLive(): Live {
           // Bed counts and area coverage change with case progress; refresh them, at most once a second.
           window.clearTimeout(areasTimer.current);
           areasTimer.current = window.setTimeout(() => {
-            api.areas().then(setAreas).catch(() => undefined);
-            api.hospitals().then(setHospitals).catch(() => undefined);
+            if (seeOps) api.areas().then(setAreas).catch(() => undefined);
+            if (seeHospitals) api.hospitals().then(setHospitals).catch(() => undefined);
           }, 1000);
         } else if (msg.type === "reset") {
           loadAll().catch(() => undefined);
@@ -87,11 +118,12 @@ export function useLive(): Live {
     return () => {
       stopped = true;
       window.clearTimeout(timer);
+      window.clearTimeout(areasTimer.current);
       ws?.close();
     };
-  }, [loadAll]);
+  }, [loadAll, seeOps, seeHospitals]);
 
-  return { cases, responders, hospitals, areas, stats, connected, lastCaseUpdate };
+  return { cases, responders, hospitals, areas, stats, connected, liveError, lastCaseUpdate };
 }
 
 /** Re-renders every second so timers and SLA countdowns stay live. */

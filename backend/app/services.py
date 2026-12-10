@@ -1,5 +1,6 @@
 """Business operations behind every API call. Each change to a case goes through _move()."""
 
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
 from . import config
@@ -390,6 +391,28 @@ def get_user(user_id: int) -> dict | None:
 
 def find_user(username: str) -> dict | None:
     return _one(_USER_SELECT + " WHERE u.username = ?", (username,))  # column is COLLATE NOCASE
+
+
+def create_user(
+    username: str, display_name: str, password_hash: str, role: str,
+    responder_id: int | None = None, hospital_id: int | None = None,
+) -> dict:
+    """Insert a user. Refuses a duplicate username (case-insensitive) and a link to a record that doesn't exist."""
+    if responder_id is not None:
+        get_responder(responder_id)  # NotFound if there is no such responder
+    if hospital_id is not None and not _one("SELECT id FROM hospitals WHERE id = ?", (hospital_id,)):
+        raise NotFound(f"Hospital {hospital_id} not found")
+    try:
+        cur = conn().execute(
+            "INSERT INTO users (username, display_name, password_hash, role, responder_id, hospital_id, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (username, display_name, password_hash, role, responder_id, hospital_id, now_iso()),
+        )
+    except sqlite3.IntegrityError as e:
+        if "username" in str(e):
+            raise BadRequest(f"A user named '{username}' already exists") from e
+        raise BadRequest(f"Rejected by the database: {e}") from e
+    return get_user(cur.lastrowid)
 
 
 def record_auth_event(username: str, user_id: int | None, success: bool, reason: str, ip: str | None) -> None:

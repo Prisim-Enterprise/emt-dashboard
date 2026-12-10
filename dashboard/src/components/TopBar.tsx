@@ -1,4 +1,5 @@
-import type { Stats } from "../types";
+import { ROLE_LABEL } from "../auth";
+import type { Me, Stats } from "../types";
 
 function Kpi({ label, value, tone }: { label: string; value: string | number; tone?: string }) {
   return (
@@ -9,7 +10,16 @@ function Kpi({ label, value, tone }: { label: string; value: string | number; to
   );
 }
 
-export function TopBar({ stats, connected, onNewCall }: { stats: Stats | null; connected: boolean; onNewCall: () => void }) {
+interface Props {
+  user: Me;
+  stats: Stats | null; // null for roles without access to the KPIs (e.g. doctor): the bar is simply not shown
+  connected: boolean;
+  liveError: string | null;
+  onNewCall?: () => void; // only given to users who may log phone calls
+  onLogout: () => void;
+}
+
+export function TopBar({ user, stats, connected, liveError, onNewCall, onLogout }: Props) {
   const s = stats;
   return (
     <header className="topbar">
@@ -17,10 +27,12 @@ export function TopBar({ stats, connected, onNewCall }: { stats: Stats | null; c
         <span className="brand-mark">EMT</span>
         <div>
           <div className="brand-title">Central Dashboard</div>
-          <div className={`live ${connected ? "on" : "off"}`}>{connected ? "● Live" : "● Reconnecting…"}</div>
+          <div className={`live ${connected ? "on" : "off"}`}>
+            {connected ? "● Live" : liveError ? "● Live updates unavailable" : "● Reconnecting…"}
+          </div>
         </div>
       </div>
-      {s && (
+      {s ? (
         <div className="kpis">
           <Kpi label="Needs action" value={s.needs_dispatcher} tone={s.needs_dispatcher ? "warn" : ""} />
           <Kpi label="Responding" value={s.buckets.responding} />
@@ -37,10 +49,21 @@ export function TopBar({ stats, connected, onNewCall }: { stats: Stats | null; c
           <Kpi label="Closed today" value={s.closed_today} />
           <Kpi label="Avg to scene" value={s.avg_on_scene_min_today != null ? `${s.avg_on_scene_min_today}m` : "–"} />
         </div>
+      ) : (
+        <div className="kpis" />
       )}
-      <button className="primary" onClick={onNewCall}>
-        + New call
-      </button>
+      {onNewCall && (
+        <button className="primary" onClick={onNewCall}>
+          + New call
+        </button>
+      )}
+      <div className="user-box">
+        <div className="user-id">
+          <div className="user-name" title={`Signed in as ${user.username}`}>{user.display_name}</div>
+          <span className={`role-badge role-${user.role}`}>{ROLE_LABEL[user.role]}</span>
+        </div>
+        <button onClick={onLogout}>Log out</button>
+      </div>
     </header>
   );
 }

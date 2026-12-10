@@ -11,6 +11,7 @@ ambulance and hospital apps. What to build next: [docs/ROADMAP.md](docs/ROADMAP.
 - Dashboard: `npm --prefix dashboard run dev` → http://localhost:5173
 - Simulator: `& ".\.venv\Scripts\python.exe" simulator\simulate.py --speed 3` (add `--auto-dispatch` for a hands-off demo)
 - Backend tests: `cd backend; ..\.venv\Scripts\python.exe -m pytest -q tests`
+- Create a user (works in production, password via getpass): `cd backend; ..\.venv\Scripts\python.exe -m app.manage create-user --username X --role ADMIN`
 - Dashboard type check + build: `npm --prefix dashboard run build`
 - Reset dev DB (admin token needed, dev only): see the snippet in README.md, "Run it"
 

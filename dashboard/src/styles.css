@@ -161,6 +161,29 @@ label { display: flex; flex-direction: column; gap: 4px; }
 .timeline li { display: grid; grid-template-columns: 72px 1fr; gap: 8px; font-size: 13px; }
 .timeline .t { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; }
 
+/* user box, role badge, banners */
+.user-box { display: flex; align-items: center; gap: 10px; margin-left: auto; padding-left: 12px; border-left: 1px solid var(--line); }
+.user-id { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.user-name { font-weight: 600; font-size: 13px; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.role-badge { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; padding: 1px 7px; border-radius: 10px; background: #1f2937; color: #cbd5e1; }
+.role-ADMIN { background: #7c2d12; color: #fed7aa; }
+.role-DISPATCH { background: #1e3a8a; color: #bfdbfe; }
+.role-OPERATIONS { background: #14532d; color: #bbf7d0; }
+.role-DOCTOR { background: #581c87; color: #e9d5ff; }
+.role-AUDITOR { background: #334155; color: #e2e8f0; }
+.banner { padding: 6px 14px; font-size: 13px; border-bottom: 1px solid var(--line); }
+.banner.warn { background: #422006; color: #fde68a; }
+
+/* login */
+.login-page { min-height: 100vh; display: flex; align-items: center; justify-content: center; background: var(--bg); padding: 16px; }
+.login-card { width: 360px; max-width: 100%; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 22px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4); }
+.login-card h2 { font-size: 18px; margin-top: 6px; }
+.login-msg { font-size: 13px; padding: 8px 10px; border-radius: 6px; border: 1px solid; }
+.login-msg.error { background: #450a0a; border-color: #7f1d1d; color: #fecaca; }
+.login-msg.locked { background: #422006; border-color: #92400e; color: #fde68a; }
+.login-msg.info { background: #172554; border-color: #1e3a8a; color: #bfdbfe; }
+.readonly-note { margin: 0; }
+
 /* modal + toast */
 .modal-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.55); display: flex; align-items: center; justify-content: center; z-index: 2000; }
 .modal { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px; width: 440px; display: flex; flex-direction: column; gap: 10px; }
