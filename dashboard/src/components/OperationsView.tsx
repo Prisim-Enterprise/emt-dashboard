@@ -64,7 +64,7 @@ export function OperationsView({ user, live, notify, selectedId, onSelect: setSe
       <KpiBar stats={live.stats} onNewCall={canCall ? () => { setPicking(true); setSelectedId(null); } : undefined} />
       <div className="main">
         <CaseQueue
-          cases={[...live.cases.values()]} areas={live.areas} selectedId={selectedId} onSelect={setSelectedId} now={now} actionable={canTriage} alertsByCase={alertsByCase}
+          cases={[...live.cases.values()]} areas={live.areas} selectedId={selectedId} onSelect={setSelectedId} now={now} actionable={canTriage} alertsByCase={alertsByCase} guidanceDesk={user.role === "DOCTOR"}
         />
         <div className="map-wrap">
           {picking && (

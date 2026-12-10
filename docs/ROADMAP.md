@@ -46,7 +46,7 @@ Build in milestone order; each numbered item is roughly one feature branch.
    - Hospital device updates its beds; stale bed data is marked. Match hospital by needed specialty, then free beds and ETA, not only distance.
    - Treatment updates from the destination hospital after handover ("monitor treatment").
    - Outcome/feedback (blueprint step 7, "Case closure & report: treatment, time, feedback"): closing needs an outcome; optional 1 to 5 feedback from dispatch or the user app. Reports on outcomes and feedback are item 8.
-6. **Patient record and doctor view** ⬜ (blueprint: "Patient Records & Case History"; Doctor: view patient details, give medical guidance, update treatment)
+6. **Patient record and doctor view** ✅ (backend, dashboard and simulator done on `feature/patient-record`, pending the owner's manual test) (blueprint: "Patient Records & Case History"; Doctor: view patient details, give medical guidance, update treatment)
    - Patient details on a case, vitals from the bike and ambulance responders, the Doctor role (guidance, treatment updates), case history by phone, and clinical-view access with a masked view for the Auditor.
 7. **Case communication (chat)** ⬜. Internal notes/chat thread per case between dispatcher, responders, doctor and hospital.
 

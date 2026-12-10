@@ -13,17 +13,21 @@ interface Props {
   actionable: boolean;
   /** Open alerts per case id, for the badge on each card. */
   alertsByCase?: Map<number, AlertItem[]>;
+  /** True for the doctor: cases without guidance are highlighted and can be filtered. */
+  guidanceDesk?: boolean;
 }
 
-export function CaseQueue({ cases, areas, selectedId, onSelect, now, actionable, alertsByCase }: Props) {
+export function CaseQueue({ cases, areas, selectedId, onSelect, now, actionable, alertsByCase, guidanceDesk }: Props) {
   const [onlyAction, setOnlyAction] = useState(false);
-  const needsAction = (c: Case) => actionable && c.needs_dispatcher;
+  const needsGuidance = (c: Case) => !!guidanceDesk && !(c.guidance_count ?? c.guidance?.length);
+  const needsAction = (c: Case) => (actionable && c.needs_dispatcher) || needsGuidance(c);
   const sorted = [...cases]
     .filter((c) => !onlyAction || needsAction(c))
     .sort(
       (a, b) =>
-        Number(needsAction(b)) - Number(needsAction(a)) ||
-        PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] ||
+        (guidanceDesk
+          ? PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || Number(needsAction(b)) - Number(needsAction(a))   // doctor: critical first
+          : Number(needsAction(b)) - Number(needsAction(a)) || PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority]) ||
         a.created_at.localeCompare(b.created_at),
     );
   const gaps = areas.filter((a) => a.coverage_gap);
@@ -32,10 +36,10 @@ export function CaseQueue({ cases, areas, selectedId, onSelect, now, actionable,
     <aside className="queue">
       <div className="queue-head">
         <h2>Active cases ({cases.length})</h2>
-        {actionable && (
+        {(actionable || guidanceDesk) && (
           <label className="toggle">
             <input type="checkbox" checked={onlyAction} onChange={(e) => setOnlyAction(e.target.checked)} />
-            Needs action only
+            {guidanceDesk ? "No guidance yet" : "Needs action only"}
           </label>
         )}
       </div>
@@ -59,6 +63,7 @@ export function CaseQueue({ cases, areas, selectedId, onSelect, now, actionable,
                   const crit = open.some((a) => a.severity === "CRITICAL");
                   return <span className={`alert-badge ${crit ? "crit" : ""}`} title={open.map((a) => a.message).join("\n")}>⚠ {open.length}</span>;
                 })()}
+                {needsGuidance(c) && <span className="dup-badge" title="No doctor has given guidance on this case yet">No guidance</span>}
                 {!!c.duplicate_suggestions && <span className="dup-badge" title="Another open case is close by and recent. Open this case to compare.">Possible duplicate</span>}
                 <span className={`timer ${breached ? "bad" : ""}`} title="Time since SOS">
                   {since(c.created_at, now)}

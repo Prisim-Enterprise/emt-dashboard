@@ -1,5 +1,5 @@
 import { getToken, logout, markMustChangePassword } from "./auth";
-import type { AlertItem, Area, Case, Hospital, HospitalOptions, NearbyCase, Priority, Responder, Stats, Status } from "./types";
+import type { AlertItem, Area, Case, HistoryItem, Hospital, HospitalOptions, NearbyCase, PatientInput, Priority, Responder, Stats, Status } from "./types";
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly fields: Record<string, string> = {}) {
@@ -85,6 +85,10 @@ export const api = {
   close: (id: number, outcome: string, outcome_note?: string, note?: string) =>
     post<Case>(`/cases/${id}/transition`, { to: "CLOSED", outcome, outcome_note, note }),
   feedback: (id: number, rating: number, comment?: string) => post<Case>(`/cases/${id}/feedback`, { rating, comment }),
+  patient: (id: number, b: PatientInput) => post<Case>(`/cases/${id}/patient`, b),
+  guidance: (id: number, text: string) => post<Case>(`/cases/${id}/guidance`, { text }),
+  treatment: (id: number, status: string, text?: string) => post<Case>(`/cases/${id}/treatment`, { status, text }),
+  history: (id: number) => get<HistoryItem[]>(`/cases/${id}/history`),
   triage: (id: number, priority: Priority) => post<Case>(`/cases/${id}/triage`, { priority }),
   reassign: (id: number) => post<Case>(`/cases/${id}/reassign`),
   assignBike: (id: number, responder_id?: number) => post<Case>(`/cases/${id}/assign-bike`, { responder_id }),
