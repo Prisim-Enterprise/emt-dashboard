@@ -20,6 +20,8 @@ MESSAGE_PERMISSION: dict[str, str | None] = {
     # Master data or rules changed; carries only {entity, action, id}, so any staff dashboard may receive it
     # and re-fetch what it shows (hospitals, responders, areas ...).
     "config": "cases.view",
+    # An alert goes only to clients whose role is one of the alert's recipients (see Hub.broadcast roles=).
+    "alert": "alerts.view",
 }
 WS_CLOSE_UNAUTHORIZED = 4401  # missing, bad or expired token
 WS_CLOSE_FORBIDDEN = 4403     # valid token, but this role may not use the live feed
@@ -27,22 +29,23 @@ WS_CLOSE_FORBIDDEN = 4403     # valid token, but this role may not use the live 
 
 class Hub:
     def __init__(self) -> None:
-        # socket -> (can(permission), token expiry)
-        self.clients: dict[WebSocket, tuple[Callable[[str], bool], datetime]] = {}
+        # socket -> (can(permission), token expiry, role name)
+        self.clients: dict[WebSocket, tuple[Callable[[str], bool], datetime, str | None]] = {}
 
-    async def connect(self, ws: WebSocket, can: Callable[[str], bool], expires: datetime) -> None:
+    async def connect(self, ws: WebSocket, can: Callable[[str], bool], expires: datetime, role: str | None = None) -> None:
         await ws.accept()
-        self.clients[ws] = (can, expires)
+        self.clients[ws] = (can, expires, role)
 
     def disconnect(self, ws: WebSocket) -> None:
         self.clients.pop(ws, None)
 
-    async def broadcast(self, message: dict) -> None:
+    async def broadcast(self, message: dict, roles: list[str] | None = None) -> None:
+        """Send to every client allowed to read this kind of message; with `roles`, only to clients of those roles."""
         data = json.dumps(message, default=str)
         needed = MESSAGE_PERMISSION.get(message.get("type"), "*")
         now = datetime.now(timezone.utc)
         dead = []
-        for ws, (can, expires) in list(self.clients.items()):
+        for ws, (can, expires, role) in list(self.clients.items()):
             if now >= expires:  # the session ended while the socket was open
                 try:
                     await ws.close(code=WS_CLOSE_UNAUTHORIZED)
@@ -51,6 +54,8 @@ class Hub:
                 dead.append(ws)
                 continue
             if needed is not None and not can(needed):
+                continue
+            if roles is not None and role not in roles:
                 continue
             try:
                 await ws.send_text(data)

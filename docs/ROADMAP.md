@@ -36,7 +36,7 @@ Build in milestone order; each numbered item is roughly one feature branch.
 
 ## Milestone 2: Complete dispatch operations
 
-3. **Escalations and alerts** ⬜
+3. **Escalations and alerts** ✅ (backend and dashboard done on `feature/escalations`, pending the owner's manual test)
    - Auto-reassign when a responder doesn't accept within N seconds.
    - SLA breach and no-responder-available alerts to supervisors; escalation levels.
    - Notification centre (bell) in the dashboard, sound for new critical SOS.
@@ -74,7 +74,12 @@ Build in milestone order; each numbered item is roughly one feature branch.
 
 - SLA targets (assign / first responder on scene / ambulance on scene).
 - Who decides an ambulance is needed: bike responder, dispatcher or doctor?
-- Accept timeout before auto-reassign; escalation chain and contacts.
+- Accept timeout before auto-reassign; escalation chain and contacts. **Placeholders in use** (all editable in the
+  Admin screens, none confirmed by operations): accept timeout **60 s**; auto-reassign **on**; an alert nobody
+  acknowledges is escalated after **2 min** to **Operations and Admin**; default recipients: new critical SOS
+  Dispatch + Operations, accept timeout Dispatch, no responder available Dispatch + Operations, SLA assignment and
+  on-scene breaches Dispatch + Operations. Still open: more than one escalation level, contacts outside the
+  dashboard (SMS, phone), quiet hours.
 - Source of hospital bed data; which hospitals are partners.
 - Ward data source (Greater Bengaluru Authority ward boundaries).
 - Data retention period for patient and call data.

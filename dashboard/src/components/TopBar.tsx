@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ROLE_LABEL } from "../auth";
 import type { Me, Stats } from "../types";
 
@@ -9,12 +9,14 @@ interface Props {
   tabs: NavTab[];
   connected: boolean;
   liveError: string | null;
+  /** Shown between the tabs and the user menu (the alert bell). */
+  extra?: ReactNode;
   onChangePassword: () => void;
   onLogout: () => void;
 }
 
 /** Brand, view tabs (only the ones this user may open), live status and the user menu. */
-export function TopBar({ user, tabs, connected, liveError, onChangePassword, onLogout }: Props) {
+export function TopBar({ user, tabs, connected, liveError, extra, onChangePassword, onLogout }: Props) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -40,6 +42,7 @@ export function TopBar({ user, tabs, connected, liveError, onChangePassword, onL
           <a key={t.key} href={t.href} className={t.active ? "tab on" : "tab"} aria-current={t.active ? "page" : undefined}>{t.label}</a>
         ))}
       </nav>
+      {extra && <div className="topbar-extra">{extra}</div>}
       <div className="user-box" ref={box}>
         <button className="user-btn" onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open}>
           <div className="user-id">

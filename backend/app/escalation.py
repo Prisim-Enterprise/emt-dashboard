@@ -1,0 +1,229 @@
+"""The escalation loop: accept timeouts, alerts and their escalation.
+
+`run_once(now)` does one pass over the active cases and returns what changed; `tick(now)` runs it and publishes the
+changes over the WebSocket; `loop()` calls `tick()` every few seconds from the app's lifespan.
+
+* The clock is injectable (`now`, or the module-level `clock`), so tests move time forward instead of sleeping.
+* A pass is idempotent: a timeout is acted on once (the case leaves the assigned state), an alert is unique per
+  (type, case, stage), a resolved alert stays resolved, and an alert escalates once. Running it twice changes nothing.
+* All case changes go through services (`_move` inside a transaction), with the actor "system:escalation".
+* Production note: this runs inside the API process. With several workers every one would run the loop, so production
+  needs a single-worker lock (for example one PostgreSQL advisory lock) before it is scaled out. See README.
+"""
+
+import asyncio
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+
+from . import config
+from . import services as svc
+from .db import clock_override, parse_iso
+from .realtime import hub
+from .state_machine import TERMINAL, Status
+
+log = logging.getLogger("emt.escalation")
+S = Status
+ACTOR = "system:escalation"
+
+SEVERITY = {
+    "NEW_CRITICAL_SOS": "CRITICAL",
+    "NO_RESPONDER_AVAILABLE": "CRITICAL",
+    "ACCEPT_TIMEOUT": "WARNING",
+    "SLA_ASSIGN_BREACH": "WARNING",
+    "SLA_ON_SCENE_BREACH": "WARNING",
+}
+# The accept timer has been won once the responder is moving: these statuses end an ACCEPT_TIMEOUT alert.
+_ACCEPTED = {
+    S.BIKE_EN_ROUTE, S.BIKE_ON_SCENE, S.AMBULANCE_EN_ROUTE, S.PATIENT_PICKED_UP, S.AT_HOSPITAL, S.HANDED_OVER,
+}
+
+clock = lambda: datetime.now(timezone.utc)  # noqa: E731  (replace in tests, or pass `now`)
+
+
+@dataclass
+class Changes:
+    cases: set[int] = field(default_factory=set)
+    responders: set[int] = field(default_factory=set)
+    alerts: list[tuple[str, dict]] = field(default_factory=list)  # (created | updated | resolved, alert)
+
+    def __bool__(self) -> bool:
+        return bool(self.cases or self.alerts)
+
+
+def _iso(t: datetime) -> str:
+    return t.isoformat(timespec="milliseconds")
+
+
+# ---------------------------------------------------------------- one pass
+
+def run_once(now: datetime | None = None) -> Changes:
+    now = now or clock()
+    with clock_override(now):  # events and timestamps written by this pass carry the pass's clock
+        return _pass(now)
+
+
+def _pass(now: datetime) -> Changes:
+    changes = Changes()
+    _expire_unaccepted(now, changes)
+    cases = {c["id"]: c for c in svc.list_cases("active", limit=1000)}
+    available = _available_responders()
+    _raise_alerts(now, cases, available, changes)
+    _resolve_alerts(now, cases, available, changes)
+    _escalate(now, changes)
+    return changes
+
+
+def _available_responders() -> dict[str, set[int]]:
+    out: dict[str, set[int]] = {"BIKE": set(), "AMBULANCE": set()}
+    for r in svc.list_responders():
+        if r["status"] == "AVAILABLE":
+            out[r["type"]].add(r["id"])
+    return out
+
+
+def _expire_unaccepted(now: datetime, changes: Changes) -> None:
+    timeout = timedelta(seconds=svc.dispatch_setting("accept_timeout_sec", config.ACCEPT_TIMEOUT_SEC))
+    waiting = [
+        c for c in svc.list_cases("active", limit=1000)
+        if c["status"] in (S.BIKE_ASSIGNED.value, S.AMBULANCE_ASSIGNED.value)
+    ]
+    for c in waiting:
+        since = svc.assigned_since(c["id"], c["status"])
+        if since is None or now - parse_iso(since) < timeout:
+            continue
+        done = svc.expire_assignment(c["id"], ACTOR, _iso(now))
+        if not done:
+            continue
+        changes.cases.add(c["id"])
+        changes.responders.add(done["responder_id"])
+        _alert(
+            "ACCEPT_TIMEOUT", c, len(svc.tried_responders(c["id"])),
+            f"{done['responder_code']} did not accept {c['code']} in time", now, changes,
+        )
+        if svc.dispatch_setting("auto_reassign", 1) >= 1:
+            _reassign(c["id"], done["role"], changes)
+
+
+def _reassign(case_id: int, role: str, changes: Changes) -> None:
+    note = "Automatically reassigned after the accept timeout"
+    try:
+        after = (
+            svc.assign_bike(case_id, None, ACTOR, note) if role == "BIKE"
+            else svc.assign_ambulance(case_id, None, None, ACTOR, note)
+        )
+    except (svc.Unavailable, svc.BadRequest) as e:  # nobody left: the case waits for the dispatcher, and NO_RESPONDER fires
+        log.info("no automatic reassignment for case %s: %s", case_id, e)
+        return
+    for rid in (after.get("bike_id"), after.get("ambulance_id")):
+        if rid:
+            changes.responders.add(rid)
+
+
+def _alert(alert_type: str, case: dict, stage: int, message: str, now: datetime, changes: Changes) -> None:
+    setting = svc.alert_setting(alert_type)
+    if not setting or not setting["enabled"] or not setting["roles"]:
+        return  # a disabled type is never created
+    created = svc.create_alert(alert_type, case["id"], stage, SEVERITY[alert_type], message, setting["roles"], _iso(now))
+    if created:
+        changes.alerts.append(("created", created))
+
+
+def _needs_responder(case: dict) -> list[str]:
+    """Responder types a case is waiting for, or [] if it is not waiting for one."""
+    if case["status"] == S.TRIAGED.value:
+        return ["BIKE", "AMBULANCE"] if case["priority"] == "CRITICAL" else ["BIKE"]
+    if case["status"] == S.AMBULANCE_REQUESTED.value:
+        return ["AMBULANCE"]
+    return []
+
+
+def _nobody_free(case: dict, available: dict[str, set[int]]) -> bool:
+    types = _needs_responder(case)
+    if not types:
+        return False
+    tried = svc.tried_responders(case["id"])
+    return all(not (available[t] - tried) for t in types)
+
+
+def _raise_alerts(now: datetime, cases: dict[int, dict], available: dict, changes: Changes) -> None:
+    for c in cases.values():
+        if c["priority"] == "CRITICAL" and c["status"] in (S.NEW.value, S.TRIAGED.value):
+            _alert("NEW_CRITICAL_SOS", c, 0, f"Critical SOS {c['code']} in {c['area']}: {c['description'] or 'no description'}", now, changes)
+        if _nobody_free(c, available):
+            tried = len(svc.tried_responders(c["id"]))
+            extra = f" ({tried} already tried)" if tried else ""
+            _alert("NO_RESPONDER_AVAILABLE", c, tried, f"No responder available for {c['code']} in {c['area']}{extra}", now, changes)
+        sla = c["sla"]
+        if sla["assign_breached"] and sla["assigned_at"] is None:
+            _alert("SLA_ASSIGN_BREACH", c, 0, f"{c['code']} has waited {sla['assign_min']:g} min for a responder (target {sla['assign_target_min']:g})", now, changes)
+        if sla["on_scene_breached"] and sla["on_scene_at"] is None:
+            _alert("SLA_ON_SCENE_BREACH", c, 0, f"{c['code']}: no responder on scene after {sla['on_scene_min']:g} min (target {sla['on_scene_target_min']:g})", now, changes)
+
+
+def _still_true(alert: dict, case: dict | None, available: dict) -> bool:
+    """Is the condition behind an open alert still true? A closed or missing case clears everything."""
+    if case is None or not case["is_active"]:
+        return False
+    kind, status = alert["alert_type"], Status(case["status"])
+    if kind == "NEW_CRITICAL_SOS":
+        return case["priority"] == "CRITICAL" and status in (S.NEW, S.TRIAGED)
+    if kind == "ACCEPT_TIMEOUT":
+        return status not in _ACCEPTED
+    if kind == "NO_RESPONDER_AVAILABLE":
+        return _nobody_free(case, available)
+    if kind == "SLA_ASSIGN_BREACH":
+        return case["sla"]["assigned_at"] is None
+    if kind == "SLA_ON_SCENE_BREACH":
+        return case["sla"]["on_scene_at"] is None
+    return True
+
+
+def _resolve_alerts(now: datetime, cases: dict[int, dict], available: dict, changes: Changes) -> None:
+    for a in svc.open_alerts():
+        case = cases.get(a["case_id"]) if a["case_id"] else None
+        if a["case_id"] and case is None:  # not active any more (closed, cancelled)
+            case = None
+        if not _still_true(a, case, available):
+            changes.alerts.append(("resolved", svc.resolve_alert(a["id"], _iso(now))))
+
+
+def _escalate(now: datetime, changes: Changes) -> None:
+    for a in svc.open_alerts():
+        if a["acknowledged_at"] or a["escalation_level"] >= 1:
+            continue
+        setting = svc.alert_setting(a["alert_type"])
+        if not setting or not setting["enabled"]:
+            continue
+        if now - parse_iso(a["created_at"]) >= timedelta(minutes=setting["escalate_after_minutes"]):
+            changes.alerts.append(("updated", svc.escalate_alert(a["id"], setting["escalate_to_roles"], _iso(now))))
+
+
+# ---------------------------------------------------------------- publishing and the loop
+
+async def publish(changes: Changes) -> None:
+    for case_id in changes.cases:
+        await hub.broadcast({"type": "case", "case": svc.get_case(case_id)})
+    for rid in changes.responders:
+        await hub.broadcast({"type": "responder", "responder": svc.get_responder(rid)})
+    if changes.cases or changes.responders:
+        await hub.broadcast({"type": "stats", "stats": svc.stats()})
+    for event, alert in changes.alerts:
+        # Resolved alerts are re-read so the message carries the final state; only recipient roles get it.
+        await hub.broadcast({"type": "alert", "event": event, "alert": svc.get_alert(alert["id"])}, roles=alert["roles"])
+
+
+async def tick(now: datetime | None = None) -> Changes:
+    changes = run_once(now)
+    if changes:
+        await publish(changes)
+    return changes
+
+
+async def loop(interval: float) -> None:
+    while True:
+        try:
+            await tick()
+        except Exception:  # a bad pass must not stop the loop
+            log.exception("escalation pass failed")
+        await asyncio.sleep(interval)

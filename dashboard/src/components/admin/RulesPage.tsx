@@ -5,12 +5,8 @@ import { Field, FormErrors, useHiddenErrors, useRemote, useSubmit } from "./ui";
 
 const PRIORITIES: Priority[] = ["CRITICAL", "HIGH", "NORMAL"];
 const STAFF_ROLES = ["ADMIN", "DISPATCH", "OPERATIONS", "DOCTOR", "AUDITOR"];
-const ALERT_LABEL: Record<string, string> = {
-  NEW_CRITICAL_SOS: "New critical SOS",
-  SLA_BREACH: "SLA breach",
-  NO_RESPONDER_AVAILABLE: "No responder available",
-  ACCEPT_TIMEOUT: "Responder did not accept in time",
-};
+
+import { ALERT_LABEL } from "../../alerts";
 
 export function RulesPage({ refresh }: { refresh: number }) {
   const rules = useRemote<Rules>("/rules", refresh);
@@ -36,7 +32,7 @@ export function RulesPage({ refresh }: { refresh: number }) {
       )}
       <section className="card">
         <h3>Alerts</h3>
-        <p className="muted small">Which events raise an alert and which roles receive it. These are stored now; alert delivery and escalation come with the escalation feature.</p>
+        <p className="muted small">Which events raise an alert and which roles receive it. An alert nobody acknowledges in time is also sent to the escalation roles. The accept timeout and automatic reassignment are under Dispatch rules.</p>
         {(alerts.data ?? []).map((a) => <AlertRow key={a.alert_type} alert={a} onSaved={alerts.reload} />)}
       </section>
     </div>
@@ -72,13 +68,14 @@ function SlaRow({ priority, value, onSaved }: { priority: Priority; value: { ass
 function DispatchForm({ value, onSaved }: { value: Rules["dispatch"]; onSaved: () => void }) {
   const [timeout, setTimeoutV] = useState(String(value.accept_timeout_sec));
   const [minBikes, setMinBikes] = useState(String(value.min_bikes_per_area));
+  const [auto, setAuto] = useState(value.auto_reassign >= 1);
   const [saved, setSaved] = useState(false);
-  const s = useSubmit(["accept_timeout_sec", "min_bikes_per_area"]);
+  const s = useSubmit(["accept_timeout_sec", "min_bikes_per_area", "auto_reassign"]);
   const { ref, hidden } = useHiddenErrors<HTMLElement>(s);
-  useEffect(() => { setTimeoutV(String(value.accept_timeout_sec)); setMinBikes(String(value.min_bikes_per_area)); }, [value.accept_timeout_sec, value.min_bikes_per_area]);
-  const dirty = Number(timeout) !== value.accept_timeout_sec || Number(minBikes) !== value.min_bikes_per_area;
+  useEffect(() => { setTimeoutV(String(value.accept_timeout_sec)); setMinBikes(String(value.min_bikes_per_area)); setAuto(value.auto_reassign >= 1); }, [value.accept_timeout_sec, value.min_bikes_per_area, value.auto_reassign]);
+  const dirty = Number(timeout) !== value.accept_timeout_sec || Number(minBikes) !== value.min_bikes_per_area || auto !== (value.auto_reassign >= 1);
   const save = async () => {
-    const r = await s.run(() => http.put("/admin/rules/dispatch", { accept_timeout_sec: Number(timeout), min_bikes_per_area: Number(minBikes) }));
+    const r = await s.run(() => http.put("/admin/rules/dispatch", { accept_timeout_sec: Number(timeout), min_bikes_per_area: Number(minBikes), auto_reassign: auto }));
     if (r) { setSaved(true); onSaved(); window.setTimeout(() => setSaved(false), 2500); }
   };
   return (
@@ -92,6 +89,10 @@ function DispatchForm({ value, onSaved }: { value: Rules["dispatch"]; onSaved: (
           <input value={minBikes} onChange={(e) => setMinBikes(e.target.value)} inputMode="numeric" />
         </Field>
       </div>
+      <label className="toggle inline">
+        <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
+        Reassign automatically when a responder does not accept in time (the next nearest one that has not been tried)
+      </label>
       <FormErrors submit={s} hidden={hidden} />
       <div className="row-actions"><button className="primary" disabled={!dirty || s.busy} onClick={save}>Save</button>{saved && <span className="good small">Saved</span>}</div>
     </section>
@@ -101,23 +102,39 @@ function DispatchForm({ value, onSaved }: { value: Rules["dispatch"]; onSaved: (
 function AlertRow({ alert, onSaved }: { alert: AlertSetting; onSaved: () => void }) {
   const [enabled, setEnabled] = useState(alert.enabled);
   const [roles, setRoles] = useState<string[]>(alert.roles);
+  const [after, setAfter] = useState(String(alert.escalate_after_minutes));
+  const [escRoles, setEscRoles] = useState<string[]>(alert.escalate_to_roles);
   const [saved, setSaved] = useState(false);
-  const s = useSubmit(["roles", "enabled"]);
+  const s = useSubmit(["roles", "enabled", "escalate_after_minutes", "escalate_to_roles"]);
   const { ref, hidden } = useHiddenErrors<HTMLDivElement>(s);
-  useEffect(() => { setEnabled(alert.enabled); setRoles(alert.roles); }, [alert]);
-  const dirty = enabled !== alert.enabled || roles.slice().sort().join() !== alert.roles.slice().sort().join();
-  const toggle = (r: string) => setRoles((cur) => (cur.includes(r) ? cur.filter((x) => x !== r) : [...cur, r]));
+  useEffect(() => { setEnabled(alert.enabled); setRoles(alert.roles); setAfter(String(alert.escalate_after_minutes)); setEscRoles(alert.escalate_to_roles); }, [alert]);
+  const same = (a: string[], b: string[]) => a.slice().sort().join() === b.slice().sort().join();
+  const dirty = enabled !== alert.enabled || !same(roles, alert.roles) || Number(after) !== alert.escalate_after_minutes || !same(escRoles, alert.escalate_to_roles);
+  const flip = (set: (f: (cur: string[]) => string[]) => void, r: string) => set((cur) => (cur.includes(r) ? cur.filter((x) => x !== r) : [...cur, r]));
   const save = async () => {
-    const r = await s.run(() => http.put(`/admin/alert-settings/${alert.alert_type}`, { enabled, roles }));
+    const r = await s.run(() => http.put(`/admin/alert-settings/${alert.alert_type}`, { enabled, roles, escalate_after_minutes: Number(after), escalate_to_roles: escRoles }));
     if (r) { setSaved(true); onSaved(); window.setTimeout(() => setSaved(false), 2500); }
   };
   return (
     <div className="alert-row" ref={ref}>
       <label className="toggle inline"><input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> <b>{ALERT_LABEL[alert.alert_type] ?? alert.alert_type}</b></label>
-      <div className="roles">
-        {STAFF_ROLES.map((r) => (
-          <label key={r} className="toggle inline"><input type="checkbox" checked={roles.includes(r)} onChange={() => toggle(r)} /> {r.charAt(0) + r.slice(1).toLowerCase()}</label>
-        ))}
+      <div className="roles-col">
+        <div className="roles">
+          <span className="muted small">Sent to</span>
+          {STAFF_ROLES.map((r) => (
+            <label key={r} className="toggle inline"><input type="checkbox" checked={roles.includes(r)} onChange={() => flip(setRoles, r)} /> {r.charAt(0) + r.slice(1).toLowerCase()}</label>
+          ))}
+        </div>
+        <div className="roles">
+          <span className="muted small">If nobody acknowledges within</span>
+          <Field label="" error={s.fields.escalate_after_minutes}>
+            <input className="mini" value={after} onChange={(e) => setAfter(e.target.value)} inputMode="decimal" aria-label={`${alert.alert_type} escalate after minutes`} />
+          </Field>
+          <span className="muted small">min, also send to</span>
+          {STAFF_ROLES.map((r) => (
+            <label key={r} className="toggle inline"><input type="checkbox" checked={escRoles.includes(r)} onChange={() => flip(setEscRoles, r)} /> {r.charAt(0) + r.slice(1).toLowerCase()}</label>
+          ))}
+        </div>
       </div>
       <div className="row-actions">
         <button className="primary" disabled={!dirty || s.busy} onClick={save}>Save</button>

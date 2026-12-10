@@ -229,20 +229,26 @@ def list_cases(scope: str = "active", limit: int = 200, hospital_id: int | None 
     return [_decorate(r, events[r["id"]], include_events=False, rules=rules) for r in rows]
 
 
-def candidates(case_id: int, responder_type: str, limit: int = 5) -> list[dict]:
-    """Available responders of a type, nearest (by estimated ETA) first."""
+def candidates(case_id: int, responder_type: str, limit: int = 5, skip_tried: bool = False) -> list[dict]:
+    """Available responders of a type, nearest (by estimated ETA) first. Responders that already failed to accept
+    this case are marked `already_tried` and listed after the others (or left out with skip_tried)."""
     if responder_type not in config.SPEED_KMH:
         raise BadRequest("type must be BIKE or AMBULANCE")
     case = get_case(case_id, include_events=False)
+    tried = tried_responders(case_id)
     out = []
     for r in list_responders():
         if r["type"] != responder_type or r["status"] != "AVAILABLE":
+            continue
+        r["already_tried"] = r["id"] in tried
+        if skip_tried and r["already_tried"]:
             continue
         d = haversine_km(case["lat"], case["lng"], r["lat"], r["lng"])
         r["distance_km"] = round(d, 2)
         r["eta_min"] = eta_minutes(d, responder_type)
         out.append(r)
-    # Stale GPS goes last: its position (and so its ETA) can't be trusted.
+    # Nearest first, tried ones flagged in place (the dispatcher decides whether to try them again); stale GPS goes
+    # last because its position, and so its ETA, can't be trusted.
     out.sort(key=lambda r: (r["stale"], r["eta_min"]))
     return out[:limit]
 
@@ -366,9 +372,10 @@ def triage(case_id: int, priority: Priority, actor: str, note: str | None = None
 
 def _pick_responder(case_id: int, responder_type: str, responder_id: int | None) -> dict:
     if responder_id is None:
-        options = candidates(case_id, responder_type, limit=1)
+        options = candidates(case_id, responder_type, limit=1, skip_tried=True)  # never re-offer one that ignored it
         if not options:
-            raise Unavailable(f"No {responder_type.lower()} is available")
+            tried = len(tried_responders(case_id))
+            raise Unavailable(f"No {responder_type.lower()} is available" + (f" ({tried} already tried for this case)" if tried else ""))
         return options[0]
     r = get_responder(responder_id)
     if r["type"] != responder_type:
@@ -380,13 +387,13 @@ def _pick_responder(case_id: int, responder_type: str, responder_id: int | None)
     return r
 
 
-def assign_bike(case_id: int, responder_id: int | None, actor: str) -> dict:
+def assign_bike(case_id: int, responder_id: int | None, actor: str, note: str | None = None) -> dict:
     case = get_case(case_id, include_events=False)
     if case["status"] == S.NEW.value:
         raise BadRequest("Set a priority (triage) before assigning")
     bike = _pick_responder(case_id, "BIKE", responder_id)
     with _tx():
-        _move(case, S.BIKE_ASSIGNED, actor, f"Assigned {bike['code']}", bike_id=bike["id"])
+        _move(case, S.BIKE_ASSIGNED, actor, note or f"Assigned {bike['code']}", bike_id=bike["id"])
         conn().execute("UPDATE responders SET status = 'BUSY', current_case_id = ? WHERE id = ?", (case_id, bike["id"]))
     return get_case(case_id)
 
@@ -398,7 +405,7 @@ def request_ambulance(case_id: int, actor: str, note: str | None = None) -> dict
     return get_case(case_id)
 
 
-def assign_ambulance(case_id: int, responder_id: int | None, hospital_id: int | None, actor: str) -> dict:
+def assign_ambulance(case_id: int, responder_id: int | None, hospital_id: int | None, actor: str, note: str | None = None) -> dict:
     case = get_case(case_id, include_events=False)
     if case["status"] == S.TRIAGED.value:  # critical: straight to ambulance
         request_ambulance(case_id, actor, "Direct ambulance dispatch")
@@ -410,7 +417,7 @@ def assign_ambulance(case_id: int, responder_id: int | None, hospital_id: int | 
         hospital_id = nearest_hospital(case["lat"], case["lng"])["id"]
     extra = {"hospital_id": hospital_id} if hospital_id else {}
     with _tx():
-        _move(case, S.AMBULANCE_ASSIGNED, actor, f"Assigned {amb['code']}", ambulance_id=amb["id"], **extra)
+        _move(case, S.AMBULANCE_ASSIGNED, actor, note or f"Assigned {amb['code']}", ambulance_id=amb["id"], **extra)
         conn().execute("UPDATE responders SET status = 'BUSY', current_case_id = ? WHERE id = ?", (case_id, amb["id"]))
     return get_case(case_id)
 
@@ -458,6 +465,121 @@ def set_responder_status(responder_id: int, status: str) -> dict:
         raise BadRequest(f"{r['code']} is on case {r['case_code']}")
     conn().execute("UPDATE responders SET status = ? WHERE id = ?", (status, responder_id))
     return get_responder(responder_id)
+
+
+# ---------------------------------------------------------------- tried responders, accept timeout, alerts
+
+def tried_responders(case_id: int) -> set[int]:
+    return {r["responder_id"] for r in _all("SELECT responder_id FROM case_tried_responders WHERE case_id = ?", (case_id,))}
+
+
+def dispatch_setting(key: str, default: float) -> float:
+    row = _one("SELECT value FROM settings WHERE key = ?", (key,))
+    return float(row["value"]) if row else default
+
+
+def assigned_since(case_id: int, status: str) -> str | None:
+    """When the case last entered an assigned state (the start of the accept timer)."""
+    row = _one("SELECT MAX(at) AS at FROM case_events WHERE case_id = ? AND to_status = ?", (case_id, status))
+    return row["at"] if row and row["at"] else None
+
+
+def expire_assignment(case_id: int, actor: str, at: str) -> dict | None:
+    """The assigned responder did not accept in time: remember them as tried, withdraw the assignment (the case goes
+    back to TRIAGED / AMBULANCE_REQUESTED, the responder is released) and log it as `actor`. Does nothing, and returns
+    None, if the case has already moved on, so running the escalation loop twice cannot withdraw twice."""
+    with _tx():
+        case = get_case(case_id, include_events=False)
+        if case["status"] == S.BIKE_ASSIGNED.value:
+            responder_id, target, role = case["bike_id"], S.TRIAGED, "BIKE"
+        elif case["status"] == S.AMBULANCE_ASSIGNED.value:
+            responder_id, target, role = case["ambulance_id"], S.AMBULANCE_REQUESTED, "AMBULANCE"
+        else:
+            return None
+        code = get_responder(responder_id)["code"]
+        conn().execute(
+            "INSERT OR IGNORE INTO case_tried_responders (case_id, responder_id, reason, at) VALUES (?, ?, 'ACCEPT_TIMEOUT', ?)",
+            (case_id, responder_id, at),
+        )
+        sec = dispatch_setting("accept_timeout_sec", config.ACCEPT_TIMEOUT_SEC)
+        _move(case, target, actor, f"{code} did not accept within {sec:g} s; assignment withdrawn")
+    return {"case_id": case_id, "role": role, "responder_id": responder_id, "responder_code": code}
+
+
+_ALERT_SELECT = (
+    "SELECT al.*, c.code AS case_code, c.priority AS case_priority, a.name AS area FROM alerts al "
+    "LEFT JOIN cases c ON c.id = al.case_id LEFT JOIN areas a ON a.id = c.area_id"
+)
+
+
+def _alert(row: dict) -> dict:
+    row["roles"] = json.loads(row["roles"])
+    row["open"] = row["resolved_at"] is None
+    return row
+
+
+def get_alert(alert_id: int) -> dict:
+    row = _one(_ALERT_SELECT + " WHERE al.id = ?", (alert_id,))
+    if not row:
+        raise NotFound(f"Alert {alert_id} not found")
+    return _alert(row)
+
+
+def open_alerts() -> list[dict]:
+    return [_alert(r) for r in _all(_ALERT_SELECT + " WHERE al.resolved_at IS NULL ORDER BY al.created_at, al.id")]
+
+
+def alerts_for_user(role: str) -> list[dict]:
+    """The open alerts this role is a recipient of."""
+    return [a for a in open_alerts() if role in a["roles"]]
+
+
+def alerts_for_case(case_id: int) -> list[dict]:
+    return [_alert(r) for r in _all(_ALERT_SELECT + " WHERE al.case_id = ? ORDER BY al.created_at, al.id", (case_id,))]
+
+
+def alert_setting(alert_type: str) -> dict | None:
+    row = _one("SELECT * FROM alert_settings WHERE alert_type = ?", (alert_type,))
+    if not row:
+        return None
+    return {
+        "enabled": bool(row["enabled"]), "roles": json.loads(row["roles"]),
+        "escalate_after_minutes": row["escalate_after_minutes"], "escalate_to_roles": json.loads(row["escalate_to_roles"]),
+    }
+
+
+def create_alert(alert_type: str, case_id: int | None, stage: int, severity: str, message: str, roles: list[str], at: str) -> dict | None:
+    """Insert an alert unless one with the same (type, case, stage) already exists, open or resolved. Returns the new
+    alert, or None when it was a duplicate: this is what makes the loop safe to run again and again."""
+    cur = conn().execute(
+        "INSERT OR IGNORE INTO alerts (alert_type, case_id, stage, severity, message, roles, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (alert_type, case_id, stage, severity, message, json.dumps(sorted(set(roles))), at),
+    )
+    return get_alert(cur.lastrowid) if cur.rowcount else None
+
+
+def resolve_alert(alert_id: int, at: str) -> dict:
+    conn().execute("UPDATE alerts SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL", (at, alert_id))
+    return get_alert(alert_id)
+
+
+def escalate_alert(alert_id: int, extra_roles: list[str], at: str) -> dict:
+    a = get_alert(alert_id)
+    roles = sorted(set(a["roles"]) | set(extra_roles))
+    conn().execute(
+        "UPDATE alerts SET roles = ?, escalation_level = escalation_level + 1, escalated_at = ? WHERE id = ?",
+        (json.dumps(roles), at, alert_id),
+    )
+    return get_alert(alert_id)
+
+
+def acknowledge_alert(alert_id: int, actor: str) -> tuple[dict, bool]:
+    """Mark an alert acknowledged. Returns (alert, changed); a second acknowledgement changes nothing."""
+    a = get_alert(alert_id)
+    if a["acknowledged_at"]:
+        return a, False
+    conn().execute("UPDATE alerts SET acknowledged_by = ?, acknowledged_at = ? WHERE id = ?", (actor, now_iso(), alert_id))
+    return get_alert(alert_id), True
 
 
 # ---------------------------------------------------------------- users and the login log

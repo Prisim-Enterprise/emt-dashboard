@@ -93,6 +93,8 @@ export interface Responder {
   stale: boolean;
   distance_km?: number;
   eta_min?: number;
+  /** Candidates only: this responder was offered the case and did not accept in time. */
+  already_tried?: boolean;
   // fleet details (admin)
   active: number;
   registration_no: string | null;
@@ -164,9 +166,30 @@ export interface Partner { id: number; name: string; contact: string | null; act
 
 export interface Rules {
   sla: Record<Priority, { assign_min: number; on_scene_min: number }>;
-  dispatch: { accept_timeout_sec: number; min_bikes_per_area: number };
+  dispatch: { accept_timeout_sec: number; min_bikes_per_area: number; auto_reassign: number };
 }
-export interface AlertSetting { alert_type: string; enabled: boolean; roles: string[] }
+export interface AlertSetting {
+  alert_type: string; enabled: boolean; roles: string[]; escalate_after_minutes: number; escalate_to_roles: string[];
+}
+
+export type AlertSeverity = "INFO" | "WARNING" | "CRITICAL";
+export interface AlertItem {
+  id: number;
+  alert_type: string;
+  case_id: number | null;
+  case_code: string | null;
+  area: string | null;
+  severity: AlertSeverity;
+  message: string;
+  roles: string[];
+  created_at: string;
+  acknowledged_by: string | null;
+  acknowledged_at: string | null;
+  resolved_at: string | null;
+  escalation_level: number;
+  escalated_at: string | null;
+  open: boolean;
+}
 
 export interface AdminUser {
   id: number; username: string; display_name: string; role: Role; active: boolean;

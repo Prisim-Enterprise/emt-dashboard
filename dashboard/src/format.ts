@@ -39,7 +39,7 @@ export function actorLabel(actor: string): string {
   const [role, who] = actor.split(":");
   // Actors look like "dispatcher:asha", "bike:B-JAY-1", "hospital:hosp-6" (kind from the login, then who).
   const names: Record<string, string> = {
-    admin: "Admin", dispatcher: "Dispatcher", operations: "Operations", doctor: "Doctor", auditor: "Auditor",
+    system: "System", admin: "Admin", dispatcher: "Dispatcher", operations: "Operations", doctor: "Doctor", auditor: "Auditor",
     "user-app": "User app", bike: "Bike", ambulance: "Ambulance", hospital: "Hospital",
     // Older events written before accounts existed:
     "auto-dispatcher": "Auto-dispatch (sim)", "hospital-portal": "Hospital",

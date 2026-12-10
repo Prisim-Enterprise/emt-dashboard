@@ -87,6 +87,12 @@ ROWS = [
     Row("GET /responders?include_inactive", "NEW", "GET", lambda x: "/api/responders?include_inactive=true", None, MASTER_VIEWERS),
     Row("GET /admin/audit", "NEW", "GET", lambda x: "/api/admin/audit", None, {R.ADMIN, R.AUDITOR}),
     Row("GET /admin/users", "NEW", "GET", lambda x: "/api/admin/users", None, {R.ADMIN}),
+    Row("GET /alerts", "NEW", "GET", lambda x: "/api/alerts", None, STAFF_READERS),
+    Row("GET /cases/{id}/alerts", "NEW", "GET", lambda x: f"/api/cases/{x['case']}/alerts", None, STAFF_READERS),
+    # Acknowledging needs alerts.ack AND being a recipient: the alert went to DISPATCH and OPERATIONS, not to ADMIN yet.
+    Row("POST /alerts/{id}/acknowledge", "NEW", "POST", lambda x: f"/api/alerts/{x['alert']}/acknowledge", None,
+        {R.DISPATCH, R.OPERATIONS}),
+    Row("POST /dev/escalation/run", "NEW", "POST", lambda x: "/api/dev/escalation/run", {"advance_sec": 0}, {R.ADMIN}),
     Row("POST /admin/divisions", "NEW", "POST", lambda x: "/api/admin/divisions", {"name": "Matrix"}, {R.ADMIN}),
     Row("POST /admin/areas", "NEW", "POST", lambda x: "/api/admin/areas",
         {"name": "Matrixville", "division_id": 1, "lat": 12.9, "lng": 77.6}, {R.ADMIN}),
@@ -104,7 +110,7 @@ ROWS = [
     Row("PUT /admin/rules/sla/{priority}", "NEW", "PUT", lambda x: "/api/admin/rules/sla/HIGH",
         {"assign_min": 3, "on_scene_min": 9}, {R.ADMIN}),
     Row("PUT /admin/rules/dispatch", "NEW", "PUT", lambda x: "/api/admin/rules/dispatch", {"accept_timeout_sec": 45}, {R.ADMIN}),
-    Row("PUT /admin/alert-settings/{type}", "NEW", "PUT", lambda x: "/api/admin/alert-settings/SLA_BREACH",
+    Row("PUT /admin/alert-settings/{type}", "NEW", "PUT", lambda x: "/api/admin/alert-settings/SLA_ASSIGN_BREACH",
         {"enabled": True, "roles": ["ADMIN"]}, {R.ADMIN}),
     Row("POST /admin/users", "NEW", "POST", lambda x: "/api/admin/users",
         {"username": "matrix.user", "display_name": "M", "role": "DOCTOR"}, {R.ADMIN}),
@@ -116,7 +122,10 @@ ROWS = [
 
 def _prepare(c, setup):
     assert c.post("/api/dev/reset", headers=H(c, USERS[R.ADMIN])).status_code == 200
-    return {"case": case_in_state(c, setup)["id"], "jay2": responder_ids(c)["B-JAY-2"]}
+    case = case_in_state(c, setup)["id"]
+    c.post("/api/cases", json={**SOS, "source": "CALL", "priority": "CRITICAL"}, headers=H(c, USERS[R.DISPATCH]))  # raises an alert
+    alert = c.get("/api/alerts", headers=H(c, USERS[R.DISPATCH])).json()[0]["id"]
+    return {"case": case, "jay2": responder_ids(c)["B-JAY-2"], "alert": alert}
 
 
 @pytest.mark.parametrize("row", ROWS, ids=[r.name for r in ROWS])
@@ -353,3 +362,5 @@ def test_new_permissions_belong_to_the_intended_roles_only():
         assert holders == set(), f"{permission} must be reachable through ADMIN's '*' only, not granted to {holders}"
     assert {role for role in Role if "master.view" in PERMISSIONS[role]} == MASTER_VIEWERS - {R.ADMIN}
     assert {role for role in Role if "config.audit_view" in PERMISSIONS[role]} == {R.AUDITOR}
+    assert {role for role in Role if "alerts.view" in PERMISSIONS[role]} == STAFF_READERS - {R.ADMIN}
+    assert {role for role in Role if "alerts.ack" in PERMISSIONS[role]} == {R.DISPATCH, R.OPERATIONS}  # auditors and doctors only read

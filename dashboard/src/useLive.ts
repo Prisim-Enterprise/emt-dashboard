@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { can, getToken, logout } from "./auth";
-import type { Area, Case, Hospital, Me, Responder, Stats } from "./types";
+import type { AlertItem, Area, Case, Hospital, Me, Responder, Stats } from "./types";
 
 type Msg =
   | { type: "case"; case: Case }
   | { type: "responder"; responder: Responder }
   | { type: "stats"; stats: Stats }
+  | { type: "alert"; event: "created" | "updated" | "resolved"; alert: AlertItem }
   | { type: "config"; entity: string; action: string; id: number | string | null }
   | { type: "reset" };
 
@@ -16,6 +17,10 @@ export interface Live {
   hospitals: Hospital[];
   areas: Area[];
   stats: Stats | null;
+  /** Open alerts addressed to this user's role (empty for roles without alerts.view). */
+  alerts: Map<number, AlertItem>;
+  /** Apply an alert returned by an API call (for example after acknowledging) without waiting for the push. */
+  applyAlert: (alert: AlertItem) => void;
   connected: boolean;
   /** Set when the server refuses the live feed for this account (no reconnecting). */
   liveError: string | null;
@@ -34,12 +39,19 @@ const WS_FORBIDDEN = 4403;
  * Loads what this user may see, then keeps it current from the /ws push channel. Reconnects with backoff.
  * It only asks for data the user's permissions cover, so a role with less access never triggers a 403.
  */
-export function useLive(user: Me): Live {
+export type AlertHandler = (event: "created" | "updated" | "resolved", alert: AlertItem, previous?: AlertItem) => void;
+
+export function useLive(user: Me, onAlert?: AlertHandler): Live {
   const [cases, setCases] = useState(new Map<number, Case>());
   const [responders, setResponders] = useState(new Map<number, Responder>());
   const [hospitals, setHospitals] = useState<Hospital[]>([]);
   const [areas, setAreas] = useState<Area[]>([]);
   const [stats, setStats] = useState<Stats | null>(null);
+  const [alerts, setAlerts] = useState(new Map<number, AlertItem>());
+  const alertsRef = useRef(alerts);
+  alertsRef.current = alerts;
+  const onAlertRef = useRef(onAlert);
+  onAlertRef.current = onAlert;
   const [connected, setConnected] = useState(false);
   const [liveError, setLiveError] = useState<string | null>(null);
   const [lastCaseUpdate, setLastCaseUpdate] = useState<Case | null>(null);
@@ -50,21 +62,24 @@ export function useLive(user: Me): Live {
   const seeCases = can(user, "cases.view");
   const seeOps = can(user, "ops.view"); // fleet, areas, KPIs
   const seeHospitals = can(user, "hospitals.view");
+  const seeAlerts = can(user, "alerts.view");
 
   const loadAll = useCallback(async () => {
-    const [c, r, h, a, s] = await Promise.all([
+    const [c, r, h, a, s, al] = await Promise.all([
       seeCases ? api.cases() : [],
       seeOps ? api.responders() : [],
       seeHospitals ? api.hospitals() : [],
       seeOps ? api.areas() : [],
       seeOps ? api.stats() : null,
+      seeAlerts ? api.alerts() : [],
     ]);
     setCases(byId(c));
     setResponders(byId(r));
     setHospitals(h);
     setAreas(a);
     setStats(s);
-  }, [seeCases, seeOps, seeHospitals]);
+    setAlerts(byId(al));
+  }, [seeCases, seeOps, seeHospitals, seeAlerts]);
 
   useEffect(() => {
     let ws: WebSocket | null = null;
@@ -106,6 +121,16 @@ export function useLive(user: Me): Live {
           setLastCaseUpdate(msg.case);
         } else if (msg.type === "responder") {
           setResponders((prev) => new Map(prev).set(msg.responder.id, msg.responder));
+        } else if (msg.type === "alert") {
+          // Only recipients of this alert are sent it. Resolved alerts leave the open list.
+          const previous = alertsRef.current.get(msg.alert.id);
+          setAlerts((prev) => {
+            const next = new Map(prev);
+            if (msg.alert.open) next.set(msg.alert.id, msg.alert);
+            else next.delete(msg.alert.id);
+            return next;
+          });
+          onAlertRef.current?.(msg.event, msg.alert, previous);
         } else if (msg.type === "stats") {
           setStats(msg.stats);
           // Bed counts and area coverage change with case progress; refresh them, at most once a second.
@@ -140,7 +165,16 @@ export function useLive(user: Me): Live {
     };
   }, [loadAll, seeOps, seeHospitals]);
 
-  return { cases, responders, hospitals, areas, stats, connected, liveError, lastCaseUpdate, configVersion };
+  const applyAlert = useCallback((a: AlertItem) => {
+    setAlerts((prev) => {
+      const next = new Map(prev);
+      if (a.open) next.set(a.id, a);
+      else next.delete(a.id);
+      return next;
+    });
+  }, []);
+
+  return { cases, responders, hospitals, areas, stats, alerts, applyAlert, connected, liveError, lastCaseUpdate, configVersion };
 }
 
 /** Re-renders every second so timers and SLA countdowns stay live. */

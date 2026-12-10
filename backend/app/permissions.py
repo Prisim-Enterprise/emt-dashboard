@@ -47,6 +47,8 @@ ALL = "*"  # ADMIN holds every permission
 #   master.manage         POST/PATCH /admin/{divisions,areas,wards,specialties,hospitals,doctors,partners,responders}
 #   rules.manage          PUT /admin/rules/..., /admin/alert-settings/...
 #   users.manage          /admin/users (list, create, change role, deactivate, reset password)
+#   alerts.view           GET /alerts (the open ones addressed to your role), GET /cases/{id}/alerts, WebSocket "alert"
+#   alerts.ack            POST /alerts/{id}/acknowledge (only for an alert your role is a recipient of)
 #   config.audit_view     GET /admin/audit
 #   dev.reset             POST /dev/reset (also needs EMT_ENV=dev)
 PERMISSIONS: dict[Role, frozenset[str]] = {
@@ -54,14 +56,14 @@ PERMISSIONS: dict[Role, frozenset[str]] = {
     Role.DISPATCH: frozenset({
         "cases.view", "cases.create", "cases.create_call", "cases.triage", "cases.assign",
         "cases.assign_hospital", "cases.transition.any",
-        "ops.view", "hospitals.view", "responders.manage", "master.view",
+        "ops.view", "hospitals.view", "responders.manage", "master.view", "alerts.view", "alerts.ack",
     }),
     Role.OPERATIONS: frozenset({
         "cases.view", "cases.assign_hospital", "cases.transition.handover_close",
-        "ops.view", "hospitals.view", "master.view",
+        "ops.view", "hospitals.view", "master.view", "alerts.view", "alerts.ack",
     }),
-    Role.DOCTOR: frozenset({"cases.view"}),
-    Role.AUDITOR: frozenset({"cases.view", "ops.view", "hospitals.view", "master.view", "config.audit_view"}),
+    Role.DOCTOR: frozenset({"cases.view", "alerts.view"}),
+    Role.AUDITOR: frozenset({"cases.view", "ops.view", "hospitals.view", "master.view", "config.audit_view", "alerts.view"}),
     Role.USER_APP: frozenset({"cases.create"}),
     Role.RESPONDER: frozenset({
         "cases.view_scoped", "cases.transition.assigned", "hospitals.view",

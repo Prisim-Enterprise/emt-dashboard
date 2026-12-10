@@ -10,4 +10,5 @@ os.environ["EMT_ENV"] = "dev"
 os.environ["EMT_DB_PATH"] = os.path.join(tempfile.mkdtemp(), "test.db")
 os.environ["EMT_JWT_SECRET"] = "test-only-secret-" + "x" * 48  # also keeps tests from writing backend/.jwt_secret
 os.environ["EMT_DEV_PASSWORD"] = "test-password-only"
+os.environ["EMT_ESCALATION_INTERVAL_SEC"] = "0"  # tests run the escalation pass by hand, with their own clock
 os.environ["EMT_SCRYPT_N"] = "16"  # near-zero hashing cost: every reset re-hashes ~50 demo accounts

@@ -8,6 +8,7 @@ hospital (hosp-<id>) and the dispatcher (asha). So the audit trail shows who rea
     .venv\\Scripts\\python.exe simulator\\simulate.py                 # you dispatch from the dashboard
     .venv\\Scripts\\python.exe simulator\\simulate.py --auto-dispatch # also plays the dispatcher
     .venv\\Scripts\\python.exe simulator\\simulate.py --every 15 --speed 2
+    .venv\\Scripts\\python.exe simulator\\simulate.py --auto-dispatch --ignore-rate 0.3   # 30% of assignments never answered
 
 The demo password is EMT_DEV_PASSWORD (default "change-me-dev"), the same variable the API uses to seed it.
 Movement is straight-line and time is compressed (--speed) so a whole case plays out in a few minutes.
@@ -42,6 +43,7 @@ ACCEPT_SEC = 3        # responder taps "accept"
 ASSESS_SEC = 8        # bike responder assessing on scene
 HANDOVER_SEC = 6      # hospital handover paperwork
 DECLINE_RATE = 0.1    # bike declines the job
+IGNORE_RATE = 0.1     # default share of assignments a responder never answers (see --ignore-rate)
 TRANSPORT_RATE = 0.65  # bike decides an ambulance is needed
 ARRIVE_M = 40
 HEARTBEAT_SEC = 20
@@ -109,10 +111,12 @@ class Device:
 
 
 class Sim:
-    def __init__(self, base: str, every: float, speed: float, auto: bool):
+    def __init__(self, base: str, every: float, speed: float, auto: bool, ignore_rate: float = IGNORE_RATE):
         password = os.environ.get("EMT_DEV_PASSWORD", "change-me-dev")
         self.http = httpx.Client(base_url=base, timeout=10)
         self.every, self.speed, self.auto = every, speed, auto
+        self.ignore_rate = ignore_rate
+        self.ignoring: dict[tuple, bool] = {}  # (responder, case, status) -> this assignment is never answered
         self.since: dict[tuple, float] = {}   # (id..., status) -> first seen
         self.next_sos = time.time() + 2
 
@@ -136,6 +140,15 @@ class Sim:
     def waited(self, key, seconds):
         start = self.since.setdefault(key, time.time())
         return time.time() - start >= seconds / self.speed
+
+    def ignores(self, dev: Device, c) -> bool:
+        """Decided once per assignment: this responder never answers it, so the server's accept timeout must act."""
+        key = (dev.code, c["id"], c["status"])
+        if key not in self.ignoring:
+            self.ignoring[key] = random.random() < self.ignore_rate
+            if self.ignoring[key]:
+                print(f"     {dev.code} is ignoring {c['code']} (never answers)")
+        return self.ignoring[key]
 
     def move(self, dev: Device, tlat, tlng, kmh):
         metres = kmh / 3.6 * 15 * self.speed  # 15x faster than real time at speed 1
@@ -179,6 +192,8 @@ class Sim:
 
     def bike_app(self, dev: Device, c):
         post, path, st = dev.session.post, f"/api/cases/{c['id']}/transition", c["status"]
+        if st == "BIKE_ASSIGNED" and self.ignores(dev, c):
+            return
         if st == "BIKE_ASSIGNED" and self.waited((dev.code, st, c["id"]), ACCEPT_SEC):
             if random.random() < DECLINE_RATE:
                 post(path, to="TRIAGED", note="Declined: vehicle issue")
@@ -196,6 +211,8 @@ class Sim:
 
     def ambulance_app(self, dev: Device, c):
         post, path, st = dev.session.post, f"/api/cases/{c['id']}/transition", c["status"]
+        if st == "AMBULANCE_ASSIGNED" and self.ignores(dev, c):
+            return
         if st == "AMBULANCE_ASSIGNED" and self.waited((dev.code, st, c["id"]), ACCEPT_SEC):
             post(path, to="AMBULANCE_EN_ROUTE", note="Accepted")
         elif st == "AMBULANCE_EN_ROUTE" and self.move(dev, c["lat"], c["lng"], 30):
@@ -256,9 +273,11 @@ def main():
     p.add_argument("--every", type=float, default=25, help="average seconds between new SOS calls")
     p.add_argument("--speed", type=float, default=1, help="time multiplier")
     p.add_argument("--auto-dispatch", action="store_true", help="also play the dispatcher")
+    p.add_argument("--ignore-rate", type=float, default=IGNORE_RATE,
+                   help="share of assignments a responder never answers, to exercise the accept timeout (default 0.1)")
     a = p.parse_args()
     try:
-        sim = Sim(a.api, a.every, a.speed, a.auto_dispatch)
+        sim = Sim(a.api, a.every, a.speed, a.auto_dispatch, min(max(a.ignore_rate, 0.0), 1.0))
     except LoginError as e:
         sys.exit(f"Could not sign in ({e}).\nIs the API running with EMT_ENV=dev, and is EMT_DEV_PASSWORD the same in both?")
     except httpx.ConnectError:
