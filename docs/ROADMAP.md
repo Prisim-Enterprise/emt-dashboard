@@ -41,9 +41,11 @@ Build in milestone order; each numbered item is roughly one feature branch.
    - SLA breach and no-responder-available alerts to supervisors; escalation levels.
    - Notification centre (bell) in the dashboard, sound for new critical SOS.
 4. **Duplicate SOS detection** ✅ (backend and dashboard done on `feature/duplicates`, pending the owner's manual test). Flags a new case within the radius and window of an open case; merge, "not a duplicate", and attaching a phone caller to an existing case.
-5. **Hospital coordination** ⬜
-   - Hospital portal actions: acknowledge pre-alert, update beds, confirm handover.
-   - Match hospital by specialty (cardiac, trauma, neuro), not only distance.
+5. **Hospital coordination, treatment follow-up and case closure** ✅ (backend and dashboard done on `feature/hospital-coordination`, pending the owner's manual test)
+   - Hospital pre-alert (sent, accepted, declined with a reason, cancelled when the destination changes) with HOSPITAL_DECLINED and HOSPITAL_NO_RESPONSE alerts.
+   - Hospital device updates its beds; stale bed data is marked. Match hospital by needed specialty, then free beds and ETA, not only distance.
+   - Treatment updates from the destination hospital after handover ("monitor treatment").
+   - Outcome/feedback (blueprint step 7, "Case closure & report: treatment, time, feedback"): closing needs an outcome; optional 1 to 5 feedback from dispatch or the user app. Reports on outcomes and feedback are item 9.
 6. **Patient record and doctor view** ⬜
    - Patient details, bike responder's assessment and vitals, treatment updates, case history.
    - Doctor screen to view cases and add medical guidance.
@@ -83,6 +85,11 @@ Build in milestone order; each numbered item is roughly one feature branch.
 - Duplicate SOS detection. **Placeholders in use** (editable on the Rules page): radius **200 m**, time window **10 min**; the
   POSSIBLE_DUPLICATE alert goes to **Dispatch** by default. Still open: whether the same caller sending twice should be
   merged automatically, and whether a case a responder has already reached may ever be merged (now: no).
+- Hospital coordination. **Placeholders in use** (editable on the Rules and Alerts pages): hospital response timeout **3 min**; bed data stale after
+  **2 h**; HOSPITAL_DECLINED and HOSPITAL_NO_RESPONSE go to **Dispatch**. The outcome list (treated on scene, transported and admitted / discharged,
+  referred, refused care, deceased, other) and the five treatment statuses are my reading of the blueprint: operations should confirm them. Still open:
+  whether a hospital may decline after accepting, whether a decline should auto-send the next hospital (now: suggested, dispatcher confirms), who may
+  see treatment details beyond the roles that view cases (DPDP masking is item 6), and how long feedback may be given after closing (now: any time).
 - Source of hospital bed data; which hospitals are partners.
 - Ward data source (Greater Bengaluru Authority ward boundaries).
 - Data retention period for patient and call data.

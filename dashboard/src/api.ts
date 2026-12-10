@@ -1,5 +1,5 @@
 import { getToken, logout, markMustChangePassword } from "./auth";
-import type { AlertItem, Area, Case, Hospital, NearbyCase, Priority, Responder, Stats, Status } from "./types";
+import type { AlertItem, Area, Case, Hospital, HospitalOptions, NearbyCase, Priority, Responder, Stats, Status } from "./types";
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly fields: Record<string, string> = {}) {
@@ -80,6 +80,11 @@ export const api = {
   notDuplicate: (id: number, otherId: number) => post<Case>(`/cases/${id}/duplicates/${otherId}/dismiss`),
   addCaller: (id: number, b: { caller_name?: string; caller_phone?: string; description?: string }) =>
     post<Case>(`/cases/${id}/callers`, b),
+  hospitalOptions: (id: number) => get<HospitalOptions>(`/cases/${id}/hospital-options`),
+  clinical: (id: number, b: { needed_specialty_id?: number | null; assessment_note?: string }) => post<Case>(`/cases/${id}/clinical`, b),
+  close: (id: number, outcome: string, outcome_note?: string, note?: string) =>
+    post<Case>(`/cases/${id}/transition`, { to: "CLOSED", outcome, outcome_note, note }),
+  feedback: (id: number, rating: number, comment?: string) => post<Case>(`/cases/${id}/feedback`, { rating, comment }),
   triage: (id: number, priority: Priority) => post<Case>(`/cases/${id}/triage`, { priority }),
   reassign: (id: number) => post<Case>(`/cases/${id}/reassign`),
   assignBike: (id: number, responder_id?: number) => post<Case>(`/cases/${id}/assign-bike`, { responder_id }),

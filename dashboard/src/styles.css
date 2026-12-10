@@ -320,3 +320,17 @@ dl.diff dd { margin: 0; word-break: break-word; }
 .dup-found { border: 1px solid #1e3a5f; border-radius: 8px; padding: 8px 10px; background: #0f1a2b; display: flex; flex-direction: column; gap: 6px; }
 .dup-found .item { display: flex; flex-direction: column; gap: 4px; border-top: 1px dashed var(--line); padding-top: 6px; }
 .dup-found .item:first-of-type { border-top: none; padding-top: 0; }
+
+/* hospital coordination */
+.mk-hospital.stale { filter: grayscale(0.8); outline: 2px dashed #f59e0b; outline-offset: 1px; }
+.stale-text { color: #b45309; font-weight: 600; }
+.stale { color: #fbbf24; }
+.prealert { border: 1px solid var(--line); border-left: 4px solid #60a5fa; border-radius: 8px; padding: 8px 10px; background: #0f1a2b; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.prealert.ACCEPTED { border-left-color: #22c55e; }
+.prealert.DECLINED { border-left-color: var(--crit); background: #220e10; }
+.prealert dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 0; font-size: 12px; }
+.prealert dt { color: var(--muted); }
+.prealert dd { margin: 0; }
+.timeline li.is-treatment .t { color: #4ade80; }
+.outcome-box { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 13px; background: #121826; display: flex; flex-direction: column; gap: 6px; }
+.modal select, .modal textarea, .modal input { width: 100%; }

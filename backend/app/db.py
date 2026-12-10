@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS hospitals (
     lat REAL NOT NULL,
     lng REAL NOT NULL,
     beds_available INTEGER NOT NULL DEFAULT 0,
+    beds_updated_at TEXT,                       -- when the bed count was last set by the hospital or an admin
     phone TEXT,
     partner INTEGER NOT NULL DEFAULT 0 CHECK (partner IN (0, 1)),
     active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
@@ -107,8 +108,45 @@ CREATE TABLE IF NOT EXISTS cases (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     closed_at TEXT,
-    duplicate_of INTEGER REFERENCES cases(id)   -- the primary case this one was merged into
+    duplicate_of INTEGER REFERENCES cases(id),  -- the primary case this one was merged into
+    created_by TEXT,                            -- actor that raised the SOS (lets the user app give feedback on its own case)
+    needed_specialty_id INTEGER REFERENCES specialties(id),
+    assessment_note TEXT,                       -- the responder's assessment (health data)
+    outcome TEXT,                               -- see services.OUTCOMES; required to close
+    outcome_note TEXT,
+    outcome_by TEXT,
+    outcome_at TEXT,
+    feedback_rating INTEGER CHECK (feedback_rating BETWEEN 1 AND 5),
+    feedback_comment TEXT,
+    feedback_by TEXT,
+    feedback_at TEXT
 );
+-- A pre-alert tells a hospital a patient is coming. Only one is live (SENT or ACCEPTED) per case; the rest are history.
+-- What the hospital needs to see (priority, specialty, assessment, ambulance, ETA) is read from the case when shown.
+CREATE TABLE IF NOT EXISTS hospital_prealerts (
+    id INTEGER PRIMARY KEY,
+    case_id INTEGER NOT NULL REFERENCES cases(id),
+    hospital_id INTEGER NOT NULL REFERENCES hospitals(id),
+    status TEXT NOT NULL CHECK (status IN ('SENT', 'ACCEPTED', 'DECLINED', 'CANCELLED')),
+    decline_reason TEXT CHECK (decline_reason IN ('NO_BEDS', 'NO_SPECIALIST', 'OTHER')),
+    decline_note TEXT,
+    sent_at TEXT NOT NULL,
+    sent_by TEXT NOT NULL,
+    responded_at TEXT,
+    responded_by TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_prealerts_case ON hospital_prealerts(case_id, id);
+-- Updates the destination hospital posts after handover (health data: shown only to roles that may view cases).
+CREATE TABLE IF NOT EXISTS treatment_updates (
+    id INTEGER PRIMARY KEY,
+    case_id INTEGER NOT NULL REFERENCES cases(id),
+    hospital_id INTEGER NOT NULL REFERENCES hospitals(id),
+    status TEXT NOT NULL CHECK (status IN ('UNDER_TREATMENT', 'ADMITTED', 'ICU', 'REFERRED', 'DISCHARGED')),
+    text TEXT NOT NULL DEFAULT '',
+    actor TEXT NOT NULL,
+    at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_treatment_case ON treatment_updates(case_id, id);
 CREATE TABLE IF NOT EXISTS case_events (
     id INTEGER PRIMARY KEY,
     case_id INTEGER NOT NULL REFERENCES cases(id),
@@ -330,7 +368,7 @@ def reset_db() -> None:
     # describes the demo rows being wiped, and their ids restart from 1 (dev only; production has no reset).
     c.execute("PRAGMA foreign_keys = OFF")
     c.executescript(
-        "DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
+        "DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
         "DROP TABLE IF EXISTS cases; DROP TABLE IF EXISTS doctors; DROP TABLE IF EXISTS hospital_specialties;"
         "DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS specialties; DROP TABLE IF EXISTS ambulance_partners;"
         "DROP TABLE IF EXISTS wards; DROP TABLE IF EXISTS areas; DROP TABLE IF EXISTS divisions;"
@@ -384,6 +422,15 @@ def migrate(c: sqlite3.Connection) -> None:
         _add_column(c, "responders", "active", "INTEGER NOT NULL DEFAULT 1")
         _add_column(c, "cases", "ward_id", "INTEGER REFERENCES wards(id)")
         _add_column(c, "cases", "duplicate_of", "INTEGER REFERENCES cases(id)")
+        _add_column(c, "hospitals", "beds_updated_at", "TEXT")
+        for col, decl in (
+            ("created_by", "TEXT"), ("needed_specialty_id", "INTEGER REFERENCES specialties(id)"), ("assessment_note", "TEXT"),
+            ("outcome", "TEXT"), ("outcome_note", "TEXT"), ("outcome_by", "TEXT"), ("outcome_at", "TEXT"),
+            ("feedback_rating", "INTEGER CHECK (feedback_rating BETWEEN 1 AND 5)"), ("feedback_comment", "TEXT"),
+            ("feedback_by", "TEXT"), ("feedback_at", "TEXT"),
+        ):
+            _add_column(c, "cases", col, decl)
+        c.execute("UPDATE cases SET created_by = (SELECT e.actor FROM case_events e WHERE e.case_id = cases.id ORDER BY e.id LIMIT 1) WHERE created_by IS NULL")
         _add_column(c, "case_events", "kind", "TEXT")
         _add_column(c, "case_events", "ref_case_id", "INTEGER REFERENCES cases(id)")
         c.execute("UPDATE case_tried_responders SET reason = 'TIMED_OUT' WHERE reason = 'ACCEPT_TIMEOUT'")
@@ -417,6 +464,8 @@ ALERT_DEFAULTS = {
     "SLA_ASSIGN_BREACH": ["DISPATCH", "OPERATIONS"],
     "SLA_ON_SCENE_BREACH": ["DISPATCH", "OPERATIONS"],
     "POSSIBLE_DUPLICATE": ["DISPATCH"],
+    "HOSPITAL_DECLINED": ["DISPATCH"],
+    "HOSPITAL_NO_RESPONSE": ["DISPATCH"],
 }
 # Escalation placeholders: an alert nobody acknowledges within this many minutes is also sent to these roles.
 ESCALATE_AFTER_MIN = 2
@@ -439,6 +488,8 @@ def seed_rules(c: sqlite3.Connection) -> None:
         ("auto_reassign", 1),  # after an accept timeout, offer the case to the next nearest responder
         ("duplicate_radius_m", 200),   # a new case within this distance of an open case may be the same incident...
         ("duplicate_window_min", 10),  # ...if the two SOS arrived within this many minutes (placeholders)
+        ("hospital_response_timeout_min", 3),  # a pre-alert nobody answered for this long raises HOSPITAL_NO_RESPONSE (placeholder)
+        ("bed_stale_min", 120),                # bed counts older than this are shown as stale (placeholder)
     ):
         c.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (key, value))
     for alert_type, roles in ALERT_DEFAULTS.items():
@@ -466,8 +517,8 @@ def _seed(c: sqlite3.Connection) -> None:
     specialty_ids: dict[str, int] = {}
     for name, area, lat, lng, beds, spec in HOSPITALS:
         hid = c.execute(
-            "INSERT INTO hospitals (name, area_id, lat, lng, beds_available, phone) VALUES (?, ?, ?, ?, ?, ?)",
-            (name, area_ids[area][0], lat, lng, beds, DEMO_PHONE),
+            "INSERT INTO hospitals (name, area_id, lat, lng, beds_available, beds_updated_at, phone) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (name, area_ids[area][0], lat, lng, beds, ts, DEMO_PHONE),
         ).lastrowid
         for sp in spec.split(","):
             if sp not in specialty_ids:

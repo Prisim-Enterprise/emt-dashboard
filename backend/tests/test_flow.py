@@ -44,7 +44,7 @@ def test_full_flow_with_ambulance():
     beds_before = beds(c, case["hospital_id"])
 
     for to in ("AMBULANCE_EN_ROUTE", "PATIENT_PICKED_UP", "AT_HOSPITAL", "HANDED_OVER", "CLOSED"):
-        r = c.post(f"/api/cases/{cid}/transition", json={"to": to})
+        r = c.post(f"/api/cases/{cid}/transition", json={"to": to, "outcome": "TRANSPORTED_ADMITTED" if to == "CLOSED" else None})
         assert r.status_code == 200, r.text
 
     case = c.get(f"/api/cases/{cid}").json()

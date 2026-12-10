@@ -32,7 +32,7 @@ class Row:
 
 
 def to(status):
-    return {"to": status}
+    return {"to": status, "outcome": "REFERRED"} if status == "CLOSED" else {"to": status}
 
 
 ROWS = [
@@ -58,6 +58,17 @@ ROWS = [
     Row("POST assign-bike", "TRIAGED", "POST", lambda x: f"/api/cases/{x['case']}/assign-bike", {},
         {R.ADMIN, R.DISPATCH}),
     Row("GET cases/nearby", "NEW", "GET", lambda x: "/api/cases/nearby?lat=12.926&lng=77.585", None, {R.ADMIN, R.DISPATCH}),
+    # ---- hospital coordination (roadmap item 5). hosp-7 is not the case's hospital, so only an admin may answer for it.
+    Row("GET hospital-options", "BIKE_ON_SCENE", "GET", lambda x: f"/api/cases/{x['case']}/hospital-options", None,
+        {R.ADMIN, R.DISPATCH, R.OPERATIONS}),
+    Row("POST prealert/accept", "AMBULANCE_ASSIGNED", "POST", lambda x: f"/api/cases/{x['case']}/prealert/accept", None, {R.ADMIN}),
+    Row("POST prealert/decline", "AMBULANCE_ASSIGNED", "POST", lambda x: f"/api/cases/{x['case']}/prealert/decline",
+        {"reason": "NO_BEDS"}, {R.ADMIN}),
+    Row("POST clinical", "BIKE_ON_SCENE", "POST", lambda x: f"/api/cases/{x['case']}/clinical", {"assessment_note": "x"},
+        {R.ADMIN, R.DISPATCH}),
+    Row("POST treatment", "HANDED_OVER", "POST", lambda x: f"/api/cases/{x['case']}/treatment", {"status": "ADMITTED"}, {R.ADMIN}),
+    Row("POST hospitals/{id}/beds", "NEW", "POST", lambda x: "/api/hospitals/1/beds", {"beds_available": 3}, {R.ADMIN}),
+    Row("POST feedback", "CLOSED", "POST", lambda x: f"/api/cases/{x['case']}/feedback", {"rating": 5}, {R.ADMIN, R.DISPATCH}),
     Row("POST callers", "NEW", "POST", lambda x: f"/api/cases/{x['case']}/callers", {"description": "again"}, {R.ADMIN, R.DISPATCH}),
     Row("POST reassign", "BIKE_ASSIGNED", "POST", lambda x: f"/api/cases/{x['case']}/reassign", None, {R.ADMIN, R.DISPATCH}),
     Row("POST request-ambulance", "BIKE_ON_SCENE", "POST", lambda x: f"/api/cases/{x['case']}/request-ambulance", None,

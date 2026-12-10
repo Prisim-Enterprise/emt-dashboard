@@ -16,6 +16,8 @@ MIN_BIKES_PER_AREA = int(os.environ.get("EMT_MIN_BIKES_PER_AREA", 3))
 
 # A dispatched responder who has not accepted within this many seconds counts as "no answer" (placeholder).
 ACCEPT_TIMEOUT_SEC = int(os.environ.get("EMT_ACCEPT_TIMEOUT_SEC", 60))
+BED_STALE_MIN = 120                 # placeholder: hospital bed counts older than this are shown as stale
+HOSPITAL_RESPONSE_TIMEOUT_MIN = 3     # placeholder: a pre-alert unanswered for this long raises an alert
 
 # Average city speeds used for straight-line ETA estimates.
 # Production should use a road-routing ETA (Google / Ola Maps), not straight-line distance.

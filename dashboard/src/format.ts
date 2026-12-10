@@ -46,3 +46,29 @@ export function actorLabel(actor: string): string {
   };
   return who ? `${names[role] ?? role} ${who}` : names[role] ?? role;
 }
+
+/** "12 min", "3 h 5 min" for an age given in minutes. */
+export function ageLabel(min: number | null | undefined): string {
+  if (min == null) return "unknown";
+  if (min < 1) return "just now";
+  if (min < 60) return `${Math.round(min)} min`;
+  const h = Math.floor(min / 60);
+  const m = Math.round(min % 60);
+  return m ? `${h} h ${m} min` : `${h} h`;
+}
+
+export const OUTCOME_LABEL: Record<string, string> = {
+  TREATED_ON_SCENE: "Treated on scene",
+  TRANSPORTED_ADMITTED: "Transported and admitted",
+  TRANSPORTED_DISCHARGED: "Transported and discharged",
+  REFERRED: "Referred",
+  REFUSED_CARE: "Refused care",
+  DECEASED: "Deceased",
+  OTHER: "Other",
+};
+
+export const TREATMENT_LABEL: Record<string, string> = {
+  UNDER_TREATMENT: "Under treatment", ADMITTED: "Admitted", ICU: "In ICU", REFERRED: "Referred", DISCHARGED: "Discharged",
+};
+
+export const DECLINE_LABEL: Record<string, string> = { NO_BEDS: "no beds", NO_SPECIALIST: "no specialist available", OTHER: "other reason" };

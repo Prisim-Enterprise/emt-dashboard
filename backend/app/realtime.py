@@ -22,6 +22,8 @@ MESSAGE_PERMISSION: dict[str, str | None] = {
     "config": "cases.view",
     # An alert goes only to clients whose role is one of the alert's recipients (see Hub.broadcast roles=).
     "alert": "alerts.view",
+    # A hospital's bed count changed: no case data in it.
+    "hospital": "hospitals.view",
 }
 WS_CLOSE_UNAUTHORIZED = 4401  # missing, bad or expired token
 WS_CLOSE_FORBIDDEN = 4403     # valid token, but this role may not use the live feed

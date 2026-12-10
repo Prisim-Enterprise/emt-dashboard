@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
 import { liveSla, overrideTargets } from "../flow";
-import { STATUS_LABEL, actorLabel, clock, since } from "../format";
+import { DECLINE_LABEL, OUTCOME_LABEL, STATUS_LABEL, TREATMENT_LABEL, actorLabel, ageLabel, clock, since } from "../format";
+import { http } from "../api";
+import { CloseCaseDialog } from "./CloseCaseDialog";
 import { can, canMoveTo } from "../auth";
 import { ALERT_LABEL } from "../alerts";
-import type { AlertItem, Case, DuplicateLink, Hospital, Me, Priority, Responder, Status } from "../types";
+import type { AlertItem, Case, DuplicateLink, Hospital, HospitalOptions, Me, Priority, Responder, Specialty, Status } from "../types";
 
 interface Props {
   user: Me;
@@ -44,6 +46,12 @@ const EVENT_TITLE: Record<string, string> = {
   ADDITIONAL_CALLER: "Additional caller",
   MERGED_INTO: "Merged as duplicate",
   NOT_DUPLICATE: "Not a duplicate",
+  PREALERT_SENT: "Pre-alert sent",
+  PREALERT_ACCEPTED: "Pre-alert accepted",
+  PREALERT_DECLINED: "Pre-alert declined",
+  PREALERT_CANCELLED: "Pre-alert cancelled",
+  CLINICAL: "Clinical details",
+  FEEDBACK: "Feedback",
 };
 const PRIO_RANK: Record<Priority, number> = { NORMAL: 0, HIGH: 1, CRITICAL: 2 };
 
@@ -88,11 +96,15 @@ function Candidates({ caseId, type, onAssign }: { caseId: number; type: "BIKE" |
 
 type TimelineItem =
   | { kind: "event"; at: string; event: NonNullable<Case["events"]>[number] }
-  | { kind: "alert"; at: string; key: string; title: string; note?: string };
+  | { kind: "alert"; at: string; key: string; title: string; note?: string }
+  | { kind: "treatment"; at: string; key: string; title: string; note?: string };
 
 /** Status changes and the case's alerts (raised, escalated, acknowledged, resolved) in one time-ordered list. */
 function timeline(c: Case, history: AlertItem[]): TimelineItem[] {
   const items: TimelineItem[] = (c.events ?? []).map((event) => ({ kind: "event", at: event.at, event }));
+  for (const t of c.treatment_updates ?? []) {
+    items.push({ kind: "treatment", at: t.at, key: `t${t.id}`, title: `Treatment: ${TREATMENT_LABEL[t.status] ?? t.status}`, note: `${t.text ? `${t.text} · ` : ""}${t.hospital_name}` });
+  }
   for (const a of history) {
     const label = ALERT_LABEL[a.alert_type] ?? a.alert_type;
     items.push({ kind: "alert", at: a.created_at, key: `a${a.id}`, title: `Alert: ${label}`, note: a.message });
@@ -164,6 +176,9 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
   const [hospitalId, setHospitalId] = useState<number | "">(summary.hospital_id ?? "");
   const [note, setNote] = useState("");
   const [history, setHistory] = useState<AlertItem[]>([]);
+  const [closing, setClosing] = useState(false);
+  const [opts, setOpts] = useState<HospitalOptions | null>(null);
+  const [specialties, setSpecialties] = useState<Specialty[]>([]);
 
   // Live summary (from the WebSocket) wins when it's newer; the timeline comes from the fetched detail.
   const c: Case = summary.updated_at > detail.updated_at ? { ...summary, events: detail.events, duplicate_links: detail.duplicate_links, merged_cases: detail.merged_cases } : detail;
@@ -186,6 +201,17 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
   useEffect(() => {
     if (c.hospital_id) setHospitalId(c.hospital_id);
   }, [c.hospital_id]);
+  // Hospitals ranked for this case (beds, specialty, ETA); refreshed when the case or the bed data changes.
+  useEffect(() => {
+    if (!can(user, "cases.assign_hospital") || !c.is_active) { setOpts(null); return; }
+    let on = true;
+    api.hospitalOptions(c.id).then((o) => on && setOpts(o)).catch(() => undefined);
+    return () => { on = false; };
+  }, [c.id, c.needed_specialty_id, c.hospital_id, c.status, c.is_active, hospitals, user]);
+  useEffect(() => {
+    if (!can(user, "master.view")) return;
+    http.get<Specialty[]>("/specialties").then((s) => setSpecialties(s.filter((x) => x.active))).catch(() => undefined);
+  }, [user]);
 
   async function act(fn: () => Promise<Case>) {
     setBusy(true);
@@ -219,7 +245,10 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
   const st: Status = c.status;
   const hid = hospitalId === "" ? undefined : hospitalId;
   const triage = (p: Priority) => act(() => api.triage(c.id, p));
-  const go = (to: Status) => act(() => api.transition(c.id, to, note || undefined));
+  const canClinical = can(user, "cases.clinical");
+  const canFeedback = can(user, "feedback.give");
+  // Closing needs an outcome, so it goes through the dialog.
+  const go = (to: Status) => (to === "CLOSED" ? Promise.resolve(setClosing(true)) : act(() => api.transition(c.id, to, note || undefined)));
 
   const hospitalPicker = !canHospital ? null : (
     <label className="small">
@@ -233,13 +262,19 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
             act(() => api.assignHospital(c.id, v));
         }}
       >
-        <option value="">Nearest with a free bed (auto)</option>
-        {hospitals.map((h) => (
+        <option value="">{opts?.suggested ? `Suggested: ${opts.suggested.name} (auto)` : "Best available (auto)"}</option>
+        {(opts?.options ?? hospitals.map((h) => ({ id: h.id, name: h.name, beds_available: h.beds_available, beds_stale: h.beds_stale, bed_age_min: h.bed_age_min, specialty_match: null, eta_min: 0, declined: false }))).map((h) => (
           <option key={h.id} value={h.id} disabled={h.beds_available === 0}>
-            {h.name} · {h.beds_available} beds
+            {h.name} · {h.beds_available} beds ({h.beds_stale ? "stale, " : ""}{ageLabel(h.bed_age_min)} old)
+            {h.eta_min ? ` · ETA ${h.eta_min} min` : ""}
+            {h.specialty_match === true ? ` · has ${opts?.needed_specialty}` : h.specialty_match === false ? ` · no ${opts?.needed_specialty}` : ""}
+            {h.declined ? " · declined" : ""}
           </option>
         ))}
       </select>
+      {opts?.no_specialty_match && (
+        <span className="warn small">No hospital with {opts.needed_specialty} has a free bed: showing the nearest with beds.</span>
+      )}
     </label>
   );
 
@@ -300,6 +335,80 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
               onMerge={(raise) => act(() => mergeInto(l, raise))}
               onDismiss={() => act(async () => { await api.notDuplicate(c.id, l.other_case_id); return api.case(c.id); })} />
           ))}
+        </section>
+      )}
+
+      {(c.prealert || c.hospital_id || c.is_active) && (c.is_active || c.prealert) && (
+        <section>
+          <h3>Hospital</h3>
+          {c.is_active && canClinical && (
+            <label className="small">
+              Needed specialty
+              <select
+                value={c.needed_specialty_id ?? ""} disabled={busy}
+                onChange={(e) => act(() => api.clinical(c.id, { needed_specialty_id: e.target.value === "" ? null : Number(e.target.value) }))}
+              >
+                <option value="">Not specified</option>
+                {specialties.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+            </label>
+          )}
+          {!canClinical && c.needed_specialty && <div className="small">Needed specialty: <b>{c.needed_specialty}</b></div>}
+          {c.assessment_note && <div className="small"><span className="muted">Responder's assessment:</span> {c.assessment_note}</div>}
+          {c.prealert ? (
+            <div className={`prealert ${c.prealert.status}`}>
+              <div>
+                <b>
+                  {c.prealert.status === "SENT" && `Pre-alert sent to ${c.prealert.hospital_name}: waiting for an answer`}
+                  {c.prealert.status === "ACCEPTED" && `${c.prealert.hospital_name} accepted the pre-alert`}
+                  {c.prealert.status === "DECLINED" && `${c.prealert.hospital_name} declined the pre-alert`}
+                </b>
+              </div>
+              <div className="small muted">
+                Sent {clock(c.prealert.sent_at)} by {actorLabel(c.prealert.sent_by)}
+                {c.prealert.responded_at && ` · answered ${clock(c.prealert.responded_at)} by ${actorLabel(c.prealert.responded_by ?? "")}`}
+              </div>
+              {c.prealert.status === "DECLINED" && (
+                <div className="small">
+                  Reason: {DECLINE_LABEL[c.prealert.decline_reason ?? "OTHER"]}{c.prealert.decline_note ? `: ${c.prealert.decline_note}` : ""}
+                </div>
+              )}
+              {c.prealert.status !== "DECLINED" && (
+                <dl>
+                  <dt>Priority</dt><dd>{c.prealert.priority.toLowerCase()}</dd>
+                  <dt>Specialty</dt><dd>{c.prealert.needed_specialty ?? "not specified"}</dd>
+                  <dt>Ambulance</dt><dd>{c.prealert.ambulance_code ? `${c.prealert.ambulance_code}${c.prealert.eta_min != null ? `, ETA ${c.prealert.eta_min} min` : ""}` : "not assigned yet"}</dd>
+                </dl>
+              )}
+              {c.prealert.status === "DECLINED" && !c.hospital_id && c.is_active && canHospital && (
+                c.hospital_suggestion ? (
+                  <div className="btns">
+                    <button className="primary" disabled={busy} onClick={() => act(() => api.assignHospital(c.id, c.hospital_suggestion!.id))}>
+                      Send pre-alert to {c.hospital_suggestion.name}
+                    </button>
+                  </div>
+                ) : <span className="bad small">No other hospital has a free bed. Choose one manually below.</span>
+              )}
+            </div>
+          ) : c.is_active ? <p className="muted small">No destination hospital yet. A pre-alert is sent when one is chosen.</p> : null}
+        </section>
+      )}
+
+      {!c.is_active && c.outcome && (
+        <section>
+          <h3>Outcome</h3>
+          <div className="outcome-box">
+            <div><b>{OUTCOME_LABEL[c.outcome] ?? c.outcome}</b>{c.outcome_note ? `: ${c.outcome_note}` : ""}</div>
+            <div className="small muted">Recorded by {actorLabel(c.outcome_by ?? "")} at {c.outcome_at ? clock(c.outcome_at) : ""}</div>
+            {c.feedback_rating ? (
+              <div className="small">
+                Feedback: <b>{c.feedback_rating} of 5</b>{c.feedback_comment ? ` · "${c.feedback_comment}"` : ""}
+                <span className="muted"> · {actorLabel(c.feedback_by ?? "")}, {c.feedback_at ? clock(c.feedback_at) : ""}</span>
+              </div>
+            ) : canFeedback ? (
+              <FeedbackForm busy={busy} onSave={(r, text) => act(() => api.feedback(c.id, r, text))} />
+            ) : <div className="small muted">No feedback recorded.</div>}
+          </div>
         </section>
       )}
 
@@ -407,7 +516,7 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
           {st === "HANDED_OVER" && (
             <>
               <p className="small">Record the outcome and close the case.</p>
-              {canCloseCase && <button className="primary" disabled={busy} onClick={() => go("CLOSED")}>Close case</button>}
+              {canCloseCase && <button className="primary" disabled={busy} onClick={() => setClosing(true)}>Close case…</button>}
             </>
           )}
 
@@ -478,6 +587,14 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
                   )}
                 </span>
               </li>
+            ) : item.kind === "treatment" ? (
+              <li key={item.key} className="is-treatment">
+                <span className="t">{clock(item.at)}</span>
+                <span>
+                  <b>🏥 {item.title}</b>
+                  {item.note && <div className="small">{item.note}</div>}
+                </span>
+              </li>
             ) : (
               <li key={item.key} className="is-alert">
                 <span className="t">{clock(item.at)}</span>
@@ -490,6 +607,30 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
           )}
         </ol>
       </section>
+      {closing && (
+        <CloseCaseDialog
+          c={c} canFeedback={canFeedback} onCancel={() => setClosing(false)} onError={onError}
+          onClosed={(done) => { setClosing(false); setC(done); reload(); }}
+        />
+      )}
     </aside>
+  );
+}
+
+function FeedbackForm({ busy, onSave }: { busy: boolean; onSave: (rating: number, comment?: string) => void }) {
+  const [rating, setRating] = useState("");
+  const [comment, setComment] = useState("");
+  return (
+    <div className="small">
+      <span className="muted">Record feedback from a follow-up call:</span>
+      <div className="btns">
+        <select value={rating} onChange={(e) => setRating(e.target.value)} aria-label="Rating">
+          <option value="">Rating…</option>
+          {[5, 4, 3, 2, 1].map((n) => <option key={n} value={n}>{n} of 5</option>)}
+        </select>
+        <input placeholder="Comment (optional)" value={comment} maxLength={1000} onChange={(e) => setComment(e.target.value)} />
+        <button disabled={busy || !rating} onClick={() => onSave(Number(rating), comment || undefined)}>Save</button>
+      </div>
+    </div>
   );
 }

@@ -2,7 +2,7 @@ import L from "leaflet";
 import { useEffect } from "react";
 import { Circle, CircleMarker, MapContainer, Marker, Polygon, Polyline, TileLayer, Tooltip, useMap, useMapEvents } from "react-leaflet";
 import { toLatLngs } from "./admin/maps";
-import { STATUS_LABEL } from "../format";
+import { STATUS_LABEL, ageLabel } from "../format";
 import type { Area, Case, Hospital, Responder, Ward } from "../types";
 
 const BENGALURU: [number, number] = [12.97, 77.63];
@@ -100,15 +100,24 @@ export function MapView({ cases, responders, hospitals, areas, wards = [], selec
         </Circle>
       ))}
 
-      {hospitals.map((h) => (
-        <Marker key={`h${h.id}`} position={[h.lat, h.lng]} icon={icon(`mk-hospital ${h.beds_available ? "" : "full"}`, "H", 22)}>
+      {hospitals.map((h) => {
+        // Age is recomputed from the timestamp so it keeps counting between refreshes.
+        const age = h.beds_updated_at ? (Date.now() - Date.parse(h.beds_updated_at)) / 60000 : null;
+        const stale = age == null || age > h.bed_stale_after_min;
+        return (
+        <Marker key={`h${h.id}`} position={[h.lat, h.lng]} icon={icon(`mk-hospital ${h.beds_available ? "" : "full"} ${stale ? "stale" : ""}`, "H", 22)}>
           <Tooltip>
             <b>{h.name}</b>
             <br />
             {h.beds_available} beds free · {h.specialties.replaceAll(",", ", ")}
+            <br />
+            <span className={stale ? "stale-text" : ""}>
+              Beds updated {age == null ? "never" : `${ageLabel(age)} ago`}{stale ? " (stale: may be wrong)" : ""}
+            </span>
           </Tooltip>
         </Marker>
-      ))}
+        );
+      })}
 
       {responders.map((r) =>
         r.type === "BIKE" ? (

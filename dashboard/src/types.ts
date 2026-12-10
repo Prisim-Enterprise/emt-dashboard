@@ -106,6 +106,22 @@ export interface Case {
   sla: Sla;
   /** Number of open "possible duplicate of" suggestions on this case. */
   duplicate_suggestions?: number;
+  // hospital coordination
+  needed_specialty_id?: number | null;
+  needed_specialty?: string | null;
+  assessment_note?: string | null;
+  prealert?: Prealert | null;
+  /** After a hospital declined and no destination is set: the next best hospital. */
+  hospital_suggestion?: { id: number; name: string } | null;
+  treatment_updates?: TreatmentUpdate[];
+  outcome?: string | null;
+  outcome_note?: string | null;
+  outcome_by?: string | null;
+  outcome_at?: string | null;
+  feedback_rating?: number | null;
+  feedback_comment?: string | null;
+  feedback_by?: string | null;
+  feedback_at?: string | null;
   duplicate_of?: number | null;
   duplicate_of_code?: string | null;
   duplicate_links?: DuplicateLink[];
@@ -157,6 +173,31 @@ export interface Hospital {
   phone: string | null;
   partner: number;
   active: number;
+  /** When the bed count was last set (by the hospital or an admin), how old that is, and whether it is past the stale limit. */
+  beds_updated_at: string | null;
+  bed_age_min: number | null;
+  beds_stale: boolean;
+  bed_stale_after_min: number;
+}
+
+export type PrealertStatus = "SENT" | "ACCEPTED" | "DECLINED" | "CANCELLED";
+export interface Prealert {
+  id: number; hospital_id: number; hospital_name: string; status: PrealertStatus;
+  decline_reason: "NO_BEDS" | "NO_SPECIALIST" | "OTHER" | null; decline_note: string | null;
+  sent_at: string; sent_by: string; responded_at: string | null; responded_by: string | null;
+  // what the hospital is told (read from the case)
+  priority: Priority; needed_specialty: string | null; assessment_note: string | null; ambulance_code: string | null; eta_min: number | null;
+}
+export interface HospitalOption {
+  id: number; name: string; area: string; beds_available: number; beds_updated_at: string | null; bed_age_min: number | null;
+  beds_stale: boolean; specialties: string; specialty_match: boolean | null; distance_km: number; eta_min: number; declined: boolean;
+}
+export interface HospitalOptions {
+  needed_specialty: string | null; no_specialty_match: boolean; suggested: HospitalOption | null; options: HospitalOption[];
+}
+export interface TreatmentUpdate {
+  id: number; hospital_id: number; hospital_name: string; status: "UNDER_TREATMENT" | "ADMITTED" | "ICU" | "REFERRED" | "DISCHARGED";
+  text: string; actor: string; at: string;
 }
 
 export interface Area {
@@ -207,6 +248,7 @@ export interface Rules {
   dispatch: {
     accept_timeout_sec: number; min_bikes_per_area: number; auto_reassign: number;
     duplicate_radius_m: number; duplicate_window_min: number;
+    hospital_response_timeout_min: number; bed_stale_min: number;
   };
 }
 export interface AlertSetting {
