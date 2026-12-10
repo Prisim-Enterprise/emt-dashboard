@@ -1,0 +1,59 @@
+import { useState, type FormEvent } from "react";
+import { LoginError, login } from "../auth";
+
+/** Sign-in screen. `notice` explains why the user was sent back here (expired session, etc.). */
+export function Login({ notice }: { notice: string | null }) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState<LoginError | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await login(username, password);
+    } catch (err) {
+      setError(err instanceof LoginError ? err : new LoginError("Sign-in failed. Try again."));
+      setPassword("");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="login-page">
+      <form className="login-card" onSubmit={submit}>
+        <div className="brand">
+          <span className="brand-mark">EMT</span>
+          <div>
+            <div className="brand-title">Central Dashboard</div>
+            <div className="muted small">Bengaluru emergency medical operations</div>
+          </div>
+        </div>
+        <h2>Sign in</h2>
+        {notice && !error && <div className="login-msg info" role="status">{notice}</div>}
+        {error && (
+          <div className={`login-msg ${error.kind === "locked" ? "locked" : "error"}`} role="alert">
+            {error.kind === "locked" && <b>Account locked. </b>}
+            {error.message}
+          </div>
+        )}
+        <label>
+          Username
+          <input value={username} onChange={(e) => setUsername(e.target.value)} autoFocus autoComplete="username"
+                 autoCapitalize="none" spellCheck={false} required />
+        </label>
+        <label>
+          Password
+          <input type="password" value={password} onChange={(e) => setPassword(e.target.value)}
+                 autoComplete="current-password" required />
+        </label>
+        <button className="primary" disabled={busy || !username || !password}>
+          {busy ? "Signing in…" : "Sign in"}
+        </button>
+      </form>
+    </div>
+  );
+}

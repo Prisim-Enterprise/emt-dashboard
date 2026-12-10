@@ -20,3 +20,29 @@ SPEED_KMH = {"BIKE": 25.0, "AMBULANCE": 30.0}
 STALE_LOCATION_SEC = 60
 
 CORS_ORIGINS = os.environ.get("EMT_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
+
+# ---------------------------------------------------------------- environment and auth
+
+# Fails closed: anything other than the exact value "dev" is treated as production. Only dev gets demo
+# accounts, /api/dev/reset and an auto-generated JWT secret.
+ENV = os.environ.get("EMT_ENV", "prod").strip().lower()
+
+
+def is_dev() -> bool:
+    return ENV == "dev"
+
+
+JWT_SECRET_FILE = Path(__file__).resolve().parent.parent / ".jwt_secret"  # dev only; git-ignored
+TOKEN_TTL_HOURS = 12
+
+MAX_FAILED_LOGINS = 5   # consecutive wrong passwords before the account locks
+LOCKOUT_MINUTES = 5
+
+# Demo-account password (dev seeding only). Never put a real credential here.
+DEV_PASSWORD = os.environ.get("EMT_DEV_PASSWORD", "change-me-dev")
+
+# scrypt cost. Stored inside each hash, so raising it later keeps old passwords working.
+# N=2**14, r=8 uses 16 MiB and about 50 ms per hash. Tests lower N to keep database resets fast.
+SCRYPT_N = int(os.environ.get("EMT_SCRYPT_N", 2**14))
+SCRYPT_R = 8
+SCRYPT_P = 1

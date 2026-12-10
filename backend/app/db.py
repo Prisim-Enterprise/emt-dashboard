@@ -9,7 +9,10 @@ import random
 import sqlite3
 from datetime import datetime, timezone
 
+from . import config
 from .config import DB_PATH
+from .permissions import Role
+from .security import hash_password
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS areas (
@@ -71,6 +74,38 @@ CREATE INDEX IF NOT EXISTS ix_cases_status ON cases(status);
 CREATE INDEX IF NOT EXISTS ix_events_case ON case_events(case_id, at);
 """
 
+_ROLES_SQL = ", ".join(f"'{r.value}'" for r in Role)
+
+AUTH_SCHEMA = f"""
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    display_name TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ({_ROLES_SQL})),
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    responder_id INTEGER REFERENCES responders(id),  -- RESPONDER devices only
+    hospital_id INTEGER REFERENCES hospitals(id),    -- HOSPITAL devices only
+    failed_attempts INTEGER NOT NULL DEFAULT 0,
+    locked_until TEXT,
+    created_at TEXT NOT NULL,
+    last_login_at TEXT,
+    CHECK ((role = 'RESPONDER') = (responder_id IS NOT NULL)),
+    CHECK ((role = 'HOSPITAL') = (hospital_id IS NOT NULL))
+);
+-- Every login attempt. No foreign key on user_id: the log must outlive the user row.
+CREATE TABLE IF NOT EXISTS auth_events (
+    id INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,
+    username TEXT NOT NULL,
+    user_id INTEGER,
+    success INTEGER NOT NULL CHECK (success IN (0, 1)),
+    reason TEXT NOT NULL,
+    ip TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_auth_events_at ON auth_events(at);
+"""
+
 # Demo master data. Areas are real Bengaluru localities with approximate centres;
 # hospital names, beds and fleet sizes are made up for the prototype.
 AREAS = [
@@ -127,17 +162,22 @@ def conn() -> sqlite3.Connection:
 def init_db(seed: bool = True) -> None:
     c = conn()
     c.executescript(SCHEMA)
+    c.executescript(AUTH_SCHEMA)
     if seed and c.execute("SELECT COUNT(*) FROM areas").fetchone()[0] == 0:
         _seed(c)
+    # Demo accounts exist only in dev. Outside dev the users table starts empty.
+    if seed and config.is_dev() and c.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
+        _seed_users(c)
 
 
 def reset_db() -> None:
     c = conn()
     # responders and cases reference each other, so drop with FK checks off.
+    # auth_events is kept: the login log is an audit trail, not demo data.
     c.execute("PRAGMA foreign_keys = OFF")
     c.executescript(
-        "DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS responders; DROP TABLE IF EXISTS cases;"
-        "DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS areas;"
+        "DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
+        "DROP TABLE IF EXISTS cases; DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS areas;"
     )
     c.execute("PRAGMA foreign_keys = ON")
     init_db(seed=True)
@@ -169,4 +209,35 @@ def _seed(c: sqlite3.Connection) -> None:
             "INSERT INTO responders (code, type, area_id, lat, lng, last_seen) VALUES (?, 'AMBULANCE', ?, ?, ?, ?)",
             (f"AMB-{i:02d}", aid, lat + rnd.uniform(-0.006, 0.006), lng + rnd.uniform(-0.006, 0.006), ts),
         )
+    c.execute("COMMIT")
+
+
+# Staff demo accounts: (username, display name, role).
+DEMO_STAFF = [
+    ("admin", "Admin (demo)", Role.ADMIN),
+    ("asha", "Asha, dispatcher (demo)", Role.DISPATCH),
+    ("vikram", "Vikram, operations (demo)", Role.OPERATIONS),
+    ("dr.rao", "Dr. Rao (demo)", Role.DOCTOR),
+    ("auditor", "Auditor (demo)", Role.AUDITOR),
+    ("demo-app", "User SOS app (demo device)", Role.USER_APP),
+]
+
+
+def _seed_users(c: sqlite3.Connection) -> None:
+    """Dev-only demo accounts: one per staff role, a user-app device, one device per responder (username =
+    responder code) and per hospital (username hosp-<id>). They all use EMT_DEV_PASSWORD, but every
+    account still gets its own random salt."""
+    ts = now_iso()
+    sql = (
+        "INSERT INTO users (username, display_name, password_hash, role, responder_id, hospital_id, created_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)"
+    )
+    rows = [(u, name, role, None, None) for u, name, role in DEMO_STAFF]
+    for r in c.execute("SELECT id, code, type FROM responders ORDER BY id").fetchall():
+        rows.append((r["code"], f"{r['code']} device (demo)", Role.RESPONDER, r["id"], None))
+    for h in c.execute("SELECT id FROM hospitals ORDER BY id").fetchall():
+        rows.append((f"hosp-{h['id']}", f"Hospital {h['id']} portal (demo)", Role.HOSPITAL, None, h["id"]))
+    c.execute("BEGIN")
+    for username, display, role, rid, hid in rows:
+        c.execute(sql, (username, display, hash_password(config.DEV_PASSWORD), role.value, rid, hid, ts))
     c.execute("COMMIT")

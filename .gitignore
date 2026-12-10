@@ -6,3 +6,5 @@ dashboard/node_modules/
 dashboard/dist/
 *.tsbuildinfo
 .claude/settings.local.json
+
+backend/.jwt_secret

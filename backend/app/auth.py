@@ -1,0 +1,225 @@
+"""Who is calling, and what they may do: FastAPI guards, the login flow, and per-case checks for devices.
+
+No SQL here (that is services.py) and no crypto primitives (that is security.py).
+"""
+
+import asyncio
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from functools import cache
+
+from fastapi import Depends, HTTPException
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+
+from . import services as svc
+from .permissions import Role, has_permission, permissions_of
+from .security import hash_password, make_token, read_token, verify_password
+from .state_machine import Status
+
+S = Status
+
+_KIND = {
+    Role.ADMIN: "admin",
+    Role.DISPATCH: "dispatcher",
+    Role.OPERATIONS: "operations",
+    Role.DOCTOR: "doctor",
+    Role.AUDITOR: "auditor",
+    Role.USER_APP: "user-app",
+    Role.HOSPITAL: "hospital",
+}
+
+
+@dataclass(frozen=True)
+class User:
+    id: int
+    username: str
+    display_name: str
+    role: Role
+    responder_id: int | None
+    hospital_id: int | None
+    actor: str  # what the audit trail records, e.g. "dispatcher:asha" or "bike:B-JAY-1"
+
+    def can(self, permission: str) -> bool:
+        return has_permission(self.role, permission)
+
+    def public(self) -> dict:
+        return {
+            "id": self.id,
+            "username": self.username,
+            "display_name": self.display_name,
+            "role": self.role.value,
+            "responder_id": self.responder_id,
+            "hospital_id": self.hospital_id,
+            "actor": self.actor,
+            "permissions": permissions_of(self.role),
+        }
+
+
+def _to_user(row: dict) -> User:
+    role = Role(row["role"])
+    if role == Role.RESPONDER:
+        actor = f"{'bike' if row['responder_type'] == 'BIKE' else 'ambulance'}:{row['responder_code']}"
+    else:
+        actor = f"{_KIND[role]}:{row['username']}"
+    return User(row["id"], row["username"], row["display_name"], role, row["responder_id"], row["hospital_id"], actor)
+
+
+# ---------------------------------------------------------------- request guards
+
+_bearer = HTTPBearer(auto_error=False, description="Token from POST /api/auth/login")
+
+
+def _unauthorized(detail: str = "Not authenticated") -> HTTPException:
+    return HTTPException(401, detail, headers={"WWW-Authenticate": "Bearer"})
+
+
+def user_from_token(token: str | None) -> tuple[User, datetime] | None:
+    """The active user a valid token belongs to, plus the token's expiry. None otherwise."""
+    parsed = read_token(token) if token else None
+    if not parsed:
+        return None
+    row = svc.get_user(parsed[0])
+    if not row or not row["active"]:  # role and active flag are read fresh on every request
+        return None
+    return _to_user(row), parsed[1]
+
+
+async def current_user(creds: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> User:
+    found = user_from_token(creds.credentials if creds else None)
+    if not found:
+        raise _unauthorized("Not authenticated" if creds is None else "Invalid or expired token")
+    return found[0]
+
+
+def require(*permissions: str):
+    """Endpoint guard: the caller must hold at least one of the permissions."""
+
+    async def guard(user: User = Depends(current_user)) -> User:
+        if not any(user.can(p) for p in permissions):
+            raise HTTPException(403, "Your role is not allowed to do this")
+        return user
+
+    return guard
+
+
+# ---------------------------------------------------------------- per-case checks (device roles)
+
+# The moves a field app may make, per vehicle type: {current status: {targets}}.
+# This is the access table over state_machine.TRANSITIONS; test_auth checks every pair is a real edge.
+# Left out on purpose: cancel, duplicate, handover and close (dispatch, operations and hospital own those).
+FIELD_MOVES: dict[str, dict[Status, set[Status]]] = {
+    "BIKE": {
+        S.BIKE_ASSIGNED: {S.BIKE_EN_ROUTE, S.TRIAGED},  # accept / decline
+        S.BIKE_EN_ROUTE: {S.BIKE_ON_SCENE},
+        S.BIKE_ON_SCENE: {S.AMBULANCE_REQUESTED, S.CLOSED_NO_TRANSPORT},
+    },
+    "AMBULANCE": {
+        S.AMBULANCE_ASSIGNED: {S.AMBULANCE_EN_ROUTE, S.AMBULANCE_REQUESTED},  # accept / decline
+        S.AMBULANCE_EN_ROUTE: {S.PATIENT_PICKED_UP},
+        S.PATIENT_PICKED_UP: {S.AT_HOSPITAL},
+    },
+}
+
+
+def is_assigned(user: User, case: dict) -> bool:
+    """True if this responder device is on this case right now."""
+    rid = user.responder_id
+    if rid is None or not case["is_active"] or rid not in (case["bike_id"], case["ambulance_id"]):
+        return False
+    return svc.get_responder(rid)["current_case_id"] == case["id"]
+
+
+def can_view_case(user: User, case: dict) -> bool:
+    if user.can("cases.view"):
+        return True
+    if user.can("cases.view_scoped"):
+        if user.role == Role.RESPONDER:
+            return is_assigned(user, case)
+        if user.role == Role.HOSPITAL:
+            return case["hospital_id"] is not None and case["hospital_id"] == user.hospital_id
+    return False
+
+
+def authorize_transition(user: User, case: dict, target: Status) -> None:
+    """Raises 403 unless this user may move this case to `target`. The state machine still validates the move."""
+    if user.can("cases.transition.any"):
+        return
+    if user.can("cases.transition.handover_close") and target in (S.HANDED_OVER, S.CLOSED):
+        return
+    if (
+        user.can("cases.transition.own_hospital")
+        and target == S.HANDED_OVER
+        and case["hospital_id"] is not None
+        and case["hospital_id"] == user.hospital_id
+    ):
+        return
+    if user.can("cases.transition.assigned") and is_assigned(user, case):
+        vehicle = svc.get_responder(user.responder_id)["type"]
+        if target in FIELD_MOVES[vehicle].get(Status(case["status"]), set()):
+            return
+    raise HTTPException(403, "Your role is not allowed to make this change to this case")
+
+
+# ---------------------------------------------------------------- login
+
+INVALID = "Invalid username or password"
+
+
+@cache
+def _dummy_hash() -> str:
+    """Verified against when the username doesn't exist, so a miss costs the same time as a wrong password."""
+    return hash_password("not-a-real-password")
+
+
+def _locked(user: dict, ip: str | None) -> HTTPException:
+    secs = svc.lock_seconds_left(user)
+    mins = -(-secs // 60)
+    return HTTPException(
+        429,
+        f"Too many failed logins. Account locked; try again in about {mins} minute{'s' if mins != 1 else ''}.",
+        headers={"Retry-After": str(secs)},
+    )
+
+
+async def login(username: str, password: str, ip: str | None) -> dict:
+    user = svc.find_user(username)
+    if user and svc.lock_seconds_left(user):
+        svc.record_auth_event(username, user["id"], False, "LOCKED", ip)
+        raise _locked(user, ip)  # password not checked while locked
+
+    # scrypt is CPU-heavy and releases the GIL: keep it off the event loop. All SQL stays on the loop.
+    ok = await asyncio.to_thread(verify_password, password, user["password_hash"] if user else _dummy_hash())
+
+    if not user:
+        svc.record_auth_event(username, None, False, "UNKNOWN_USER", ip)
+        raise _unauthorized(INVALID)
+
+    # Another attempt may have locked the account while we were hashing: re-read, and don't let a late
+    # success slip through a lock.
+    user = svc.get_user(user["id"])
+    if svc.lock_seconds_left(user):
+        svc.record_auth_event(username, user["id"], False, "LOCKED", ip)
+        raise _locked(user, ip)
+
+    if not ok:
+        just_locked = svc.register_login_failure(user["id"])
+        svc.record_auth_event(
+            username, user["id"], False, "BAD_PASSWORD_ACCOUNT_LOCKED" if just_locked else "BAD_PASSWORD", ip
+        )
+        if just_locked:
+            raise _locked(svc.get_user(user["id"]), ip)
+        raise _unauthorized(INVALID)
+
+    if not user["active"]:
+        svc.record_auth_event(username, user["id"], False, "INACTIVE", ip)
+        raise _unauthorized(INVALID)  # same message as a wrong password: don't reveal the account state
+
+    svc.register_login_success(user["id"])
+    svc.record_auth_event(username, user["id"], True, "OK", ip)
+    token, expires = make_token(user["id"])
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "expires_at": expires.astimezone(timezone.utc).isoformat(timespec="milliseconds"),
+        "user": _to_user(user).public(),
+    }

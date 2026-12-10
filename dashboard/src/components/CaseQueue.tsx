@@ -9,15 +9,18 @@ interface Props {
   selectedId: number | null;
   onSelect: (id: number) => void;
   now: number;
+  /** True for users who dispatch: only they get the "needs action" highlighting and filter. */
+  actionable: boolean;
 }
 
-export function CaseQueue({ cases, areas, selectedId, onSelect, now }: Props) {
+export function CaseQueue({ cases, areas, selectedId, onSelect, now, actionable }: Props) {
   const [onlyAction, setOnlyAction] = useState(false);
+  const needsAction = (c: Case) => actionable && c.needs_dispatcher;
   const sorted = [...cases]
-    .filter((c) => !onlyAction || c.needs_dispatcher)
+    .filter((c) => !onlyAction || needsAction(c))
     .sort(
       (a, b) =>
-        Number(b.needs_dispatcher) - Number(a.needs_dispatcher) ||
+        Number(needsAction(b)) - Number(needsAction(a)) ||
         PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] ||
         a.created_at.localeCompare(b.created_at),
     );
@@ -27,10 +30,12 @@ export function CaseQueue({ cases, areas, selectedId, onSelect, now }: Props) {
     <aside className="queue">
       <div className="queue-head">
         <h2>Active cases ({cases.length})</h2>
-        <label className="toggle">
-          <input type="checkbox" checked={onlyAction} onChange={(e) => setOnlyAction(e.target.checked)} />
-          Needs action only
-        </label>
+        {actionable && (
+          <label className="toggle">
+            <input type="checkbox" checked={onlyAction} onChange={(e) => setOnlyAction(e.target.checked)} />
+            Needs action only
+          </label>
+        )}
       </div>
       <div className="queue-list">
         {sorted.length === 0 && <p className="muted pad">No active cases.</p>}
@@ -40,7 +45,7 @@ export function CaseQueue({ cases, areas, selectedId, onSelect, now }: Props) {
           return (
             <button
               key={c.id}
-              className={`case-card ${c.id === selectedId ? "selected" : ""} ${c.needs_dispatcher ? "action" : ""}`}
+              className={`case-card ${c.id === selectedId ? "selected" : ""} ${needsAction(c) ? "action" : ""}`}
               onClick={() => onSelect(c.id)}
             >
               <div className="row">

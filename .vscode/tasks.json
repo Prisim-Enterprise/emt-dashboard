@@ -10,7 +10,7 @@
     {
       "label": "Run: API",
       "type": "shell",
-      "command": "& '${workspaceFolder}\\.venv\\Scripts\\python.exe' -m uvicorn app.main:app --app-dir backend --reload --port 8000",
+      "command": "$env:EMT_ENV = 'dev'; & '${workspaceFolder}\\.venv\\Scripts\\python.exe' -m uvicorn app.main:app --app-dir backend --reload --port 8000",
       "isBackground": true,
       "presentation": { "group": "run", "panel": "dedicated" },
       "problemMatcher": {
@@ -48,7 +48,7 @@
     {
       "label": "Reset database",
       "type": "shell",
-      "command": "Invoke-WebRequest -UseBasicParsing -Method Post http://127.0.0.1:8000/api/dev/reset | Select-Object -ExpandProperty Content",
+      "command": "$pw = if ($env:EMT_DEV_PASSWORD) { $env:EMT_DEV_PASSWORD } else { 'change-me-dev' }; $t = (Invoke-RestMethod -Method Post http://127.0.0.1:8000/api/auth/login -ContentType 'application/json' -Body (@{ username = 'admin'; password = $pw } | ConvertTo-Json)).access_token; Invoke-WebRequest -UseBasicParsing -Method Post http://127.0.0.1:8000/api/dev/reset -Headers @{ Authorization = ('Bearer ' + $t) } | Select-Object -ExpandProperty Content",
       "problemMatcher": []
     },
     {

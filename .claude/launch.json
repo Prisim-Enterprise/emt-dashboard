@@ -5,6 +5,7 @@
       "name": "api",
       "runtimeExecutable": "D:\\EMT Dashboard\\.venv\\Scripts\\python.exe",
       "runtimeArgs": ["-m", "uvicorn", "app.main:app", "--app-dir", "D:\\EMT Dashboard\\backend", "--port", "8000"],
+      "env": { "EMT_ENV": "dev" },
       "port": 8000
     },
     {

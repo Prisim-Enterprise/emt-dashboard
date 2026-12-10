@@ -1,6 +1,7 @@
 """Business operations behind every API call. Each change to a case goes through _move()."""
 
-from datetime import datetime, timezone
+import sqlite3
+from datetime import datetime, timedelta, timezone
 
 from . import config
 from .db import conn, now_iso, parse_iso
@@ -143,15 +144,17 @@ def get_case(case_id: int, include_events: bool = True) -> dict:
     return _decorate(case, events, include_events)
 
 
-def list_cases(scope: str = "active", limit: int = 200) -> list[dict]:
+def list_cases(scope: str = "active", limit: int = 200, hospital_id: int | None = None) -> list[dict]:
+    where: list[str] = []
+    args: list = []
     if scope == "active":
-        placeholders = ",".join("?" * len(TERMINAL))
-        rows = _all(
-            _CASE_SELECT + f" WHERE c.status NOT IN ({placeholders}) ORDER BY c.created_at DESC LIMIT ?",
-            (*[s.value for s in TERMINAL], limit),
-        )
-    else:
-        rows = _all(_CASE_SELECT + " ORDER BY c.created_at DESC LIMIT ?", (limit,))
+        where.append(f"c.status NOT IN ({','.join('?' * len(TERMINAL))})")
+        args += [s.value for s in TERMINAL]
+    if hospital_id is not None:  # a hospital device only sees cases routed to it
+        where.append("c.hospital_id = ?")
+        args.append(hospital_id)
+    clause = f" WHERE {' AND '.join(where)}" if where else ""
+    rows = _all(_CASE_SELECT + clause + " ORDER BY c.created_at DESC LIMIT ?", (*args, limit))
     if not rows:
         return []
     ids = [r["id"] for r in rows]
@@ -372,6 +375,77 @@ def set_responder_status(responder_id: int, status: str) -> dict:
         raise BadRequest(f"{r['code']} is on case {r['case_code']}")
     conn().execute("UPDATE responders SET status = ? WHERE id = ?", (status, responder_id))
     return get_responder(responder_id)
+
+
+# ---------------------------------------------------------------- users and the login log
+
+_USER_SELECT = (
+    "SELECT u.*, r.code AS responder_code, r.type AS responder_type FROM users u "
+    "LEFT JOIN responders r ON r.id = u.responder_id"
+)
+
+
+def get_user(user_id: int) -> dict | None:
+    return _one(_USER_SELECT + " WHERE u.id = ?", (user_id,))
+
+
+def find_user(username: str) -> dict | None:
+    return _one(_USER_SELECT + " WHERE u.username = ?", (username,))  # column is COLLATE NOCASE
+
+
+def create_user(
+    username: str, display_name: str, password_hash: str, role: str,
+    responder_id: int | None = None, hospital_id: int | None = None,
+) -> dict:
+    """Insert a user. Refuses a duplicate username (case-insensitive) and a link to a record that doesn't exist."""
+    if responder_id is not None:
+        get_responder(responder_id)  # NotFound if there is no such responder
+    if hospital_id is not None and not _one("SELECT id FROM hospitals WHERE id = ?", (hospital_id,)):
+        raise NotFound(f"Hospital {hospital_id} not found")
+    try:
+        cur = conn().execute(
+            "INSERT INTO users (username, display_name, password_hash, role, responder_id, hospital_id, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (username, display_name, password_hash, role, responder_id, hospital_id, now_iso()),
+        )
+    except sqlite3.IntegrityError as e:
+        if "username" in str(e):
+            raise BadRequest(f"A user named '{username}' already exists") from e
+        raise BadRequest(f"Rejected by the database: {e}") from e
+    return get_user(cur.lastrowid)
+
+
+def record_auth_event(username: str, user_id: int | None, success: bool, reason: str, ip: str | None) -> None:
+    conn().execute(
+        "INSERT INTO auth_events (at, username, user_id, success, reason, ip) VALUES (?, ?, ?, ?, ?, ?)",
+        (now_iso(), username[:80], user_id, int(success), reason, ip),
+    )
+
+
+def register_login_failure(user_id: int) -> bool:
+    """Count a wrong password. On reaching the limit, lock the account and restart the count.
+    Returns True if this failure locked the account."""
+    conn().execute("UPDATE users SET failed_attempts = failed_attempts + 1 WHERE id = ?", (user_id,))
+    attempts = conn().execute("SELECT failed_attempts FROM users WHERE id = ?", (user_id,)).fetchone()[0]
+    if attempts < config.MAX_FAILED_LOGINS:
+        return False
+    until = (datetime.now(timezone.utc) + timedelta(minutes=config.LOCKOUT_MINUTES)).isoformat(timespec="milliseconds")
+    conn().execute("UPDATE users SET failed_attempts = 0, locked_until = ? WHERE id = ?", (until, user_id))
+    return True
+
+
+def register_login_success(user_id: int) -> None:
+    conn().execute(
+        "UPDATE users SET failed_attempts = 0, locked_until = NULL, last_login_at = ? WHERE id = ?",
+        (now_iso(), user_id),
+    )
+
+
+def lock_seconds_left(user: dict) -> int:
+    """Seconds until the account unlocks; 0 if it is not locked."""
+    if not user["locked_until"]:
+        return 0
+    return max(0, int((parse_iso(user["locked_until"]) - datetime.now(timezone.utc)).total_seconds()) + 1)
 
 
 # ---------------------------------------------------------------- stats

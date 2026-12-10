@@ -2,9 +2,11 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
 import { liveSla, overrideTargets } from "../flow";
 import { STATUS_LABEL, actorLabel, clock, since } from "../format";
-import type { Case, Hospital, Priority, Responder, Status } from "../types";
+import { can, canMoveTo } from "../auth";
+import type { Case, Hospital, Me, Priority, Responder, Status } from "../types";
 
 interface Props {
+  user: Me;
   summary: Case;
   lastUpdate: Case | null;
   hospitals: Hospital[];
@@ -71,7 +73,7 @@ function newer(prev: Case, next: Case): Case {
   return next.updated_at >= prev.updated_at ? next : prev;
 }
 
-export function CaseDetail({ summary, lastUpdate, hospitals, now, onError, onClose }: Props) {
+export function CaseDetail({ user, summary, lastUpdate, hospitals, now, onError, onClose }: Props) {
   const [detail, setDetail] = useState<Case>(summary);
   const [busy, setBusy] = useState(false);
   const [hospitalId, setHospitalId] = useState<number | "">(summary.hospital_id ?? "");
@@ -104,13 +106,23 @@ export function CaseDetail({ summary, lastUpdate, hospitals, now, onError, onClo
     }
   }
 
+  // What this user may do (from /api/me). Controls they can't use are hidden; the server still enforces it.
+  const canTriage = can(user, "cases.triage");
+  const canAssign = can(user, "cases.assign");
+  const canHospital = can(user, "cases.assign_hospital");
+  const canReassign = canMoveTo(user, "TRIAGED"); // "no answer: reassign" is a manual move
+  const canHandover = canMoveTo(user, "HANDED_OVER");
+  const canCloseCase = canMoveTo(user, "CLOSED");
+  const canOverride = can(user, "cases.transition.any");
+  const canAct = canTriage || canAssign || canHospital || canHandover || canCloseCase || canOverride;
+
   const sla = liveSla(c, now);
   const st: Status = c.status;
   const hid = hospitalId === "" ? undefined : hospitalId;
   const triage = (p: Priority) => act(() => api.triage(c.id, p));
   const go = (to: Status) => act(() => api.transition(c.id, to, note || undefined));
 
-  const hospitalPicker = (
+  const hospitalPicker = !canHospital ? null : (
     <label className="small">
       Destination hospital
       <select
@@ -168,24 +180,34 @@ export function CaseDetail({ summary, lastUpdate, hospitals, now, onError, onClo
         </section>
       )}
 
-      {c.is_active && (
+      {c.is_active && !canAct && (
+        <section>
+          <p className="muted small readonly-note">Read only: your role can view this case but not change it.</p>
+        </section>
+      )}
+
+      {c.is_active && canAct && (
         <section className="actions-box">
           <h3>Next step</h3>
           {st === "NEW" && (
             <>
-              <p className="small">Set the priority to start dispatch.</p>
-              <div className="btns">
+              <p className="small">{canTriage ? "Set the priority to start dispatch." : "Waiting for a dispatcher to set the priority."}</p>
+              {canTriage && <div className="btns">
                 <button className="crit" disabled={busy} onClick={() => triage("CRITICAL")}>Critical</button>
                 <button className="high" disabled={busy} onClick={() => triage("HIGH")}>High</button>
                 <button disabled={busy} onClick={() => triage("NORMAL")}>Normal</button>
-              </div>
+              </div>}
             </>
           )}
 
           {st === "TRIAGED" && (
             <>
-              <Candidates caseId={c.id} type="BIKE" onAssign={(r) => act(() => api.assignBike(c.id, r?.id))} />
-              {c.priority === "CRITICAL" && (
+              {canAssign ? (
+                <Candidates caseId={c.id} type="BIKE" onAssign={(r) => act(() => api.assignBike(c.id, r?.id))} />
+              ) : (
+                <p className="small">Waiting for a dispatcher to assign a bike.</p>
+              )}
+              {canAssign && c.priority === "CRITICAL" && (
                 <div className="alt">
                   <div className="small">Or skip the bike and send an ambulance now:</div>
                   {hospitalPicker}
@@ -200,7 +222,7 @@ export function CaseDetail({ summary, lastUpdate, hospitals, now, onError, onClo
           {st === "BIKE_ASSIGNED" && (
             <>
               <p className="small">Waiting for {c.bike_code} to accept…</p>
-              <button disabled={busy} onClick={() => go("TRIAGED")}>No answer: reassign</button>
+              {canReassign && <button disabled={busy} onClick={() => go("TRIAGED")}>No answer: reassign</button>}
             </>
           )}
 
@@ -209,7 +231,7 @@ export function CaseDetail({ summary, lastUpdate, hospitals, now, onError, onClo
               <p className="small">
                 {st === "BIKE_EN_ROUTE" ? `${c.bike_code} is on the way.` : `${c.bike_code} is assessing the patient.`}
               </p>
-              {st === "BIKE_ON_SCENE" && (
+              {st === "BIKE_ON_SCENE" && canAssign && (
                 <div className="btns">
                   <button className="high" disabled={busy} onClick={() => act(() => api.requestAmbulance(c.id))}>
                     Request ambulance
@@ -222,7 +244,11 @@ export function CaseDetail({ summary, lastUpdate, hospitals, now, onError, onClo
           {st === "AMBULANCE_REQUESTED" && (
             <>
               {hospitalPicker}
-              <Candidates caseId={c.id} type="AMBULANCE" onAssign={(r) => act(() => api.assignAmbulance(c.id, r?.id, hid))} />
+              {canAssign ? (
+                <Candidates caseId={c.id} type="AMBULANCE" onAssign={(r) => act(() => api.assignAmbulance(c.id, r?.id, hid))} />
+              ) : (
+                <p className="small">Waiting for a dispatcher to assign an ambulance.</p>
+              )}
             </>
           )}
 
@@ -230,7 +256,7 @@ export function CaseDetail({ summary, lastUpdate, hospitals, now, onError, onClo
             <>
               <p className="small">Waiting for {c.ambulance_code} to accept…</p>
               {hospitalPicker}
-              <button disabled={busy} onClick={() => go("AMBULANCE_REQUESTED")}>No answer: reassign</button>
+              {canReassign && <button disabled={busy} onClick={() => go("AMBULANCE_REQUESTED")}>No answer: reassign</button>}
             </>
           )}
 
@@ -244,37 +270,45 @@ export function CaseDetail({ summary, lastUpdate, hospitals, now, onError, onClo
           {st === "AT_HOSPITAL" && (
             <>
               <p className="small">Arrived at {c.hospital_name}. Waiting for the hospital to confirm handover.</p>
-              <button disabled={busy} onClick={() => go("HANDED_OVER")}>Confirm handover</button>
+              {canHandover && <button disabled={busy} onClick={() => go("HANDED_OVER")}>Confirm handover</button>}
             </>
           )}
 
           {st === "HANDED_OVER" && (
             <>
               <p className="small">Record the outcome and close the case.</p>
-              <button className="primary" disabled={busy} onClick={() => go("CLOSED")}>Close case</button>
+              {canCloseCase && <button className="primary" disabled={busy} onClick={() => go("CLOSED")}>Close case</button>}
             </>
           )}
 
-          <input className="note" placeholder="Note for the log (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
+          {(canReassign || canHandover || canCloseCase) && (
+            <input className="note" placeholder="Note for the log (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
+          )}
 
+          {(canTriage || canOverride) && (
           <details className="override">
             <summary>Manual override / change priority</summary>
-            <div className="btns">
-              {(["CRITICAL", "HIGH", "NORMAL"] as Priority[])
-                .filter((p) => p !== c.priority && st !== "NEW")
-                .map((p) => (
-                  <button key={p} disabled={busy} onClick={() => triage(p)}>Set {p.toLowerCase()}</button>
+            {canTriage && (
+              <div className="btns">
+                {(["CRITICAL", "HIGH", "NORMAL"] as Priority[])
+                  .filter((p) => p !== c.priority && st !== "NEW")
+                  .map((p) => (
+                    <button key={p} disabled={busy} onClick={() => triage(p)}>Set {p.toLowerCase()}</button>
+                  ))}
+              </div>
+            )}
+            {canOverride && (
+              <div className="btns">
+                {overrideTargets(c).map((to) => (
+                  <button key={to} disabled={busy} className={to === "CANCELLED" || to === "DUPLICATE" ? "danger" : ""} onClick={() => go(to)}>
+                    {STATUS_LABEL[to]}
+                  </button>
                 ))}
-            </div>
-            <div className="btns">
-              {overrideTargets(c).map((to) => (
-                <button key={to} disabled={busy} className={to === "CANCELLED" || to === "DUPLICATE" ? "danger" : ""} onClick={() => go(to)}>
-                  {STATUS_LABEL[to]}
-                </button>
-              ))}
-            </div>
+              </div>
+            )}
             <p className="muted small">Use when a field app can't update the case itself. Every action is logged with your name.</p>
           </details>
+          )}
         </section>
       )}
 
