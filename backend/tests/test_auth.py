@@ -40,7 +40,7 @@ def test_login_success_returns_token_and_user():
     assert body["user"] == {
         "id": body["user"]["id"], "username": "asha", "display_name": "Asha, dispatcher (demo)",
         "role": "DISPATCH", "responder_id": None, "hospital_id": None, "actor": "dispatcher:asha",
-        "permissions": body["user"]["permissions"],
+        "must_change_password": False, "permissions": body["user"]["permissions"],
     }
     assert "cases.triage" in body["user"]["permissions"] and "password_hash" not in str(body)
     expires = datetime.fromisoformat(body["expires_at"])

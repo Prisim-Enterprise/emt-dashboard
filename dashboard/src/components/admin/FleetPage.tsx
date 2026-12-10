@@ -1,0 +1,199 @@
+import { useState } from "react";
+import { http } from "../../api";
+import type { Area, Partner, Responder } from "../../types";
+import { ActiveToggle, Field, FormModal, StatusPill, Toolbar, Warnings, matches, useRemote, useSubmit } from "./ui";
+
+type Tab = "vehicles" | "partners";
+
+export function FleetPage({ refresh }: { refresh: number }) {
+  const [tab, setTab] = useState<Tab>("vehicles");
+  const fleet = useRemote<Responder[]>("/responders?include_inactive=true", refresh);
+  const areas = useRemote<Area[]>("/areas?include_inactive=true", refresh);
+  const partners = useRemote<Partner[]>("/partners?include_inactive=true", refresh);
+  const reloadAll = () => { fleet.reload(); areas.reload(); partners.reload(); };
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const err = fleet.error ?? areas.error ?? partners.error;
+  return (
+    <div className="page">
+      <div className="page-head">
+        <h2>Fleet</h2>
+        <div className="tabs">
+          <button className={tab === "vehicles" ? "tab on" : "tab"} onClick={() => setTab("vehicles")}>Bikes and ambulances</button>
+          <button className={tab === "partners" ? "tab on" : "tab"} onClick={() => setTab("partners")}>Partner network</button>
+        </div>
+      </div>
+      <Warnings list={warnings} onDismiss={() => setWarnings([])} />
+      {err && <div className="login-msg error">{err}</div>}
+      {tab === "vehicles" && (
+        <Vehicles rows={fleet.data ?? []} areas={areas.data ?? []} partners={partners.data ?? []} onChanged={reloadAll} onWarnings={setWarnings} />
+      )}
+      {tab === "partners" && <Partners rows={partners.data ?? []} fleet={fleet.data ?? []} onChanged={reloadAll} onWarnings={setWarnings} />}
+    </div>
+  );
+}
+
+function Vehicles({ rows, areas, partners, onChanged, onWarnings }: {
+  rows: Responder[]; areas: Area[]; partners: Partner[]; onChanged: () => void; onWarnings: (w: string[]) => void;
+}) {
+  const [search, setSearch] = useState("");
+  const [inactive, setInactive] = useState(false);
+  const [type, setType] = useState("");
+  const [area, setArea] = useState("");
+  const [editing, setEditing] = useState<Responder | "new" | null>(null);
+  const shown = rows.filter(
+    (r) => (inactive || r.active) && (matches(r.code, search) || matches(r.registration_no ?? "", search)) && (!type || r.type === type) && (!area || String(r.area_id) === area),
+  );
+  return (
+    <>
+      <Toolbar search={search} onSearch={setSearch} showInactive={inactive} onShowInactive={setInactive} placeholder="Search code or registration…">
+        <select value={type} onChange={(e) => setType(e.target.value)} aria-label="Type filter">
+          <option value="">Bikes and ambulances</option><option value="BIKE">Bikes</option><option value="AMBULANCE">Ambulances</option>
+        </select>
+        <select value={area} onChange={(e) => setArea(e.target.value)} aria-label="Area filter">
+          <option value="">All areas</option>
+          {areas.filter((a) => a.active).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+        </select>
+        <button className="primary" onClick={() => setEditing("new")}>+ New vehicle</button>
+      </Toolbar>
+      <table className="table">
+        <thead><tr><th>Code</th><th>Type</th><th>Area</th><th>Registration</th><th>Level</th><th>Operator</th><th>Now</th><th>Status</th><th /></tr></thead>
+        <tbody>
+          {shown.map((r) => (
+            <tr key={r.id} className={r.active ? "" : "inactive"}>
+              <td><b>{r.code}</b></td>
+              <td>{r.type === "BIKE" ? "Bike" : "Ambulance"}</td>
+              <td>{r.area}</td>
+              <td>{r.registration_no ?? <span className="muted">–</span>}</td>
+              <td>{r.ambulance_level ?? <span className="muted">–</span>}</td>
+              <td>{r.type === "AMBULANCE" ? (r.operator === "PARTNER" ? `Partner: ${r.partner ?? "?"}` : "Own") : <span className="muted">–</span>}</td>
+              <td className="small">{r.status.toLowerCase()}{r.case_code ? ` · ${r.case_code}` : ""}</td>
+              <td><StatusPill active={r.active} /></td>
+              <td className="row-actions">
+                <button onClick={() => setEditing(r)}>Edit</button>
+                <ActiveToggle base="/admin/responders" row={r} noun={r.type === "BIKE" ? "bike" : "ambulance"} onDone={onChanged} onWarnings={onWarnings} />
+              </td>
+            </tr>
+          ))}
+          {!shown.length && <tr><td colSpan={9} className="muted">Nothing to show.</td></tr>}
+        </tbody>
+      </table>
+      <p className="muted small">A new vehicle starts OFFLINE until its crew's app sets it available. A busy vehicle cannot be deactivated.</p>
+      {editing && (
+        <VehicleForm existing={editing === "new" ? null : editing} areas={areas} partners={partners}
+          onClose={() => setEditing(null)} onSaved={(w) => { setEditing(null); onWarnings(w); onChanged(); }} />
+      )}
+    </>
+  );
+}
+
+function VehicleForm({ existing, areas, partners, onClose, onSaved }: {
+  existing: Responder | null; areas: Area[]; partners: Partner[]; onClose: () => void; onSaved: (warnings: string[]) => void;
+}) {
+  const [v, setV] = useState({
+    type: existing?.type ?? "BIKE", code: existing?.code ?? "", area_id: existing ? String(existing.area_id) : "",
+    registration_no: existing?.registration_no ?? "", ambulance_level: existing?.ambulance_level ?? "",
+    operator: existing?.operator ?? "OWN", partner_id: existing?.partner_id ? String(existing.partner_id) : "",
+  });
+  const s = useSubmit(["code", "area_id", "registration_no", "ambulance_level", "operator", "partner_id", "type"]);
+  const set = (k: keyof typeof v) => (e: { target: { value: string } }) => setV({ ...v, [k]: e.target.value });
+  const amb = v.type === "AMBULANCE";
+  const save = async () => {
+    const common = { code: v.code, area_id: v.area_id ? Number(v.area_id) : undefined, registration_no: v.registration_no.trim() || null };
+    const ambFields = amb
+      ? { ambulance_level: v.ambulance_level || null, operator: v.operator, ...(v.operator === "PARTNER" && v.partner_id ? { partner_id: Number(v.partner_id) } : {}) } // OWN: the server clears the partner itself
+      : {};
+    const r = await s.run(() =>
+      existing
+        ? http.patch<{ warnings: string[] }>(`/admin/responders/${existing.id}`, { ...common, ...ambFields })
+        : http.post<{ warnings: string[] }>("/admin/responders", { type: v.type, ...common, ...ambFields }),
+    );
+    if (r) onSaved(r.warnings ?? []);
+  };
+  return (
+    <FormModal title={existing ? `Edit ${existing.code}` : "New vehicle"} onClose={onClose} onSubmit={save} submit={s}>
+      <div className="two">
+        <Field label="Type" error={s.fields.type}>
+          <select value={v.type} onChange={set("type")} disabled={!!existing}>
+            <option value="BIKE">Bike</option><option value="AMBULANCE">Ambulance</option>
+          </select>
+        </Field>
+        <Field label="Code" error={s.fields.code} hint="Letters, digits and '-', e.g. B-JAY-4 or AMB-09"><input value={v.code} onChange={set("code")} autoFocus /></Field>
+        <Field label="Area" error={s.fields.area_id}>
+          <select value={v.area_id} onChange={set("area_id")}>
+            <option value="">Choose…</option>
+            {areas.filter((a) => a.active || String(a.id) === v.area_id).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </select>
+        </Field>
+        <Field label="Registration number" error={s.fields.registration_no}><input value={v.registration_no} onChange={set("registration_no")} placeholder="KA-01-AB-1234" /></Field>
+      </div>
+      {amb && (
+        <div className="two">
+          <Field label="Level" error={s.fields.ambulance_level}>
+            <select value={v.ambulance_level} onChange={set("ambulance_level")}>
+              <option value="">Choose…</option><option value="BLS">BLS (basic life support)</option><option value="ALS">ALS (advanced life support)</option>
+            </select>
+          </Field>
+          <Field label="Operator" error={s.fields.operator}>
+            <select value={v.operator} onChange={set("operator")}><option value="OWN">Own fleet</option><option value="PARTNER">Partner</option></select>
+          </Field>
+          {v.operator === "PARTNER" && (
+            <Field label="Partner" error={s.fields.partner_id}>
+              <select value={v.partner_id} onChange={set("partner_id")}>
+                <option value="">Choose…</option>
+                {partners.filter((p) => p.active || String(p.id) === v.partner_id).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </Field>
+          )}
+        </div>
+      )}
+    </FormModal>
+  );
+}
+
+function Partners({ rows, fleet, onChanged, onWarnings }: { rows: Partner[]; fleet: Responder[]; onChanged: () => void; onWarnings: (w: string[]) => void }) {
+  const [search, setSearch] = useState("");
+  const [inactive, setInactive] = useState(false);
+  const [editing, setEditing] = useState<Partner | "new" | null>(null);
+  const shown = rows.filter((p) => (inactive || p.active) && matches(p.name, search));
+  return (
+    <>
+      <Toolbar search={search} onSearch={setSearch} showInactive={inactive} onShowInactive={setInactive}>
+        <button className="primary" onClick={() => setEditing("new")}>+ New partner</button>
+      </Toolbar>
+      <table className="table">
+        <thead><tr><th>Name</th><th>Contact</th><th>Ambulances</th><th>Status</th><th /></tr></thead>
+        <tbody>
+          {shown.map((p) => (
+            <tr key={p.id} className={p.active ? "" : "inactive"}>
+              <td>{p.name}</td><td>{p.contact ?? <span className="muted">–</span>}</td>
+              <td>{fleet.filter((r) => r.partner_id === p.id && r.active).length}</td>
+              <td><StatusPill active={p.active} /></td>
+              <td className="row-actions">
+                <button onClick={() => setEditing(p)}>Edit</button>
+                <ActiveToggle base="/admin/partners" row={p} noun="partner" onDone={onChanged} onWarnings={onWarnings} />
+              </td>
+            </tr>
+          ))}
+          {!shown.length && <tr><td colSpan={5} className="muted">Nothing to show.</td></tr>}
+        </tbody>
+      </table>
+      {editing && <PartnerForm existing={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); onChanged(); }} />}
+    </>
+  );
+}
+
+function PartnerForm({ existing, onClose, onSaved }: { existing: Partner | null; onClose: () => void; onSaved: () => void }) {
+  const [v, setV] = useState({ name: existing?.name ?? "", contact: existing?.contact ?? "" });
+  const s = useSubmit(["name", "contact"]);
+  const save = async () => {
+    const body = { name: v.name, contact: v.contact.trim() || null };
+    const r = await s.run(() => (existing ? http.patch(`/admin/partners/${existing.id}`, body) : http.post("/admin/partners", body)));
+    if (r) onSaved();
+  };
+  return (
+    <FormModal title={existing ? "Edit partner" : "New partner"} onClose={onClose} onSubmit={save} submit={s}>
+      <Field label="Name" error={s.fields.name}><input value={v.name} onChange={(e) => setV({ ...v, name: e.target.value })} autoFocus /></Field>
+      <Field label="Contact" error={s.fields.contact}><input value={v.contact} onChange={(e) => setV({ ...v, contact: e.target.value })} /></Field>
+    </FormModal>
+  );
+}

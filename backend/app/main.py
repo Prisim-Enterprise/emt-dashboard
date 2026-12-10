@@ -14,7 +14,8 @@ from pydantic import BaseModel, Field
 
 from . import auth, config
 from . import services as svc
-from .auth import User, current_user, require
+from .admin_api import router as admin_router
+from .auth import User, current_user, current_user_any, require
 from .config import CORS_ORIGINS
 from .db import init_db, reset_db
 from .permissions import Role
@@ -35,7 +36,11 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="EMT Central Dashboard API", version="0.2.0", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["*"], allow_headers=["*"])
+app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["*"], allow_headers=["*"], expose_headers=["X-Must-Change-Password"])
+# Register the admin routes directly on the app instead of include_router(): newer FastAPI keeps an included router
+# as one opaque entry, which would hide these routes from the route-coverage tests (every route must need a token).
+for _route in admin_router.routes:
+    app.router.add_api_route(_route.path, _route.endpoint, methods=sorted(_route.methods), status_code=_route.status_code, name=_route.name)
 
 
 @app.exception_handler(svc.NotFound)
@@ -81,6 +86,11 @@ async def push_case_and_released(before: dict, after: dict) -> dict:
 class LoginIn(BaseModel):
     username: str = Field(min_length=1, max_length=80)
     password: str = Field(min_length=1, max_length=256)
+
+
+class PasswordChangeIn(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=1, max_length=256)
 
 
 class SOSIn(BaseModel):
@@ -144,8 +154,14 @@ async def login(body: LoginIn, request: Request):
 
 
 @app.get("/api/me")
-async def me(user: User = Depends(current_user)):
-    return user.public()
+async def me(user: User = Depends(current_user_any)):
+    return user.public()  # works even while a temporary password is still to be changed
+
+
+@app.post("/api/me/password")
+async def change_my_password(body: PasswordChangeIn, request: Request, user: User = Depends(current_user_any)):
+    """Change your own password. Also the only way forward after an admin reset (must_change_password)."""
+    return await auth.change_password(user, body.current_password, body.new_password, request.client.host if request.client else None)
 
 
 # ---------------------------------------------------------------- master data
@@ -159,20 +175,28 @@ async def meta(_: User = Depends(current_user)):
     }
 
 
+def _inactive_allowed(user: User, include_inactive: bool) -> bool:
+    """Deactivated records are for the admin screens only; everyone else sees active ones."""
+    if include_inactive and not user.can("master.view"):
+        raise HTTPException(403, "Your role is not allowed to list deactivated records")
+    return include_inactive
+
+
 @app.get("/api/areas")
-async def areas(_: User = Depends(require("ops.view"))):
-    return svc.list_areas()
+async def areas(include_inactive: bool = False, user: User = Depends(require("ops.view"))):
+    return svc.list_areas(_inactive_allowed(user, include_inactive))
 
 
 @app.get("/api/hospitals")
-async def hospitals(_: User = Depends(require("hospitals.view"))):
-    return svc.list_hospitals()
+async def hospitals(include_inactive: bool = False, user: User = Depends(require("hospitals.view"))):
+    return svc.list_hospitals(_inactive_allowed(user, include_inactive))
 
 
 @app.get("/api/responders")
-async def responders(user: User = Depends(require("ops.view", "responders.view_self"))):
+async def responders(include_inactive: bool = False, user: User = Depends(require("ops.view", "responders.view_self"))):
+    inactive = _inactive_allowed(user, include_inactive)
     if user.can("ops.view"):
-        return svc.list_responders()
+        return svc.list_responders(inactive)
     return [svc.get_responder(user.responder_id)]  # a responder device sees only itself
 
 
@@ -308,7 +332,7 @@ async def ws(websocket: WebSocket, token: str | None = Query(default=None)):
         await websocket.close(code=WS_CLOSE_UNAUTHORIZED)
         return
     user, expires = found
-    if not user.can("cases.view"):
+    if not user.can("cases.view") or user.must_change_password:
         await websocket.accept()
         await websocket.close(code=WS_CLOSE_FORBIDDEN)
         return

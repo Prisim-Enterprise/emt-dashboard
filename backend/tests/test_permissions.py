@@ -1,5 +1,6 @@
 """Who may do what: the role-by-endpoint matrix, per-record rules for device accounts, and route coverage."""
 
+import re
 from dataclasses import dataclass
 from typing import Callable
 
@@ -16,6 +17,7 @@ from helpers import SOS, USERS, H, case_in_state, fresh_client, responder_ids
 R = Role
 EVERYONE = set(Role)
 STAFF_READERS = {R.ADMIN, R.DISPATCH, R.OPERATIONS, R.DOCTOR, R.AUDITOR}
+MASTER_VIEWERS = {R.ADMIN, R.DISPATCH, R.OPERATIONS, R.AUDITOR}  # master.view
 LOC = {"lat": 12.93, "lng": 77.58}
 
 
@@ -72,6 +74,43 @@ ROWS = [
     Row("POST another responder's status", "NEW", "POST", lambda x: f"/api/responders/{x['jay2']}/status",
         {"status": "OFFLINE"}, {R.ADMIN, R.DISPATCH}),
     Row("POST /dev/reset", "NEW", "POST", lambda x: "/api/dev/reset", None, {R.ADMIN}),
+    # ---- master data, rules, users (roadmap item 2)
+    Row("GET /divisions", "NEW", "GET", lambda x: "/api/divisions", None, MASTER_VIEWERS),
+    Row("GET /wards", "NEW", "GET", lambda x: "/api/wards", None, MASTER_VIEWERS),
+    Row("GET /specialties", "NEW", "GET", lambda x: "/api/specialties", None, MASTER_VIEWERS),
+    Row("GET /doctors", "NEW", "GET", lambda x: "/api/doctors", None, MASTER_VIEWERS),
+    Row("GET /partners", "NEW", "GET", lambda x: "/api/partners", None, MASTER_VIEWERS),
+    Row("GET /rules", "NEW", "GET", lambda x: "/api/rules", None, MASTER_VIEWERS),
+    Row("GET /alert-settings", "NEW", "GET", lambda x: "/api/alert-settings", None, MASTER_VIEWERS),
+    Row("GET /areas?include_inactive", "NEW", "GET", lambda x: "/api/areas?include_inactive=true", None, MASTER_VIEWERS),
+    Row("GET /hospitals?include_inactive", "NEW", "GET", lambda x: "/api/hospitals?include_inactive=true", None, MASTER_VIEWERS),
+    Row("GET /responders?include_inactive", "NEW", "GET", lambda x: "/api/responders?include_inactive=true", None, MASTER_VIEWERS),
+    Row("GET /admin/audit", "NEW", "GET", lambda x: "/api/admin/audit", None, {R.ADMIN, R.AUDITOR}),
+    Row("GET /admin/users", "NEW", "GET", lambda x: "/api/admin/users", None, {R.ADMIN}),
+    Row("POST /admin/divisions", "NEW", "POST", lambda x: "/api/admin/divisions", {"name": "Matrix"}, {R.ADMIN}),
+    Row("POST /admin/areas", "NEW", "POST", lambda x: "/api/admin/areas",
+        {"name": "Matrixville", "division_id": 1, "lat": 12.9, "lng": 77.6}, {R.ADMIN}),
+    Row("POST /admin/wards", "NEW", "POST", lambda x: "/api/admin/wards", {"area_id": 1, "name": "W", "number": 7}, {R.ADMIN}),
+    Row("POST /admin/specialties", "NEW", "POST", lambda x: "/api/admin/specialties", {"name": "Matrix"}, {R.ADMIN}),
+    Row("PATCH /admin/hospitals/{id}", "NEW", "PATCH", lambda x: "/api/admin/hospitals/1", {"beds_available": 5}, {R.ADMIN}),
+    Row("POST /admin/hospitals/{id}/deactivate", "NEW", "POST", lambda x: "/api/admin/hospitals/1/deactivate", None, {R.ADMIN}),
+    Row("POST /admin/doctors", "NEW", "POST", lambda x: "/api/admin/doctors",
+        {"name": "Dr M", "hospital_id": 1, "specialty_id": 1}, {R.ADMIN}),
+    Row("POST /admin/partners", "NEW", "POST", lambda x: "/api/admin/partners", {"name": "Matrix Partner"}, {R.ADMIN}),
+    Row("POST /admin/responders", "NEW", "POST", lambda x: "/api/admin/responders",
+        {"type": "BIKE", "code": "B-MX-1", "area_id": 1}, {R.ADMIN}),
+    Row("POST /admin/responders/{id}/deactivate", "NEW", "POST", lambda x: f"/api/admin/responders/{x['jay2']}/deactivate",
+        None, {R.ADMIN}),
+    Row("PUT /admin/rules/sla/{priority}", "NEW", "PUT", lambda x: "/api/admin/rules/sla/HIGH",
+        {"assign_min": 3, "on_scene_min": 9}, {R.ADMIN}),
+    Row("PUT /admin/rules/dispatch", "NEW", "PUT", lambda x: "/api/admin/rules/dispatch", {"accept_timeout_sec": 45}, {R.ADMIN}),
+    Row("PUT /admin/alert-settings/{type}", "NEW", "PUT", lambda x: "/api/admin/alert-settings/SLA_BREACH",
+        {"enabled": True, "roles": ["ADMIN"]}, {R.ADMIN}),
+    Row("POST /admin/users", "NEW", "POST", lambda x: "/api/admin/users",
+        {"username": "matrix.user", "display_name": "M", "role": "DOCTOR"}, {R.ADMIN}),
+    Row("PATCH /admin/users/{id}", "NEW", "PATCH", lambda x: "/api/admin/users/2", {"display_name": "Renamed"}, {R.ADMIN}),
+    Row("POST /admin/users/{id}/reset-password", "NEW", "POST", lambda x: "/api/admin/users/2/reset-password", None, {R.ADMIN}),
+    Row("POST /admin/users/{id}/deactivate", "NEW", "POST", lambda x: "/api/admin/users/2/deactivate", None, {R.ADMIN}),
 ]
 
 
@@ -114,7 +153,7 @@ def test_every_api_route_requires_a_token():
     for route in app.routes:
         if not isinstance(route, APIRoute) or not route.path.startswith("/api"):
             continue
-        path = route.path.replace("{case_id}", "1").replace("{responder_id}", "1")
+        path = re.sub(r"\{[^}]+\}", "1", route.path)
         for method in route.methods:
             if (method, route.path) in PUBLIC:
                 continue
@@ -278,3 +317,39 @@ def test_read_only_roles_cannot_change_anything():
     # Doctors see cases but not the fleet or stats; auditors see both.
     assert c.get("/api/responders", headers=H(c, "dr.rao")).status_code == 403
     assert c.get("/api/responders", headers=H(c, "auditor")).status_code == 200
+
+
+# ---------------------------------------------------------------- every admin route, not just the sampled ones
+
+def test_every_admin_write_route_is_admin_only_and_every_master_read_needs_master_view():
+    """The matrix above samples each kind of endpoint; this sweeps *all* routes so a new admin endpoint can't be
+    added without a guard. Writes under /api/admin: ADMIN only (audit read excepted). Master reads: master.view."""
+    c = fresh_client()
+    tokens = {role: H(c, username) for role, username in USERS.items()}
+    admin_routes = reads = 0
+    for route in app.routes:
+        if not isinstance(route, APIRoute) or not route.path.startswith("/api"):
+            continue
+        path = re.sub(r"\{[^}]+\}", "1", route.path)
+        for method in route.methods:
+            if route.path.startswith("/api/admin/") and not (method == "GET" and route.path == "/api/admin/audit"):
+                admin_routes += 1
+                for role, hdr in tokens.items():
+                    if role != R.ADMIN:
+                        r = c.request(method, path, json={}, headers=hdr)
+                        assert r.status_code == 403, f"{role.value} {method} {route.path} -> {r.status_code}"
+            elif method == "GET" and route.path in {"/api/divisions", "/api/wards", "/api/specialties", "/api/doctors",
+                                                    "/api/partners", "/api/rules", "/api/alert-settings"}:
+                reads += 1
+                for role, hdr in tokens.items():
+                    expect = 200 if role in MASTER_VIEWERS else 403
+                    assert c.get(path, headers=hdr).status_code == expect, f"{role.value} GET {route.path}"
+    assert admin_routes >= 40 and reads == 7  # guards against this test silently checking nothing
+
+
+def test_new_permissions_belong_to_the_intended_roles_only():
+    for permission in ("master.manage", "rules.manage", "users.manage"):
+        holders = {role for role in Role if permission in PERMISSIONS[role]}
+        assert holders == set(), f"{permission} must be reachable through ADMIN's '*' only, not granted to {holders}"
+    assert {role for role in Role if "master.view" in PERMISSIONS[role]} == MASTER_VIEWERS - {R.ADMIN}
+    assert {role for role in Role if "config.audit_view" in PERMISSIONS[role]} == {R.AUDITOR}

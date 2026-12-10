@@ -153,7 +153,7 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, onError,
             <h2>{c.code}</h2>
           </div>
           <div className="muted small">
-            {STATUS_LABEL[st]} · {c.area} · SOS {since(c.created_at, now)} ago · via {c.source === "CALL" ? "phone" : "app"}
+            {STATUS_LABEL[st]} · {c.area}{c.ward ? ` · ward ${c.ward_number} ${c.ward}` : ""} · SOS {since(c.created_at, now)} ago · via {c.source === "CALL" ? "phone" : "app"}
           </div>
         </div>
         <button className="icon" onClick={onClose} aria-label="Close">

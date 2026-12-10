@@ -92,7 +92,12 @@ export async function login(username: string, password: string): Promise<void> {
   if (res.status >= 500) throw new LoginError("The server is not responding. Try again shortly.", "network");
   if (!res.ok) throw new LoginError(typeof body.detail === "string" ? body.detail : `Sign-in failed (${res.status}).`);
 
-  const { access_token, expires_at, user } = body as { access_token: string; expires_at: string; user: Me };
+  const { access_token, expires_at, user, must_change_password } = body as {
+    access_token: string; expires_at: string; user: Me; must_change_password?: boolean;
+  };
+  // When a change is required the session still starts, but the app shows only the change-password screen
+  // (the server refuses every other call until it succeeds).
+  if (must_change_password) user.must_change_password = true;
   if (DEVICE_ROLES.includes(user.role)) {
     // The token is simply dropped; nothing is stored.
     throw new LoginError("This account is for the field app. It can't be used in the dashboard.", "field-app");
@@ -100,6 +105,21 @@ export async function login(username: string, password: string): Promise<void> {
   const session: Session = { token: access_token, expiresAt: Date.parse(expires_at), user };
   sessionStorage.setItem(KEY, JSON.stringify(session));
   set({ session, notice: null });
+}
+
+/** Replace the signed-in user's details (after a password change, say) without touching the token. */
+export function updateUser(user: Me): void {
+  if (!state.session) return;
+  const session = { ...state.session, user };
+  sessionStorage.setItem(KEY, JSON.stringify(session));
+  set({ session, notice: state.notice });
+}
+
+/** The server says this account must change its password: show the change-password screen. */
+export function markMustChangePassword(): void {
+  if (state.session && !state.session.user.must_change_password) {
+    updateUser({ ...state.session.user, must_change_password: true });
+  }
 }
 
 export function useSession(): State {

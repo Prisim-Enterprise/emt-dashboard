@@ -13,6 +13,7 @@ export interface Me {
   responder_id: number | null;
   hospital_id: number | null;
   actor: string;
+  must_change_password: boolean;
   permissions: string[];
 }
 
@@ -59,6 +60,8 @@ export interface Case {
   lat: number;
   lng: number;
   area: string | null;
+  ward: string | null;
+  ward_number: number | null;
   bike_id: number | null;
   bike_code: string | null;
   ambulance_id: number | null;
@@ -90,6 +93,14 @@ export interface Responder {
   stale: boolean;
   distance_km?: number;
   eta_min?: number;
+  // fleet details (admin)
+  active: number;
+  registration_no: string | null;
+  ambulance_level: "BLS" | "ALS" | null;
+  operator: "OWN" | "PARTNER";
+  partner_id: number | null;
+  partner: string | null;
+  area_id: number;
 }
 
 export interface Hospital {
@@ -99,13 +110,21 @@ export interface Hospital {
   lat: number;
   lng: number;
   beds_available: number;
-  specialties: string;
+  specialties: string; // comma separated, kept for the map popup
+  specialty_list: { id: number; name: string }[];
+  specialty_ids: number[];
+  area_id: number;
+  phone: string | null;
+  partner: number;
+  active: number;
 }
 
 export interface Area {
   id: number;
   name: string;
   division: string;
+  division_id: number;
+  active: number;
   lat: number;
   lng: number;
   bikes_available: number;
@@ -125,5 +144,37 @@ export interface Stats {
   bikes: Counts;
   ambulances: Counts;
   coverage_gaps: string[];
-  sla_targets: { assign_min: number; on_scene_min: number };
+  sla_targets: Record<Priority, { assign_min: number; on_scene_min: number }>; // per priority, from the rules table
+}
+
+// ---------------------------------------------------------------- master data (admin)
+
+export interface Division { id: number; name: string; active: number }
+export interface Ward {
+  id: number; area_id: number; name: string; number: number; active: number;
+  has_boundary: boolean; boundary: GeoJsonGeometry | null;
+}
+export interface GeoJsonGeometry { type: "Polygon" | "MultiPolygon"; coordinates: unknown }
+export interface Specialty { id: number; name: string; active: number }
+export interface Doctor {
+  id: number; name: string; hospital_id: number; specialty_id: number; phone: string | null; active: number;
+  hospital: string; specialty: string;
+}
+export interface Partner { id: number; name: string; contact: string | null; active: number }
+
+export interface Rules {
+  sla: Record<Priority, { assign_min: number; on_scene_min: number }>;
+  dispatch: { accept_timeout_sec: number; min_bikes_per_area: number };
+}
+export interface AlertSetting { alert_type: string; enabled: boolean; roles: string[] }
+
+export interface AdminUser {
+  id: number; username: string; display_name: string; role: Role; active: boolean;
+  responder_id: number | null; hospital_id: number | null; must_change_password: boolean;
+  created_at: string; last_login_at: string | null;
+}
+
+export interface AuditRow {
+  id: number; at: string; actor: string; entity: string; entity_id: string | null; action: string;
+  before: Record<string, unknown> | null; after: Record<string, unknown> | null;
 }

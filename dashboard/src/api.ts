@@ -1,10 +1,23 @@
-import { getToken, logout } from "./auth";
+import { getToken, logout, markMustChangePassword } from "./auth";
 import type { Area, Case, Hospital, Priority, Responder, Stats, Status } from "./types";
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(message: string, readonly status: number, readonly fields: Record<string, string> = {}) {
     super(message);
   }
+}
+
+/** FastAPI sends validation errors (422) as [{loc: ["body", "name"], msg}]. Map them to {field: message}. */
+function fieldErrors(detail: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (Array.isArray(detail)) {
+    for (const d of detail) {
+      const loc = Array.isArray(d?.loc) ? d.loc : [];
+      const field = String(loc[loc.length - 1] ?? "");
+      if (field && field !== "body" && !(field in out)) out[field] = String(d.msg ?? "Invalid value").replace(/^Value error, /, "");
+    }
+  }
+  return out;
 }
 
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -15,21 +28,35 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (res.status === 401) logout("Your session has ended or expired. Please sign in again.");
+  if (res.status === 403 && res.headers.get("X-Must-Change-Password")) markMustChangePassword(); // an admin reset it mid-session
   if (!res.ok) {
     let detail = res.statusText;
+    let fields: Record<string, string> = {};
     try {
       const j = await res.json();
-      detail = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail);
+      if (typeof j.detail === "string") detail = j.detail;
+      else {
+        fields = fieldErrors(j.detail);
+        detail = Object.entries(fields).map(([k, v]) => `${k}: ${v}`).join("; ") || JSON.stringify(j.detail);
+      }
     } catch {
       /* keep statusText */
     }
-    throw new ApiError(detail, res.status); // a 403 carries the server's own wording
+    throw new ApiError(detail, res.status, fields); // a 403 carries the server's own wording
   }
   return res.json() as Promise<T>;
 }
 
 const get = <T>(p: string) => req<T>("GET", p);
 const post = <T>(p: string, b: unknown = {}) => req<T>("POST", p, b);
+
+/** Plain verbs for the admin screens: paths are relative to /api. */
+export const http = {
+  get,
+  post,
+  patch: <T>(p: string, b: unknown) => req<T>("PATCH", p, b),
+  put: <T>(p: string, b: unknown) => req<T>("PUT", p, b),
+};
 
 export const api = {
   cases: () => get<Case[]>("/cases?scope=active"),
