@@ -167,11 +167,14 @@ class SlaRuleIn(BaseModel):
 class DispatchSettingsIn(BaseModel):
     accept_timeout_sec: int | None = Field(default=None, ge=5, le=3600)
     min_bikes_per_area: int | None = Field(default=None, ge=0, le=50)
+    auto_reassign: bool | None = None  # after an accept timeout, offer the case to the next nearest responder
 
 
 class AlertSettingIn(BaseModel):
     enabled: bool
     roles: list[STAFF] = Field(default_factory=list)
+    escalate_after_minutes: float | None = Field(default=None, gt=0, le=1440)  # left out = keep the stored value
+    escalate_to_roles: list[STAFF] | None = None
 
 
 class UserIn(BaseModel):
@@ -298,7 +301,9 @@ async def put_sla(priority: Literal["CRITICAL", "HIGH", "NORMAL"], body: SlaRule
 async def put_dispatch(body: DispatchSettingsIn, user: User = Depends(require("rules.manage"))):
     changes = body.model_dump(exclude_none=True)
     if not changes:
-        raise HTTPException(422, "Send accept_timeout_sec and/or min_bikes_per_area")
+        raise HTTPException(422, "Send accept_timeout_sec, min_bikes_per_area and/or auto_reassign")
+    if "auto_reassign" in changes:
+        changes["auto_reassign"] = 1 if changes["auto_reassign"] else 0  # stored as a number with the other settings
     row = master.set_dispatch_settings(changes, user.actor)
     await changed("dispatch_settings", "update")
     return row
@@ -306,7 +311,10 @@ async def put_dispatch(body: DispatchSettingsIn, user: User = Depends(require("r
 
 @router.put("/api/admin/alert-settings/{alert_type}")
 async def put_alert(alert_type: str, body: AlertSettingIn, user: User = Depends(require("rules.manage"))):
-    row = master.set_alert_setting(alert_type, body.enabled, list(body.roles), user.actor)
+    row = master.set_alert_setting(
+        alert_type, body.enabled, list(body.roles), user.actor,
+        body.escalate_after_minutes, None if body.escalate_to_roles is None else list(body.escalate_to_roles),
+    )
     await changed("alert_setting", "update", alert_type)
     return row
 

@@ -167,8 +167,10 @@ Data model (new and changed tables, see [backend/app/db.py](backend/app/db.py)):
 | `responders` | + `registration_no` (unique), `ambulance_level` (BLS/ALS), `operator` (OWN/PARTNER), `partner_id`, `active` |
 | `cases` | + `ward_id` (ward by polygon containment when wards have boundaries, otherwise nearest area centre) |
 | `sla_rules` | per priority: `assign_min`, `on_scene_min` (seeded from `config.py`) |
-| `settings` | `accept_timeout_sec`, `min_bikes_per_area` |
-| `alert_settings` | per alert type (`NEW_CRITICAL_SOS`, `SLA_BREACH`, `NO_RESPONDER_AVAILABLE`, `ACCEPT_TIMEOUT`): `enabled`, `roles`. Stored and served only; escalations (roadmap item 3) will use it |
+| `settings` | `accept_timeout_sec`, `min_bikes_per_area`, `auto_reassign` (1 = on) |
+| `alert_settings` | per alert type (`NEW_CRITICAL_SOS`, `ACCEPT_TIMEOUT`, `NO_RESPONDER_AVAILABLE`, `SLA_ASSIGN_BREACH`, `SLA_ON_SCENE_BREACH`): `enabled`, `roles`, `escalate_after_minutes`, `escalate_to_roles`. The old `SLA_BREACH` row is split into the two SLA types on upgrade |
+| `alerts` | `alert_type`, `case_id`, `stage`, `severity`, `message`, `roles` (who may see it now), `created_at`, `acknowledged_by/at`, `resolved_at`, `escalation_level`. Unique per (type, case, stage) |
+| `case_tried_responders` | responders that were offered a case and are not to be offered it again, with `reason`: `DECLINED` (the responder moved it back), `TIMED_OUT` (accept timeout) or `NO_ANSWER` (the dispatcher's "no answer: reassign", or any other move back from an assigned state). Automatic assignment skips them; candidate lists show `already_tried` and `tried_reason` |
 | `users` | + `must_change_password`, `password_changed_at` |
 | `config_audit` | `at`, `actor`, `entity`, `entity_id`, `action`, `before`, `after` |
 
@@ -201,6 +203,41 @@ The top bar shows only the views the signed-in role may open (`#/ops`, `#/admin/
 - **Audit log** (ADMIN, AUDITOR): filter by entity, user and date, with a before/after view per change.
 - **Operations** refreshes hospitals, vehicles and areas when an admin saves (WebSocket `config` message); "Ward boundaries" is an optional map layer.
 - **Passwords:** a temporary password forces a change screen before anything else; everyone has "Change password" in the user menu.
+
+## Escalations and alerts
+
+A background loop (`backend/app/escalation.py`, started in the app lifespan, every 5 s; `EMT_ESCALATION_INTERVAL_SEC`, 0 turns it off)
+does four things on every pass, as the actor `system:escalation`:
+
+1. **Accept timeout.** A case in `BIKE_ASSIGNED` / `AMBULANCE_ASSIGNED` for longer than the accept timeout (Rules page, default 60 s)
+   goes back to `TRIAGED` / `AMBULANCE_REQUESTED` through `services._move`, the responder is released and remembered as *tried* for that case.
+   If **auto reassign** is on (default), the next nearest available responder that has not been tried is assigned. Manual candidate lists
+   mark tried responders (`already_tried`); an assignment with no `responder_id` never picks one.
+2. **Alerts** (only for types enabled in the alert settings, sent to their configured roles, one per type, case and stage):
+   `NEW_CRITICAL_SOS` (critical case still waiting for a dispatcher), `ACCEPT_TIMEOUT`, `NO_RESPONDER_AVAILABLE` (nobody untried is free for a waiting
+   case), `SLA_ASSIGN_BREACH`, `SLA_ON_SCENE_BREACH`.
+3. **Auto-resolve** when the condition clears (critical case assigned, responder accepted, a responder is free again, the SLA step reached, the case closed).
+4. **Escalation.** An alert not acknowledged within `escalate_after_minutes` gets `escalate_to_roles` added and its `escalation_level` raised to 1 (once).
+
+| Who | Endpoint | What |
+|---|---|---|
+| Staff with `alerts.view` | `GET /api/alerts` | Open alerts addressed to your role |
+| Staff with `alerts.view` | `GET /api/cases/{id}/alerts` | Every alert of a case, resolved ones too |
+| Dispatch, operations, admin (`alerts.ack`), only if your role is a recipient | `POST /api/alerts/{id}/acknowledge` | Acknowledge (idempotent; the actor is your login) |
+| Admin, dispatch (`cases.assign`) | `POST /api/cases/{id}/reassign` | "No answer: reassign": record the assigned responder as `NO_ANSWER`, release them, offer the case to the next nearest untried one |
+| Admin, dev only | `POST /api/dev/escalation/run` `{"advance_sec": 90}` | Run one pass now with the clock moved forward (tests and demos) |
+
+The WebSocket message `{"type": "alert", "event": "created|updated|resolved", "alert": {...}}` is sent only to clients whose role is a recipient.
+
+Tests never sleep: the pass takes an injectable clock (`run_once(now)`, or `advance_sec` over HTTP), and everything it writes is stamped with that clock.
+
+**Production needs a single-worker lock.** The loop runs inside the API process. With more than one worker or instance every copy would run it
+(duplicate reassignments are prevented by the database, but they would still race). Before scaling out, run it in one process only,
+for example behind a PostgreSQL advisory lock or as its own worker.
+
+The dashboard shows a bell with the unread count and a panel (most severe, newest first; acknowledge, open the case), a toast for critical alerts and
+escalations, an alarm sound for a new critical SOS (with a mute toggle; browsers allow sound only after your first click on the page), an alert badge on case cards,
+and the alert history inside the case timeline. The simulator's `--ignore-rate 0.3` makes responders sometimes never answer, to exercise the timeout.
 
 ## API contract for the other apps
 

@@ -4,7 +4,9 @@ Run (dev):  $env:EMT_ENV = "dev"; .venv\\Scripts\\python.exe -m uvicorn app.main
 Docs: http://127.0.0.1:8000/docs   (use "Authorize" with the token from POST /api/auth/login)
 """
 
+import asyncio
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
@@ -12,7 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import auth, config
+from . import auth, config, escalation
 from . import services as svc
 from .admin_api import router as admin_router
 from .auth import User, current_user, current_user_any, require
@@ -32,7 +34,12 @@ LNG = dict(ge=77.30, le=77.90)
 async def lifespan(_: FastAPI):
     jwt_secret()  # fail at startup, not at the first login, if the secret is missing or weak
     init_db()
-    yield
+    task = asyncio.create_task(escalation.loop(config.ESCALATION_INTERVAL_SEC)) if config.ESCALATION_INTERVAL_SEC > 0 else None
+    try:
+        yield
+    finally:
+        if task:
+            task.cancel()
 
 
 app = FastAPI(title="EMT Central Dashboard API", version="0.2.0", lifespan=lifespan)
@@ -240,17 +247,28 @@ async def create_case(body: SOSIn, user: User = Depends(require("cases.create", 
     # The user app may only raise an app SOS; phone calls and a preset priority belong to the call-taker.
     if not user.can("cases.create_call") and (body.source != "APP" or body.priority is not None):
         raise HTTPException(403, "Your role may only create app SOS cases, without a priority")
-    return await push_case(svc.create_case(body.model_dump(), user.actor))
+    created = await push_case(svc.create_case(body.model_dump(), user.actor))
+    await escalation.tick()  # a critical SOS alerts at once, not at the next pass
+    return created
 
 
 @app.post("/api/cases/{case_id}/triage")
 async def triage(case_id: int, body: TriageIn, user: User = Depends(require("cases.triage"))):
-    return await push_case(svc.triage(case_id, body.priority, user.actor, body.note))
+    done = await push_case(svc.triage(case_id, body.priority, user.actor, body.note))
+    await escalation.tick()
+    return done
 
 
 @app.post("/api/cases/{case_id}/assign-bike")
 async def assign_bike(case_id: int, body: AssignIn, user: User = Depends(require("cases.assign"))):
     return await push_case(svc.assign_bike(case_id, body.responder_id, user.actor))
+
+
+@app.post("/api/cases/{case_id}/reassign")
+async def reassign(case_id: int, user: User = Depends(require("cases.assign"))):
+    """No answer from the assigned responder: record them as tried and offer the case to the next nearest."""
+    before = svc.get_case(case_id, include_events=False)
+    return await push_case_and_released(before, svc.reassign(case_id, user.actor))
 
 
 @app.post("/api/cases/{case_id}/request-ambulance")
@@ -286,6 +304,34 @@ async def transition(
     return await push_case_and_released(before, svc.transition(case_id, body.to, user.actor, body.note))
 
 
+# ---------------------------------------------------------------- alerts
+
+@app.get("/api/alerts")
+async def my_alerts(user: User = Depends(require("alerts.view"))):
+    """The open alerts addressed to your role (unresolved, acknowledged or not)."""
+    return svc.alerts_for_user(user.role.value)
+
+
+@app.get("/api/cases/{case_id}/alerts")
+async def case_alerts(case_id: int, user: User = Depends(require("alerts.view"))):
+    """Every alert ever raised for a case, resolved ones included: the alert history shown next to the timeline."""
+    if not user.can("cases.view"):
+        raise HTTPException(403, "Your role is not allowed to see this case")
+    svc.get_case(case_id, include_events=False)  # 404 for an unknown case
+    return svc.alerts_for_case(case_id)
+
+
+@app.post("/api/alerts/{alert_id}/acknowledge")
+async def acknowledge_alert(alert_id: int, user: User = Depends(require("alerts.ack"))):
+    alert = svc.get_alert(alert_id)
+    if user.role.value not in alert["roles"]:
+        raise HTTPException(403, "This alert was not sent to your role")
+    alert, changed = svc.acknowledge_alert(alert_id, user.actor)  # the audit actor is always the login
+    if changed:
+        await hub.broadcast({"type": "alert", "event": "updated", "alert": alert}, roles=alert["roles"])
+    return alert
+
+
 # ---------------------------------------------------------------- responders (field apps)
 
 @app.post("/api/responders/{responder_id}/location")
@@ -319,6 +365,19 @@ async def dev_reset(_: User = Depends(require("dev.reset"))):
     return {"ok": True}
 
 
+class EscalationRunIn(BaseModel):
+    advance_sec: float = Field(default=0, ge=0, le=86400)  # pretend this much time has passed
+
+
+@app.post("/api/dev/escalation/run")
+async def dev_run_escalation(body: EscalationRunIn, _: User = Depends(require("dev.reset"))):
+    """Run one escalation pass now, with the clock moved forward. Dev only: lets tests and demos skip the waiting."""
+    if not config.is_dev():
+        raise HTTPException(404, "Not found")
+    changes = await escalation.tick(datetime.now(timezone.utc) + timedelta(seconds=body.advance_sec))
+    return {"cases": sorted(changes.cases), "alerts": [{"event": e, "id": a["id"], "type": a["alert_type"]} for e, a in changes.alerts]}
+
+
 # ---------------------------------------------------------------- live updates
 
 @app.websocket("/ws")
@@ -336,7 +395,7 @@ async def ws(websocket: WebSocket, token: str | None = Query(default=None)):
         await websocket.accept()
         await websocket.close(code=WS_CLOSE_FORBIDDEN)
         return
-    await hub.connect(websocket, user.can, expires)
+    await hub.connect(websocket, user.can, expires, user.role.value)
     try:
         while True:
             await websocket.receive_text()  # keep-alive; clients don't send commands here

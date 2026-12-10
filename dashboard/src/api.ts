@@ -1,5 +1,5 @@
 import { getToken, logout, markMustChangePassword } from "./auth";
-import type { Area, Case, Hospital, Priority, Responder, Stats, Status } from "./types";
+import type { AlertItem, Area, Case, Hospital, Priority, Responder, Stats, Status } from "./types";
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly fields: Record<string, string> = {}) {
@@ -62,6 +62,9 @@ export const api = {
   cases: () => get<Case[]>("/cases?scope=active"),
   case: (id: number) => get<Case>(`/cases/${id}`),
   candidates: (id: number, type: "BIKE" | "AMBULANCE") => get<Responder[]>(`/cases/${id}/candidates?type=${type}`),
+  alerts: () => get<AlertItem[]>("/alerts"),
+  caseAlerts: (id: number) => get<AlertItem[]>(`/cases/${id}/alerts`),
+  ackAlert: (id: number) => post<AlertItem>(`/alerts/${id}/acknowledge`),
   responders: () => get<Responder[]>("/responders"),
   hospitals: () => get<Hospital[]>("/hospitals"),
   areas: () => get<Area[]>("/areas"),
@@ -72,6 +75,7 @@ export const api = {
     source: "CALL" | "APP"; priority?: Priority;
   }) => post<Case>("/cases", b),
   triage: (id: number, priority: Priority) => post<Case>(`/cases/${id}/triage`, { priority }),
+  reassign: (id: number) => post<Case>(`/cases/${id}/reassign`),
   assignBike: (id: number, responder_id?: number) => post<Case>(`/cases/${id}/assign-bike`, { responder_id }),
   requestAmbulance: (id: number) => post<Case>(`/cases/${id}/request-ambulance`),
   assignAmbulance: (id: number, responder_id?: number, hospital_id?: number) =>

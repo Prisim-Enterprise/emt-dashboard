@@ -3,7 +3,7 @@ import { http } from "../api";
 import { can } from "../auth";
 import type { Live } from "../useLive";
 import { useNow } from "../useLive";
-import type { Me, Ward } from "../types";
+import type { AlertItem, Me, Ward } from "../types";
 import { CaseDetail } from "./CaseDetail";
 import { CaseQueue } from "./CaseQueue";
 import { MapView } from "./MapView";
@@ -13,9 +13,19 @@ import { KpiBar } from "./TopBar";
 
 
 /** Today's dispatch screen: queue, map, case detail. The live data comes from the shell, so it survives view changes. */
-export function OperationsView({ user, live, notify }: { user: Me; live: Live; notify: (msg: string) => void }) {
+interface Props {
+  user: Me;
+  live: Live;
+  notify: (msg: string) => void;
+  /** The selected case lives in the shell, so an alert anywhere can open it. */
+  selectedId: number | null;
+  onSelect: (id: number | null) => void;
+  canAck: boolean;
+  onAck: (id: number) => Promise<void>;
+}
+
+export function OperationsView({ user, live, notify, selectedId, onSelect: setSelectedId, canAck, onAck }: Props) {
   const now = useNow();
-  const [selectedId, setSelectedId] = useState<number | null>(null);
   const [picking, setPicking] = useState(false);
   const [callPoint, setCallPoint] = useState<{ lat: number; lng: number } | null>(null);
   const [showWards, setShowWards] = useState(false);
@@ -35,13 +45,17 @@ export function OperationsView({ user, live, notify }: { user: Me; live: Live; n
   }, [showWards, canWards, live.configVersion]);
 
   const selected = selectedId != null ? live.cases.get(selectedId) ?? null : null;
+  const alertsByCase = new Map<number, AlertItem[]>();
+  for (const a of live.alerts.values()) {
+    if (a.case_id != null) alertsByCase.set(a.case_id, [...(alertsByCase.get(a.case_id) ?? []), a]);
+  }
 
   return (
     <>
       <KpiBar stats={live.stats} onNewCall={canCall ? () => { setPicking(true); setSelectedId(null); } : undefined} />
       <div className="main">
         <CaseQueue
-          cases={[...live.cases.values()]} areas={live.areas} selectedId={selectedId} onSelect={setSelectedId} now={now} actionable={canTriage}
+          cases={[...live.cases.values()]} areas={live.areas} selectedId={selectedId} onSelect={setSelectedId} now={now} actionable={canTriage} alertsByCase={alertsByCase}
         />
         <div className="map-wrap">
           {picking && (
@@ -64,6 +78,7 @@ export function OperationsView({ user, live, notify }: { user: Me; live: Live; n
         {selected ? (
           <CaseDetail
             key={selected.id} user={user} summary={selected} lastUpdate={live.lastCaseUpdate} hospitals={live.hospitals} now={now}
+            alerts={alertsByCase.get(selected.id) ?? []} alertsVersion={live.alerts} canAck={canAck} onAck={onAck}
             onError={notify} onClose={() => setSelectedId(null)}
           />
         ) : (

@@ -523,27 +523,45 @@ def set_dispatch_settings(changes: dict, actor: str) -> dict:
 
 def list_alert_settings() -> list[dict]:
     return [
-        {"alert_type": r["alert_type"], "enabled": bool(r["enabled"]), "roles": json.loads(r["roles"])}
+        {
+            "alert_type": r["alert_type"], "enabled": bool(r["enabled"]), "roles": json.loads(r["roles"]),
+            "escalate_after_minutes": r["escalate_after_minutes"], "escalate_to_roles": json.loads(r["escalate_to_roles"]),
+        }
         for r in _all("SELECT * FROM alert_settings ORDER BY alert_type")
     ]
 
 
-def set_alert_setting(alert_type: str, enabled: bool, roles: list[str], actor: str) -> dict:
-    if alert_type not in ALERT_DEFAULTS:
-        raise NotFound(f"Unknown alert type '{alert_type}'")
+def _staff_roles(roles: list[str], what: str) -> list[str]:
     allowed = {r.value for r in STAFF_ROLES}
     unknown = sorted(set(roles) - allowed)
     if unknown:
-        raise BadRequest(f"Alerts go to staff roles only; not allowed: {', '.join(unknown)}")
-    roles = sorted(set(roles))
+        raise BadRequest(f"{what} go to staff roles only; not allowed: {', '.join(unknown)}")
+    return sorted(set(roles))
+
+
+def set_alert_setting(
+    alert_type: str, enabled: bool, roles: list[str], actor: str,
+    escalate_after_minutes: float | None = None, escalate_to_roles: list[str] | None = None,
+) -> dict:
+    """Edit one alert type. The escalation fields are optional: left out, they keep their stored value."""
+    if alert_type not in ALERT_DEFAULTS:
+        raise NotFound(f"Unknown alert type '{alert_type}'")
+    roles = _staff_roles(roles, "Alerts")
     if enabled and not roles:
         raise BadRequest("An enabled alert needs at least one role to receive it")
     before = next(a for a in list_alert_settings() if a["alert_type"] == alert_type)
+    minutes = before["escalate_after_minutes"] if escalate_after_minutes is None else escalate_after_minutes
+    esc_roles = before["escalate_to_roles"] if escalate_to_roles is None else _staff_roles(escalate_to_roles, "Escalations")
     with _tx():
         conn().execute(
-            "UPDATE alert_settings SET enabled = ?, roles = ? WHERE alert_type = ?", (int(enabled), json.dumps(roles), alert_type)
+            "UPDATE alert_settings SET enabled = ?, roles = ?, escalate_after_minutes = ?, escalate_to_roles = ? "
+            "WHERE alert_type = ?",
+            (int(enabled), json.dumps(roles), minutes, json.dumps(esc_roles), alert_type),
         )
-        after = {"alert_type": alert_type, "enabled": enabled, "roles": roles}
+        after = {
+            "alert_type": alert_type, "enabled": enabled, "roles": roles,
+            "escalate_after_minutes": minutes, "escalate_to_roles": esc_roles,
+        }
         if after != before:
             audit(actor, "alert_setting", alert_type, "update", before, after)
     return after

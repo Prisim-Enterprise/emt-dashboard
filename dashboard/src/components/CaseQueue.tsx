@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { liveSla } from "../flow";
 import { PRIORITY_RANK, STATUS_LABEL, since } from "../format";
-import type { Area, Case } from "../types";
+import type { AlertItem, Area, Case } from "../types";
 
 interface Props {
   cases: Case[];
@@ -11,9 +11,11 @@ interface Props {
   now: number;
   /** True for users who dispatch: only they get the "needs action" highlighting and filter. */
   actionable: boolean;
+  /** Open alerts per case id, for the badge on each card. */
+  alertsByCase?: Map<number, AlertItem[]>;
 }
 
-export function CaseQueue({ cases, areas, selectedId, onSelect, now, actionable }: Props) {
+export function CaseQueue({ cases, areas, selectedId, onSelect, now, actionable, alertsByCase }: Props) {
   const [onlyAction, setOnlyAction] = useState(false);
   const needsAction = (c: Case) => actionable && c.needs_dispatcher;
   const sorted = [...cases]
@@ -51,6 +53,12 @@ export function CaseQueue({ cases, areas, selectedId, onSelect, now, actionable 
               <div className="row">
                 <span className={`prio ${c.priority}`}>{c.priority}</span>
                 <span className="code">{c.code}</span>
+                {(() => {
+                  const open = alertsByCase?.get(c.id) ?? [];
+                  if (!open.length) return null;
+                  const crit = open.some((a) => a.severity === "CRITICAL");
+                  return <span className={`alert-badge ${crit ? "crit" : ""}`} title={open.map((a) => a.message).join("\n")}>⚠ {open.length}</span>;
+                })()}
                 <span className={`timer ${breached ? "bad" : ""}`} title="Time since SOS">
                   {since(c.created_at, now)}
                 </span>

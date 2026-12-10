@@ -134,7 +134,37 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE TABLE IF NOT EXISTS alert_settings (
     alert_type TEXT PRIMARY KEY,
     enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
-    roles TEXT NOT NULL
+    roles TEXT NOT NULL,
+    escalate_after_minutes REAL NOT NULL DEFAULT 2 CHECK (escalate_after_minutes > 0),
+    escalate_to_roles TEXT NOT NULL DEFAULT '["OPERATIONS","ADMIN"]'
+);
+-- Alerts raised by the escalation loop. roles = who may see it now (grows when it escalates). One alert per
+-- (type, case, stage): the unique index is what keeps the loop from raising the same alert on every pass.
+CREATE TABLE IF NOT EXISTS alerts (
+    id INTEGER PRIMARY KEY,
+    alert_type TEXT NOT NULL,
+    case_id INTEGER REFERENCES cases(id),
+    stage INTEGER NOT NULL DEFAULT 0,
+    severity TEXT NOT NULL CHECK (severity IN ('INFO', 'WARNING', 'CRITICAL')),
+    message TEXT NOT NULL,
+    roles TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    acknowledged_by TEXT,
+    acknowledged_at TEXT,
+    resolved_at TEXT,
+    escalation_level INTEGER NOT NULL DEFAULT 0,
+    escalated_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_alerts_key ON alerts(alert_type, case_id, stage) WHERE case_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_alerts_open ON alerts(resolved_at, created_at);
+-- Responders that were offered a case and did not take it (a timeout). Auto-assignment skips them for this case.
+CREATE TABLE IF NOT EXISTS case_tried_responders (
+    id INTEGER PRIMARY KEY,
+    case_id INTEGER NOT NULL REFERENCES cases(id),
+    responder_id INTEGER NOT NULL REFERENCES responders(id),
+    reason TEXT NOT NULL,
+    at TEXT NOT NULL,
+    UNIQUE (case_id, responder_id)
 );
 -- Every admin change to master data, rules and users. before / after are JSON; never passwords or hashes.
 -- No foreign keys: the log must outlive the rows it describes.
@@ -219,9 +249,28 @@ BIKES_PER_AREA = 3
 AMBULANCE_AREAS = ["Jayanagar", "Koramangala", "Indiranagar", "Whitefield", "Hebbal", "Malleshwaram", "Electronic City", "Yelahanka"]
 
 
+_clock_override: datetime | None = None
+
+
+class clock_override:
+    """Make now_iso() return a fixed instant while the block runs. The escalation pass uses it so that everything it
+    writes is stamped with the pass's own (possibly injected) clock. Only for synchronous code on the event loop."""
+
+    def __init__(self, at: datetime) -> None:
+        self.at = at
+
+    def __enter__(self) -> None:
+        global _clock_override
+        _clock_override = self.at
+
+    def __exit__(self, *_) -> None:
+        global _clock_override
+        _clock_override = None
+
+
 def now_iso() -> str:
     # Milliseconds, so clients can tell apart two updates in the same second.
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+    return (_clock_override or datetime.now(timezone.utc)).isoformat(timespec="milliseconds")
 
 
 def parse_iso(value: str) -> datetime:
@@ -263,7 +312,7 @@ def reset_db() -> None:
     # describes the demo rows being wiped, and their ids restart from 1 (dev only; production has no reset).
     c.execute("PRAGMA foreign_keys = OFF")
     c.executescript(
-        "DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
+        "DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
         "DROP TABLE IF EXISTS cases; DROP TABLE IF EXISTS doctors; DROP TABLE IF EXISTS hospital_specialties;"
         "DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS specialties; DROP TABLE IF EXISTS ambulance_partners;"
         "DROP TABLE IF EXISTS wards; DROP TABLE IF EXISTS areas; DROP TABLE IF EXISTS divisions;"
@@ -316,6 +365,19 @@ def migrate(c: sqlite3.Connection) -> None:
         _add_column(c, "responders", "partner_id", "INTEGER REFERENCES ambulance_partners(id)")
         _add_column(c, "responders", "active", "INTEGER NOT NULL DEFAULT 1")
         _add_column(c, "cases", "ward_id", "INTEGER REFERENCES wards(id)")
+        c.execute("UPDATE case_tried_responders SET reason = 'TIMED_OUT' WHERE reason = 'ACCEPT_TIMEOUT'")
+        _add_column(c, "alert_settings", "escalate_after_minutes", "REAL NOT NULL DEFAULT 2")
+        _add_column(c, "alert_settings", "escalate_to_roles", "TEXT NOT NULL DEFAULT '[\"OPERATIONS\",\"ADMIN\"]'")
+        # SLA_BREACH became two alert types (assignment and on-scene): the new rows inherit its settings.
+        old = c.execute("SELECT * FROM alert_settings WHERE alert_type = 'SLA_BREACH'").fetchone()
+        if old:
+            for t in ("SLA_ASSIGN_BREACH", "SLA_ON_SCENE_BREACH"):
+                c.execute(
+                    "INSERT OR IGNORE INTO alert_settings (alert_type, enabled, roles, escalate_after_minutes, escalate_to_roles) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (t, old["enabled"], old["roles"], old["escalate_after_minutes"], old["escalate_to_roles"]),
+                )
+            c.execute("DELETE FROM alert_settings WHERE alert_type = 'SLA_BREACH'")
         _add_column(c, "users", "must_change_password", "INTEGER NOT NULL DEFAULT 0")
         _add_column(c, "users", "password_changed_at", "TEXT")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_responders_registration ON responders(registration_no) WHERE registration_no IS NOT NULL")
@@ -326,13 +388,17 @@ def migrate(c: sqlite3.Connection) -> None:
         raise
 
 
-# Alert types and who gets them by default. Item 3 (escalations) reads these; nothing sends alerts yet.
+# Alert types and who gets them by default (placeholders until operations confirms them).
 ALERT_DEFAULTS = {
     "NEW_CRITICAL_SOS": ["DISPATCH", "OPERATIONS"],
-    "SLA_BREACH": ["DISPATCH", "OPERATIONS"],
-    "NO_RESPONDER_AVAILABLE": ["DISPATCH"],
     "ACCEPT_TIMEOUT": ["DISPATCH"],
+    "NO_RESPONDER_AVAILABLE": ["DISPATCH", "OPERATIONS"],
+    "SLA_ASSIGN_BREACH": ["DISPATCH", "OPERATIONS"],
+    "SLA_ON_SCENE_BREACH": ["DISPATCH", "OPERATIONS"],
 }
+# Escalation placeholders: an alert nobody acknowledges within this many minutes is also sent to these roles.
+ESCALATE_AFTER_MIN = 2
+ESCALATE_TO = ["OPERATIONS", "ADMIN"]
 
 
 def seed_rules(c: sqlite3.Connection) -> None:
@@ -345,12 +411,17 @@ def seed_rules(c: sqlite3.Connection) -> None:
             "INSERT OR IGNORE INTO sla_rules (priority, assign_min, on_scene_min) VALUES (?, ?, ?)",
             (priority, config.SLA_ASSIGN_MIN, config.SLA_ON_SCENE_MIN),
         )
-    for key, value in (("accept_timeout_sec", config.ACCEPT_TIMEOUT_SEC), ("min_bikes_per_area", config.MIN_BIKES_PER_AREA)):
+    for key, value in (
+        ("accept_timeout_sec", config.ACCEPT_TIMEOUT_SEC),
+        ("min_bikes_per_area", config.MIN_BIKES_PER_AREA),
+        ("auto_reassign", 1),  # after an accept timeout, offer the case to the next nearest responder
+    ):
         c.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (key, value))
     for alert_type, roles in ALERT_DEFAULTS.items():
         c.execute(
-            "INSERT OR IGNORE INTO alert_settings (alert_type, enabled, roles) VALUES (?, 1, ?)",
-            (alert_type, json.dumps(roles)),
+            "INSERT OR IGNORE INTO alert_settings (alert_type, enabled, roles, escalate_after_minutes, escalate_to_roles) "
+            "VALUES (?, 1, ?, ?, ?)",
+            (alert_type, json.dumps(roles), ESCALATE_AFTER_MIN, json.dumps(ESCALATE_TO)),
         )
     c.execute("COMMIT")
 

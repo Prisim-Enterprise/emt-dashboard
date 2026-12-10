@@ -40,6 +40,9 @@ def is_dev() -> bool:
 JWT_SECRET_FILE = Path(__file__).resolve().parent.parent / ".jwt_secret"  # dev only; git-ignored
 TOKEN_TTL_HOURS = 12
 
+# How often the escalation loop runs (seconds). 0 turns it off (tests drive it by hand).
+ESCALATION_INTERVAL_SEC = float(os.environ.get("EMT_ESCALATION_INTERVAL_SEC", 5))
+
 MIN_PASSWORD_LEN = 12  # new passwords (CLI, password change)
 USERNAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{2,79}$"
 

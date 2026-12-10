@@ -3,7 +3,8 @@ import { api } from "../api";
 import { liveSla, overrideTargets } from "../flow";
 import { STATUS_LABEL, actorLabel, clock, since } from "../format";
 import { can, canMoveTo } from "../auth";
-import type { Case, Hospital, Me, Priority, Responder, Status } from "../types";
+import { ALERT_LABEL } from "../alerts";
+import type { AlertItem, Case, Hospital, Me, Priority, Responder, Status } from "../types";
 
 interface Props {
   user: Me;
@@ -11,6 +12,11 @@ interface Props {
   lastUpdate: Case | null;
   hospitals: Hospital[];
   now: number;
+  /** Open alerts for this case (from the live feed) and the whole open set, which changes whenever one does. */
+  alerts: AlertItem[];
+  alertsVersion: unknown;
+  canAck: boolean;
+  onAck: (id: number) => Promise<void>;
   onError: (msg: string) => void;
   onClose: () => void;
 }
@@ -31,6 +37,8 @@ function SlaBar({ label, value, target, done, breached }: { label: string; value
     </div>
   );
 }
+
+const TRIED_REASON: Record<string, string> = { DECLINED: "declined", TIMED_OUT: "timed out", NO_ANSWER: "no answer" };
 
 function Candidates({ caseId, type, onAssign }: { caseId: number; type: "BIKE" | "AMBULANCE"; onAssign: (r?: Responder) => void }) {
   const [list, setList] = useState<Responder[] | null>(null);
@@ -55,6 +63,7 @@ function Candidates({ caseId, type, onAssign }: { caseId: number; type: "BIKE" |
           <span>
             <b>{r.code}</b> <span className="muted">{r.area}</span>
             {r.stale && <span className="warn"> · GPS stale</span>}
+            {r.already_tried && <span className="tried"> · already tried: {TRIED_REASON[r.tried_reason ?? ""] ?? "did not accept"}</span>}
           </span>
           <span className="muted">
             {r.distance_km} km · ~{r.eta_min} min
@@ -68,16 +77,34 @@ function Candidates({ caseId, type, onAssign }: { caseId: number; type: "BIKE" |
   );
 }
 
+type TimelineItem =
+  | { kind: "event"; at: string; event: NonNullable<Case["events"]>[number] }
+  | { kind: "alert"; at: string; key: string; title: string; note?: string };
+
+/** Status changes and the case's alerts (raised, escalated, acknowledged, resolved) in one time-ordered list. */
+function timeline(c: Case, history: AlertItem[]): TimelineItem[] {
+  const items: TimelineItem[] = (c.events ?? []).map((event) => ({ kind: "event", at: event.at, event }));
+  for (const a of history) {
+    const label = ALERT_LABEL[a.alert_type] ?? a.alert_type;
+    items.push({ kind: "alert", at: a.created_at, key: `a${a.id}`, title: `Alert: ${label}`, note: a.message });
+    if (a.escalated_at) items.push({ kind: "alert", at: a.escalated_at, key: `a${a.id}x`, title: `Escalated: ${label}`, note: `Also sent to ${a.roles.join(", ")}` });
+    if (a.acknowledged_at) items.push({ kind: "alert", at: a.acknowledged_at, key: `a${a.id}k`, title: `Acknowledged: ${label}`, note: actorLabel(a.acknowledged_by ?? "") });
+    if (a.resolved_at) items.push({ kind: "alert", at: a.resolved_at, key: `a${a.id}r`, title: `Resolved: ${label}` });
+  }
+  return items.sort((x, y) => x.at.localeCompare(y.at));
+}
+
 /** Keep whichever copy is newer, so a slow fetch can't overwrite a fresher live update. */
 function newer(prev: Case, next: Case): Case {
   return next.updated_at >= prev.updated_at ? next : prev;
 }
 
-export function CaseDetail({ user, summary, lastUpdate, hospitals, now, onError, onClose }: Props) {
+export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, alertsVersion, canAck, onAck, onError, onClose }: Props) {
   const [detail, setDetail] = useState<Case>(summary);
   const [busy, setBusy] = useState(false);
   const [hospitalId, setHospitalId] = useState<number | "">(summary.hospital_id ?? "");
   const [note, setNote] = useState("");
+  const [history, setHistory] = useState<AlertItem[]>([]);
 
   // Live summary (from the WebSocket) wins when it's newer; the timeline comes from the fetched detail.
   const c: Case = summary.updated_at > detail.updated_at ? { ...summary, events: detail.events } : detail;
@@ -90,6 +117,13 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, onError,
   useEffect(() => {
     if (lastUpdate?.id === summary.id) reload();
   }, [lastUpdate, summary.id, reload]);
+  // The case's alert history (resolved ones too), refreshed whenever the live set of alerts changes.
+  useEffect(() => {
+    if (!can(user, "alerts.view")) return;
+    let on = true;
+    api.caseAlerts(summary.id).then((h) => on && setHistory(h)).catch(() => undefined);
+    return () => { on = false; };
+  }, [summary.id, alertsVersion, user]);
   useEffect(() => {
     if (c.hospital_id) setHospitalId(c.hospital_id);
   }, [c.hospital_id]);
@@ -222,7 +256,7 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, onError,
           {st === "BIKE_ASSIGNED" && (
             <>
               <p className="small">Waiting for {c.bike_code} to accept…</p>
-              {canReassign && <button disabled={busy} onClick={() => go("TRIAGED")}>No answer: reassign</button>}
+              {canReassign && <button disabled={busy} onClick={() => act(() => api.reassign(c.id))}>No answer: reassign</button>}
             </>
           )}
 
@@ -256,7 +290,7 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, onError,
             <>
               <p className="small">Waiting for {c.ambulance_code} to accept…</p>
               {hospitalPicker}
-              {canReassign && <button disabled={busy} onClick={() => go("AMBULANCE_REQUESTED")}>No answer: reassign</button>}
+              {canReassign && <button disabled={busy} onClick={() => act(() => api.reassign(c.id))}>No answer: reassign</button>}
             </>
           )}
 
@@ -312,19 +346,46 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, onError,
         </section>
       )}
 
+      {alerts.length > 0 && (
+        <section>
+          <h3>Open alerts</h3>
+          {alerts.map((a) => (
+            <div key={a.id} className={`alert-banner ${a.severity === "CRITICAL" ? "crit" : ""}`}>
+              <div><b>{ALERT_LABEL[a.alert_type] ?? a.alert_type}</b>{a.escalation_level > 0 && <span className="pill warnpill">Escalated</span>}</div>
+              <div className="small">{a.message}</div>
+              {a.acknowledged_at ? (
+                <span className="muted small">Acknowledged by {actorLabel(a.acknowledged_by ?? "")}</span>
+              ) : (
+                canAck && <div><button className="primary" onClick={() => void onAck(a.id)}>Acknowledge</button></div>
+              )}
+            </div>
+          ))}
+        </section>
+      )}
+
       <section>
         <h3>Timeline</h3>
         <ol className="timeline">
-          {(c.events ?? []).map((e) => (
-            <li key={e.id}>
-              <span className="t">{clock(e.at)}</span>
-              <span>
-                <b>{e.from_status === e.to_status ? "Update" : STATUS_LABEL[e.to_status]}</b>
-                <span className="muted"> · {actorLabel(e.actor)}</span>
-                {e.note && <div className="small">{e.note}</div>}
-              </span>
-            </li>
-          ))}
+          {timeline(c, history).map((item) =>
+            item.kind === "event" ? (
+              <li key={`e${item.event.id}`}>
+                <span className="t">{clock(item.at)}</span>
+                <span>
+                  <b>{item.event.from_status === item.event.to_status ? "Update" : STATUS_LABEL[item.event.to_status]}</b>
+                  <span className="muted"> · {actorLabel(item.event.actor)}</span>
+                  {item.event.note && <div className="small">{item.event.note}</div>}
+                </span>
+              </li>
+            ) : (
+              <li key={item.key} className="is-alert">
+                <span className="t">{clock(item.at)}</span>
+                <span>
+                  <b>⚠ {item.title}</b>
+                  {item.note && <div className="small">{item.note}</div>}
+                </span>
+              </li>
+            ),
+          )}
         </ol>
       </section>
     </aside>
