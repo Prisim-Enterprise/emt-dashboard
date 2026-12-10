@@ -105,16 +105,27 @@ def _with_specialties(hospitals: list[dict]) -> list[dict]:
     return hospitals
 
 
+def _with_bed_age(hospitals: list[dict]) -> list[dict]:
+    """How old each bed count is, and whether that is past the stale limit (a rule). Unknown age counts as stale."""
+    limit = dispatch_setting("bed_stale_min", config.BED_STALE_MIN)
+    now = datetime.now(timezone.utc)
+    for h in hospitals:
+        h["bed_age_min"] = round((now - parse_iso(h["beds_updated_at"])).total_seconds() / 60, 1) if h.get("beds_updated_at") else None
+        h["beds_stale"] = h["bed_age_min"] is None or h["bed_age_min"] > limit
+        h["bed_stale_after_min"] = limit
+    return hospitals
+
+
 def list_hospitals(include_inactive: bool = False) -> list[dict]:
     where = "" if include_inactive else " WHERE h.active = 1"
-    return _with_specialties(_all(_HOSPITAL_SELECT + where + " ORDER BY h.name"))
+    return _with_bed_age(_with_specialties(_all(_HOSPITAL_SELECT + where + " ORDER BY h.name")))
 
 
 def get_hospital(hospital_id: int) -> dict:
     h = _one(_HOSPITAL_SELECT + " WHERE h.id = ?", (hospital_id,))
     if not h:
         raise NotFound(f"Hospital {hospital_id} not found")
-    return _with_specialties([h])[0]
+    return _with_bed_age(_with_specialties([h]))[0]
 
 
 def require_active_hospital(hospital_id: int) -> dict:
@@ -152,8 +163,9 @@ def get_responder(responder_id: int) -> dict:
 
 _CASE_SELECT = (
     "SELECT c.*, a.name AS area, w.name AS ward, w.number AS ward_number, "
-    "b.code AS bike_code, m.code AS ambulance_code, h.name AS hospital_name, dp.code AS duplicate_of_code "
-    "FROM cases c LEFT JOIN cases dp ON dp.id = c.duplicate_of LEFT JOIN areas a ON a.id = c.area_id LEFT JOIN wards w ON w.id = c.ward_id "
+    "b.code AS bike_code, m.code AS ambulance_code, h.name AS hospital_name, dp.code AS duplicate_of_code, "
+    "sp.name AS needed_specialty "
+    "FROM cases c LEFT JOIN specialties sp ON sp.id = c.needed_specialty_id LEFT JOIN cases dp ON dp.id = c.duplicate_of LEFT JOIN areas a ON a.id = c.area_id LEFT JOIN wards w ON w.id = c.ward_id "
     "LEFT JOIN responders b ON b.id = c.bike_id LEFT JOIN responders m ON m.id = c.ambulance_id "
     "LEFT JOIN hospitals h ON h.id = c.hospital_id"
 )
@@ -206,7 +218,11 @@ def get_case(case_id: int, include_events: bool = True) -> dict:
                   "WHERE e.case_id = ? ORDER BY e.at, e.id", (case_id,))
     case = _decorate(case, events, include_events)
     case["duplicate_suggestions"] = len([link for link in duplicate_links(case_id) if link["status"] == "SUGGESTED"])
+    _attach_prealerts([case])
     if include_events:
+        case["treatment_updates"] = _all(
+            "SELECT t.id, t.hospital_id, h.name AS hospital_name, t.status, t.text, t.actor, t.at FROM treatment_updates t "
+            "JOIN hospitals h ON h.id = t.hospital_id WHERE t.case_id = ? ORDER BY t.at, t.id", (case_id,))
         case["duplicate_links"] = duplicate_links(case_id)
         case["merged_cases"] = _all("SELECT id, code, caller_name, caller_phone, description, created_at FROM cases WHERE duplicate_of = ? ORDER BY created_at", (case_id,))
     return case
@@ -242,6 +258,7 @@ def list_cases(scope: str = "active", limit: int = 200, hospital_id: int | None 
     out = [_decorate(r, events[r["id"]], include_events=False, rules=rules) for r in rows]
     for r in out:
         r["duplicate_suggestions"] = suggested.get(r["id"], 0)
+    _attach_prealerts(out)
     return out
 
 
@@ -270,11 +287,6 @@ def candidates(case_id: int, responder_type: str, limit: int = 5, skip_tried: bo
     return out[:limit]
 
 
-def nearest_hospital(lat: float, lng: float) -> dict:
-    hospitals = [h for h in list_hospitals() if h["beds_available"] > 0]  # active hospitals only
-    if not hospitals:
-        raise Unavailable("No hospital currently has a free bed")
-    return min(hospitals, key=lambda h: haversine_km(lat, lng, h["lat"], h["lng"]))
 
 
 # ---------------------------------------------------------------- writes
@@ -334,6 +346,8 @@ def _move(case: dict, target: Status, actor: str, note: str | None = None, *, ev
         conn().execute(
             "UPDATE hospitals SET beds_available = MAX(beds_available - 1, 0) WHERE id = ?", (case["hospital_id"],)
         )
+    if target in (S.CANCELLED, S.DUPLICATE, S.CLOSED_NO_TRANSPORT):  # nobody is coming to the hospital after all
+        _cancel_live_prealerts(case["id"], ts, actor)
     cols = ", ".join(f"{k} = ?" for k in sets)
     conn().execute(f"UPDATE cases SET {cols} WHERE id = ?", (*sets.values(), case["id"]))
     _event(case["id"], current.value, target.value, actor, note, ts, event_kind, event_ref)
@@ -354,7 +368,7 @@ def create_case(data: dict, actor: str) -> dict:
     with _tx():
         cur = conn().execute(
             "INSERT INTO cases (code, status, priority, source, caller_name, caller_phone, description, lat, lng, "
-            "area_id, ward_id, created_at, updated_at) VALUES ('pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "area_id, ward_id, created_at, updated_at, created_by) VALUES ('pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 S.NEW.value,
                 priority or Priority.NORMAL.value,
@@ -368,6 +382,7 @@ def create_case(data: dict, actor: str) -> dict:
                 ward_id,
                 ts,
                 ts,
+                actor,
             ),
         )
         case_id = cur.lastrowid
@@ -435,11 +450,11 @@ def assign_ambulance(case_id: int, responder_id: int | None, hospital_id: int | 
     if hospital_id is not None:
         require_active_hospital(hospital_id)
     if hospital_id is None and case["hospital_id"] is None:
-        hospital_id = nearest_hospital(case["lat"], case["lng"])["id"]
-    extra = {"hospital_id": hospital_id} if hospital_id else {}
+        hospital_id = choose_hospital(case_id)["id"]  # best by free beds, specialty match, then ETA
     with _tx():
-        _move(case, S.AMBULANCE_ASSIGNED, actor, note or f"Assigned {amb['code']}", ambulance_id=amb["id"], **extra)
+        _move(case, S.AMBULANCE_ASSIGNED, actor, note or f"Assigned {amb['code']}", ambulance_id=amb["id"])
         conn().execute("UPDATE responders SET status = 'BUSY', current_case_id = ? WHERE id = ?", (case_id, amb["id"]))
+        _set_destination(case, hospital_id or case["hospital_id"], actor)
     return get_case(case_id)
 
 
@@ -447,10 +462,9 @@ def assign_hospital(case_id: int, hospital_id: int, actor: str) -> dict:
     case = get_case(case_id, include_events=False)
     if not case["is_active"]:
         raise BadRequest("Case is closed")
-    h = require_active_hospital(hospital_id)
+    require_active_hospital(hospital_id)
     with _tx():
-        conn().execute("UPDATE cases SET hospital_id = ?, updated_at = ? WHERE id = ?", (hospital_id, now_iso(), case_id))
-        _event(case_id, case["status"], case["status"], actor, f"Hospital set to {h['name']} (pre-alert sent)", now_iso())
+        _set_destination(case, hospital_id, actor)
     return get_case(case_id)
 
 
@@ -458,8 +472,10 @@ def assign_hospital(case_id: int, hospital_id: int, actor: str) -> dict:
 _GENERIC_FORBIDDEN = {S.BIKE_ASSIGNED, S.AMBULANCE_ASSIGNED, S.TRIAGED}
 
 
-def transition(case_id: int, target: Status, actor: str, note: str | None = None) -> dict:
+def transition(case_id: int, target: Status, actor: str, note: str | None = None,
+               outcome: str | None = None, outcome_note: str | None = None) -> dict:
     case = get_case(case_id, include_events=False)
+    fields, note = _outcome_fields(target, actor, note, outcome, outcome_note)
     if target in _GENERIC_FORBIDDEN and not (target == S.TRIAGED and case["status"] == S.BIKE_ASSIGNED.value):
         raise BadRequest(f"Use the dedicated endpoint to move a case to {target.value}")
     if target == S.PATIENT_PICKED_UP and not case["hospital_id"]:
@@ -472,7 +488,7 @@ def transition(case_id: int, target: Status, actor: str, note: str | None = None
             # Going back from an assigned state means this responder is not taking the case: remember it. A responder's own
             # app declining is DECLINED; anyone else moving it back (a dispatcher override) is NO_ANSWER.
             _record_tried(case, "DECLINED" if actor.startswith(("bike:", "ambulance:")) else "NO_ANSWER")
-        _move(case, target, actor, note)
+        _move(case, target, actor, note, **fields)
     return get_case(case_id)
 
 
@@ -895,3 +911,243 @@ def stats() -> dict:
         "coverage_gaps": [a["name"] for a in areas if a["coverage_gap"]],
         "sla_targets": load_rules()["sla"],  # per priority: {"CRITICAL": {"assign_min", "on_scene_min"}, ...}
     }
+
+
+# ---------------------------------------------------------------- hospital coordination: pre-alerts, ranking, beds
+
+PREALERT_DECLINE_REASONS = {"NO_BEDS": "no beds", "NO_SPECIALIST": "no specialist available", "OTHER": "other reason"}
+
+
+def _live_prealert(case_id: int) -> dict | None:
+    return _one("SELECT * FROM hospital_prealerts WHERE case_id = ? AND status IN ('SENT', 'ACCEPTED') ORDER BY id DESC LIMIT 1", (case_id,))
+
+
+def _cancel_live_prealerts(case_id: int, at: str, actor: str) -> None:
+    conn().execute(
+        "UPDATE hospital_prealerts SET status = 'CANCELLED', responded_at = ?, responded_by = ? "
+        "WHERE case_id = ? AND status IN ('SENT', 'ACCEPTED')", (at, actor, case_id),
+    )
+
+
+def _set_destination(case: dict, hospital_id: int | None, actor: str) -> None:
+    """Make `hospital_id` the case's destination and make sure it has a live pre-alert. Changing hospital cancels the old
+    pre-alert and sends a new one. Runs inside the caller's transaction."""
+    if not hospital_id:
+        return
+    live = _live_prealert(case["id"])
+    if live and live["hospital_id"] == hospital_id and case["hospital_id"] == hospital_id:
+        return  # already pre-alerted
+    ts = now_iso()
+    new = get_hospital(hospital_id)
+    status = case["status"]
+    if live:
+        old = get_hospital(live["hospital_id"])["name"]
+        _cancel_live_prealerts(case["id"], ts, actor)
+        _event(case["id"], status, status, actor, f"Pre-alert to {old} cancelled: destination changed to {new['name']}", ts, "PREALERT_CANCELLED")
+    conn().execute("UPDATE cases SET hospital_id = ?, updated_at = ? WHERE id = ?", (hospital_id, ts, case["id"]))
+    conn().execute(
+        "INSERT INTO hospital_prealerts (case_id, hospital_id, status, sent_at, sent_by) VALUES (?, ?, 'SENT', ?, ?)",
+        (case["id"], hospital_id, ts, actor),
+    )
+    _event(case["id"], status, status, actor, f"Pre-alert sent to {new['name']}", ts, "PREALERT_SENT")
+
+
+def _prealert_view(p: dict, case: dict, amb_pos: dict | None) -> dict:
+    """What the hospital is told, read from the case now: priority, needed specialty, the responder's assessment, the
+    ambulance and its ETA to this hospital."""
+    eta = None
+    if amb_pos:
+        eta = eta_minutes(haversine_km(amb_pos["lat"], amb_pos["lng"], p["h_lat"], p["h_lng"]), "AMBULANCE")
+    return {
+        "id": p["id"], "hospital_id": p["hospital_id"], "hospital_name": p["hospital_name"], "status": p["status"],
+        "decline_reason": p["decline_reason"], "decline_note": p["decline_note"],
+        "sent_at": p["sent_at"], "sent_by": p["sent_by"], "responded_at": p["responded_at"], "responded_by": p["responded_by"],
+        "priority": case["priority"], "needed_specialty": case.get("needed_specialty"),
+        "assessment_note": case.get("assessment_note"), "ambulance_code": case.get("ambulance_code"), "eta_min": eta,
+    }
+
+
+def _attach_prealerts(cases: list[dict]) -> None:
+    """Add `prealert` (the newest one that was not cancelled, or None) and, after a decline, `hospital_suggestion`."""
+    if not cases:
+        return
+    ids = [c["id"] for c in cases]
+    marks = ",".join("?" * len(ids))
+    latest: dict[int, dict] = {}
+    for r in _all(
+        "SELECT p.*, h.name AS hospital_name, h.lat AS h_lat, h.lng AS h_lng FROM hospital_prealerts p "
+        f"JOIN hospitals h ON h.id = p.hospital_id WHERE p.case_id IN ({marks}) AND p.status != 'CANCELLED' ORDER BY p.id", tuple(ids),
+    ):
+        latest[r["case_id"]] = r
+    amb_ids = [c["ambulance_id"] for c in cases if c.get("ambulance_id") and c["id"] in latest]
+    pos = {}
+    if amb_ids:
+        pos = {r["id"]: r for r in _all(f"SELECT id, lat, lng FROM responders WHERE id IN ({','.join('?' * len(amb_ids))})", tuple(amb_ids))}
+    for c in cases:
+        p = latest.get(c["id"])
+        c["prealert"] = _prealert_view(p, c, pos.get(c.get("ambulance_id"))) if p else None
+        c["hospital_suggestion"] = None
+        if p and p["status"] == "DECLINED" and c["hospital_id"] is None and c.get("is_active"):
+            best = _rank_hospitals(c)["suggested"]
+            c["hospital_suggestion"] = {"id": best["id"], "name": best["name"]} if best else None
+
+
+def hospital_options(case_id: int) -> dict:
+    return _rank_hospitals(get_case(case_id, include_events=False))
+
+
+def _rank_hospitals(case: dict) -> dict:
+    """Hospitals ranked for this case: with free beds first, then those with the needed specialty, then shortest ETA.
+    Hospitals that declined this case go last. Without any specialty match the order falls back to nearest with beds."""
+    case_id = case["id"]
+    needed = case["needed_specialty_id"]
+    declined = {r["hospital_id"] for r in _all("SELECT hospital_id FROM hospital_prealerts WHERE case_id = ? AND status = 'DECLINED'", (case_id,))}
+    options = []
+    for h in list_hospitals():
+        km = haversine_km(case["lat"], case["lng"], h["lat"], h["lng"])
+        options.append({
+            "id": h["id"], "name": h["name"], "area": h["area"], "beds_available": h["beds_available"],
+            "beds_updated_at": h["beds_updated_at"], "bed_age_min": h["bed_age_min"], "beds_stale": h["beds_stale"],
+            "specialties": h["specialties"], "specialty_match": None if needed is None else needed in h["specialty_ids"],
+            "distance_km": round(km, 1), "eta_min": eta_minutes(km, "AMBULANCE"), "declined": h["id"] in declined,
+        })
+    options.sort(key=lambda o: (o["declined"], o["beds_available"] <= 0, o["specialty_match"] is False, o["eta_min"]))
+    usable = [o for o in options if not o["declined"] and o["beds_available"] > 0]
+    return {
+        "needed_specialty": case["needed_specialty"],
+        "no_specialty_match": needed is not None and not any(o["specialty_match"] for o in usable),
+        "suggested": usable[0] if usable else None,
+        "options": options,
+    }
+
+
+def choose_hospital(case_id: int) -> dict:
+    best = hospital_options(case_id)["suggested"]
+    if not best:
+        raise Unavailable("No hospital currently has a free bed")
+    return best
+
+
+def respond_prealert(case_id: int, accept: bool, actor: str, reason: str | None = None, note: str | None = None) -> dict:
+    """The hospital's answer. Declining clears the destination (the dispatcher is alerted and offered the next best)."""
+    with _tx():
+        case = get_case(case_id, include_events=False)
+        p = _live_prealert(case_id)
+        if not case["is_active"] or not p or p["status"] != "SENT":
+            raise BadRequest("There is no pre-alert waiting for an answer on this case")
+        ts = now_iso()
+        name = get_hospital(p["hospital_id"])["name"]
+        if accept:
+            conn().execute("UPDATE hospital_prealerts SET status = 'ACCEPTED', responded_at = ?, responded_by = ? WHERE id = ?", (ts, actor, p["id"]))
+            conn().execute("UPDATE cases SET updated_at = ? WHERE id = ?", (ts, case_id))
+            _event(case_id, case["status"], case["status"], actor, f"{name} accepted the pre-alert", ts, "PREALERT_ACCEPTED")
+        else:
+            if reason not in PREALERT_DECLINE_REASONS:
+                raise BadRequest("Give a reason: NO_BEDS, NO_SPECIALIST or OTHER")
+            if reason == "OTHER" and not (note or "").strip():
+                raise BadRequest("Say what the other reason is")
+            conn().execute(
+                "UPDATE hospital_prealerts SET status = 'DECLINED', decline_reason = ?, decline_note = ?, responded_at = ?, responded_by = ? WHERE id = ?",
+                (reason, (note or "").strip() or None, ts, actor, p["id"]),
+            )
+            conn().execute("UPDATE cases SET hospital_id = NULL, updated_at = ? WHERE id = ?", (ts, case_id))
+            _event(case_id, case["status"], case["status"], actor, f"{name} declined the pre-alert: {PREALERT_DECLINE_REASONS[reason]}", ts, "PREALERT_DECLINED")
+    return get_case(case_id)
+
+
+def update_beds(hospital_id: int, beds: int) -> dict:
+    h = require_active_hospital(hospital_id)
+    conn().execute("UPDATE hospitals SET beds_available = ?, beds_updated_at = ? WHERE id = ?", (beds, now_iso(), h["id"]))
+    return get_hospital(hospital_id)
+
+
+# ---------------------------------------------------------------- clinical details, treatment, outcome, feedback
+
+OUTCOMES = {
+    "TREATED_ON_SCENE": "treated on scene", "TRANSPORTED_ADMITTED": "transported and admitted",
+    "TRANSPORTED_DISCHARGED": "transported and discharged", "REFERRED": "referred", "REFUSED_CARE": "refused care",
+    "DECEASED": "deceased", "OTHER": "other",
+}
+NO_TRANSPORT_OUTCOMES = {"TREATED_ON_SCENE", "REFUSED_CARE", "DECEASED", "OTHER"}
+TREATMENT_STATUSES = {"UNDER_TREATMENT": "under treatment", "ADMITTED": "admitted", "ICU": "in ICU", "REFERRED": "referred", "DISCHARGED": "discharged"}
+
+
+def _outcome_fields(target: Status, actor: str, note: str | None, outcome: str | None, outcome_note: str | None) -> tuple[dict, str | None]:
+    """Closing needs an outcome. A close without transport defaults to treated on scene. Returns the case fields to set
+    and the event note."""
+    if target not in (S.CLOSED, S.CLOSED_NO_TRANSPORT):
+        if outcome:
+            raise BadRequest("An outcome is only recorded when a case is closed")
+        return {}, note
+    if target == S.CLOSED_NO_TRANSPORT:
+        outcome = outcome or "TREATED_ON_SCENE"
+    if not outcome:
+        raise BadRequest("An outcome is required to close a case")
+    allowed = OUTCOMES if target == S.CLOSED else NO_TRANSPORT_OUTCOMES
+    if outcome not in allowed:
+        raise BadRequest(f"Outcome must be one of: {', '.join(sorted(allowed))}")
+    outcome_note = (outcome_note or "").strip() or None
+    if outcome == "OTHER" and not outcome_note:
+        raise BadRequest("Describe the outcome when it is 'other'")
+    text = f"Outcome: {OUTCOMES[outcome]}" + (f" ({outcome_note})" if outcome_note else "")
+    return {"outcome": outcome, "outcome_note": outcome_note, "outcome_by": actor, "outcome_at": now_iso()}, f"{note}. {text}" if note else text
+
+
+def update_clinical(case_id: int, actor: str, changes: dict) -> dict:
+    """Needed specialty and the responder's assessment note. Only the keys present in `changes` are touched."""
+    case = get_case(case_id, include_events=False)
+    if not case["is_active"]:
+        raise BadRequest("Case is closed")
+    sets: dict = {}
+    notes = []
+    if "needed_specialty_id" in changes:
+        sid = changes["needed_specialty_id"]
+        if sid is not None:
+            sp = _one("SELECT name FROM specialties WHERE id = ? AND active = 1", (sid,))
+            if not sp:
+                raise NotFound(f"Specialty {sid} not found")
+        sets["needed_specialty_id"] = sid
+        notes.append(f"Needed specialty: {sp['name']}" if sid is not None else "Needed specialty cleared")
+    if "assessment_note" in changes:
+        sets["assessment_note"] = (changes["assessment_note"] or "").strip() or None
+        notes.append("Assessment note updated")  # the text itself is shown on the case, not copied into the timeline
+    if not sets:
+        raise BadRequest("Send a needed specialty or an assessment note")
+    ts = now_iso()
+    with _tx():
+        cols = ", ".join(f"{k} = ?" for k in sets)
+        conn().execute(f"UPDATE cases SET {cols}, updated_at = ? WHERE id = ?", (*sets.values(), ts, case_id))
+        _event(case_id, case["status"], case["status"], actor, "; ".join(notes), ts, "CLINICAL")
+    return get_case(case_id)
+
+
+def add_treatment(case_id: int, hospital_id: int, status: str, text: str, actor: str) -> dict:
+    case = get_case(case_id, include_events=False)
+    if case["hospital_id"] != hospital_id:
+        raise BadRequest("This case is not going to that hospital")
+    if case["status"] not in (S.HANDED_OVER.value, S.CLOSED.value):
+        raise BadRequest("Treatment updates start after the hospital has taken over the patient")
+    if status not in TREATMENT_STATUSES:
+        raise BadRequest(f"status must be one of: {', '.join(TREATMENT_STATUSES)}")
+    ts = now_iso()
+    with _tx():
+        conn().execute(
+            "INSERT INTO treatment_updates (case_id, hospital_id, status, text, actor, at) VALUES (?, ?, ?, ?, ?, ?)",
+            (case_id, hospital_id, status, (text or "").strip(), actor, ts),
+        )
+        conn().execute("UPDATE cases SET updated_at = ? WHERE id = ?", (ts, case_id))
+    return get_case(case_id)
+
+
+def give_feedback(case_id: int, rating: int, comment: str | None, actor: str) -> dict:
+    case = get_case(case_id, include_events=False)
+    if case["status"] not in (S.CLOSED.value, S.CLOSED_NO_TRANSPORT.value):
+        raise BadRequest("Feedback can be recorded once the case is closed")
+    ts = now_iso()
+    with _tx():
+        conn().execute(
+            "UPDATE cases SET feedback_rating = ?, feedback_comment = ?, feedback_by = ?, feedback_at = ?, updated_at = ? WHERE id = ?",
+            (rating, (comment or "").strip() or None, actor, ts, ts, case_id),
+        )
+        _event(case_id, case["status"], case["status"], actor, f"Feedback recorded: {rating}/5", ts, "FEEDBACK")
+    return get_case(case_id)

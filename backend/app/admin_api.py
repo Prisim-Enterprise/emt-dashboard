@@ -169,6 +169,8 @@ class DispatchSettingsIn(BaseModel):
     min_bikes_per_area: int | None = Field(default=None, ge=0, le=50)
     duplicate_radius_m: int | None = Field(default=None, ge=10, le=5000)  # SOS this close to an open case may be a duplicate
     duplicate_window_min: int | None = Field(default=None, ge=1, le=240)  # ...if they arrived within this many minutes
+    hospital_response_timeout_min: int | None = Field(default=None, ge=1, le=120)  # an unanswered pre-alert raises an alert after this
+    bed_stale_min: int | None = Field(default=None, ge=5, le=10080)  # a bed count older than this is shown as stale
     auto_reassign: bool | None = None  # after an accept timeout, offer the case to the next nearest responder
 
 

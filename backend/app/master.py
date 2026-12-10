@@ -311,6 +311,8 @@ def _hospital_prepare(v: dict, current: dict | None) -> dict:
     v = {**v, "phone": _phone(v.get("phone"))}
     if v.get("beds_available", 0) < 0:
         raise BadRequest("beds_available cannot be negative")
+    if current is None or v.get("beds_available", 0) != current.get("beds_available"):
+        v["beds_updated_at"] = now_iso()  # the bed count was just set by a person: its age restarts
     for sid in v.get("specialty_ids") or []:
         _need("specialties", sid, "specialty")
     return v
@@ -347,7 +349,7 @@ def _hospital_deactivate(row: dict) -> list[str]:
 
 
 HOSPITAL = Spec(
-    "hospital", "hospitals", "hospital", ("name", "area_id", "lat", "lng", "beds_available", "phone", "partner"),
+    "hospital", "hospitals", "hospital", ("name", "area_id", "lat", "lng", "beds_available", "beds_updated_at", "phone", "partner"),
     prepare=_hospital_prepare, can_deactivate=_hospital_deactivate, after_write=_hospital_write_specialties,
     can_activate=lambda r: _need("areas", r["area_id"], "area"), extra=_hospital_extra,
 )

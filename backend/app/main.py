@@ -141,6 +141,33 @@ class HospitalIn(BaseModel):
 class TransitionIn(BaseModel):
     to: Status
     note: str | None = Field(default=None, max_length=1000)
+    # Required when closing (CLOSED); CLOSED_NO_TRANSPORT defaults to TREATED_ON_SCENE. See services.OUTCOMES.
+    outcome: str | None = Field(default=None, max_length=40)
+    outcome_note: str | None = Field(default=None, max_length=500)
+
+
+class DeclineIn(BaseModel):
+    reason: Literal["NO_BEDS", "NO_SPECIALIST", "OTHER"]
+    note: str | None = Field(default=None, max_length=300)
+
+
+class ClinicalIn(BaseModel):
+    needed_specialty_id: int | None = None  # send null to clear it; leave the key out to keep it
+    assessment_note: str | None = Field(default=None, max_length=1000)
+
+
+class BedsIn(BaseModel):
+    beds_available: int = Field(ge=0, le=100000)
+
+
+class TreatmentIn(BaseModel):
+    status: Literal["UNDER_TREATMENT", "ADMITTED", "ICU", "REFERRED", "DISCHARGED"]
+    text: str = Field(default="", max_length=1000)
+
+
+class FeedbackIn(BaseModel):
+    rating: int = Field(ge=1, le=5)
+    comment: str | None = Field(default=None, max_length=1000)
 
 
 class LocationIn(BaseModel):
@@ -156,6 +183,12 @@ def _own_responder_only(user: User, responder_id: int) -> None:
     """A responder device may touch only its own record (admin and dispatch are not bound to one)."""
     if user.role == Role.RESPONDER and user.responder_id != responder_id:
         raise HTTPException(403, "A responder account can only act for its own responder")
+
+
+def _own_hospital_only(user: User, hospital_id: int) -> None:
+    """A hospital device may touch only its own hospital (admin is not bound to one)."""
+    if user.role == Role.HOSPITAL and user.hospital_id != hospital_id:
+        raise HTTPException(403, "A hospital account can only act for its own hospital")
 
 
 # ---------------------------------------------------------------- public + identity
@@ -208,6 +241,15 @@ async def areas(include_inactive: bool = False, user: User = Depends(require("op
 @app.get("/api/hospitals")
 async def hospitals(include_inactive: bool = False, user: User = Depends(require("hospitals.view"))):
     return svc.list_hospitals(_inactive_allowed(user, include_inactive))
+
+
+@app.post("/api/hospitals/{hospital_id}/beds")
+async def hospital_beds(hospital_id: int, body: BedsIn, user: User = Depends(require("hospitals.update_beds"))):
+    """A hospital updates its own free-bed count (and the time it was last updated)."""
+    _own_hospital_only(user, hospital_id)
+    h = svc.update_beds(hospital_id, body.beds_available)
+    await hub.broadcast({"type": "hospital", "hospital": h})
+    return h
 
 
 @app.get("/api/responders")
@@ -321,12 +363,76 @@ async def request_ambulance(case_id: int, user: User = Depends(require("cases.as
 
 @app.post("/api/cases/{case_id}/assign-ambulance")
 async def assign_ambulance(case_id: int, body: AssignAmbulanceIn, user: User = Depends(require("cases.assign"))):
-    return await push_case(svc.assign_ambulance(case_id, body.responder_id, body.hospital_id, user.actor))
+    done = await push_case(svc.assign_ambulance(case_id, body.responder_id, body.hospital_id, user.actor))
+    await escalation.tick()
+    return done
 
 
 @app.post("/api/cases/{case_id}/assign-hospital")
 async def assign_hospital(case_id: int, body: HospitalIn, user: User = Depends(require("cases.assign_hospital"))):
-    return await push_case(svc.assign_hospital(case_id, body.hospital_id, user.actor))
+    done = await push_case(svc.assign_hospital(case_id, body.hospital_id, user.actor))
+    await escalation.tick()  # a new destination resolves a "hospital declined" alert
+    return done
+
+
+@app.get("/api/cases/{case_id}/hospital-options")
+async def hospital_options(case_id: int, _: User = Depends(require("cases.assign_hospital"))):
+    """Hospitals ranked for this case (free beds, specialty match, ETA), with the suggested one and any specialty gap."""
+    return svc.hospital_options(case_id)
+
+
+async def _answer_prealert(case_id: int, user: User, accept: bool, body: DeclineIn | None = None) -> dict:
+    case = svc.get_case(case_id, include_events=False)
+    if user.role == Role.HOSPITAL and case["hospital_id"] != user.hospital_id:
+        raise HTTPException(403, "This pre-alert was not sent to your hospital")
+    done = svc.respond_prealert(case_id, accept, user.actor, body.reason if body else None, body.note if body else None)
+    await push_case(done)
+    await escalation.tick()  # a decline alerts dispatch at once
+    return done
+
+
+@app.post("/api/cases/{case_id}/prealert/accept")
+async def accept_prealert(case_id: int, user: User = Depends(require("prealerts.respond"))):
+    return await _answer_prealert(case_id, user, True)
+
+
+@app.post("/api/cases/{case_id}/prealert/decline")
+async def decline_prealert(case_id: int, body: DeclineIn, user: User = Depends(require("prealerts.respond"))):
+    """Declining clears the destination; the reply shows `hospital_suggestion`, the next best hospital."""
+    return await _answer_prealert(case_id, user, False, body)
+
+
+@app.post("/api/cases/{case_id}/clinical")
+async def clinical(case_id: int, body: ClinicalIn, user: User = Depends(require("cases.clinical"))):
+    """Needed specialty and the responder's assessment note. A responder may do this only on the case it is on."""
+    case = svc.get_case(case_id, include_events=False)
+    if user.role == Role.RESPONDER and not auth.is_assigned(user, case):
+        raise HTTPException(403, "You can only update the case you are on")
+    return await push_case(svc.update_clinical(case_id, user.actor, body.model_dump(exclude_unset=True)))
+
+
+@app.post("/api/cases/{case_id}/treatment")
+async def treatment(case_id: int, body: TreatmentIn, user: User = Depends(require("treatment.update"))):
+    """The destination hospital reports how the patient is doing, after handover. Shown in the case timeline."""
+    case = svc.get_case(case_id, include_events=False)
+    if user.role == Role.HOSPITAL and case["hospital_id"] != user.hospital_id:
+        raise HTTPException(403, "This case is not at your hospital")
+    if case["hospital_id"] is None:
+        raise HTTPException(400, "This case has no destination hospital")
+    return await push_case(svc.add_treatment(case_id, case["hospital_id"], body.status, body.text, user.actor))
+
+
+@app.post("/api/cases/{case_id}/feedback")
+async def feedback(case_id: int, body: FeedbackIn, user: User = Depends(require("feedback.give"))):
+    """A 1 to 5 rating and a comment, from dispatch (follow-up call) or from the user app for its own case."""
+    case = svc.get_case(case_id, include_events=False)
+    own_app = user.role == Role.USER_APP
+    if own_app and case["created_by"] != user.actor:
+        raise HTTPException(403, "You can only rate a case you raised")
+    done = await push_case(svc.give_feedback(case_id, body.rating, body.comment, user.actor))
+    if own_app:  # the app gets an acknowledgement, not the case record
+        return {"ok": True, "rating": done["feedback_rating"], "feedback_at": done["feedback_at"]}
+    return done
 
 
 @app.post("/api/cases/{case_id}/transition")
@@ -344,7 +450,7 @@ async def transition(
 ):
     before = svc.get_case(case_id, include_events=False)
     auth.authorize_transition(user, before, body.to)  # no await between this check and the change
-    return await push_case_and_released(before, svc.transition(case_id, body.to, user.actor, body.note))
+    return await push_case_and_released(before, svc.transition(case_id, body.to, user.actor, body.note, body.outcome, body.outcome_note))
 
 
 # ---------------------------------------------------------------- alerts

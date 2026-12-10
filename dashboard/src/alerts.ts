@@ -8,6 +8,8 @@ export const ALERT_LABEL: Record<string, string> = {
   SLA_ASSIGN_BREACH: "SLA: not assigned in time",
   SLA_ON_SCENE_BREACH: "SLA: not on scene in time",
   POSSIBLE_DUPLICATE: "Possible duplicate SOS",
+  HOSPITAL_DECLINED: "Hospital declined the pre-alert",
+  HOSPITAL_NO_RESPONSE: "Hospital has not answered the pre-alert",
 };
 
 const SEVERITY_RANK = { CRITICAL: 0, WARNING: 1, INFO: 2 } as const;

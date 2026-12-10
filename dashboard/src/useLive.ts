@@ -9,6 +9,7 @@ type Msg =
   | { type: "stats"; stats: Stats }
   | { type: "alert"; event: "created" | "updated" | "resolved"; alert: AlertItem }
   | { type: "config"; entity: string; action: string; id: number | string | null }
+  | { type: "hospital"; hospital: Hospital }
   | { type: "reset" };
 
 export interface Live {
@@ -131,6 +132,9 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
             return next;
           });
           onAlertRef.current?.(msg.event, msg.alert, previous);
+        } else if (msg.type === "hospital") {
+          // A hospital updated its own bed count.
+          setHospitals((prev) => prev.map((h) => (h.id === msg.hospital.id ? { ...h, ...msg.hospital } : h)));
         } else if (msg.type === "stats") {
           setStats(msg.stats);
           // Bed counts and area coverage change with case progress; refresh them, at most once a second.

@@ -61,7 +61,7 @@ _STEPS = [
     ("PATIENT_PICKED_UP", "transition", {"to": "PATIENT_PICKED_UP"}),
     ("AT_HOSPITAL", "transition", {"to": "AT_HOSPITAL"}),
     ("HANDED_OVER", "transition", {"to": "HANDED_OVER"}),
-    ("CLOSED", "transition", {"to": "CLOSED"}),
+    ("CLOSED", "transition", {"to": "CLOSED", "outcome": "TRANSPORTED_ADMITTED"}),
 ]
 
 

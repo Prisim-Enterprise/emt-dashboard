@@ -31,6 +31,8 @@ SEVERITY = {
     "NO_RESPONDER_AVAILABLE": "CRITICAL",
     "ACCEPT_TIMEOUT": "WARNING",
     "POSSIBLE_DUPLICATE": "WARNING",
+    "HOSPITAL_DECLINED": "CRITICAL",
+    "HOSPITAL_NO_RESPONSE": "WARNING",
     "SLA_ASSIGN_BREACH": "WARNING",
     "SLA_ON_SCENE_BREACH": "WARNING",
 }
@@ -160,11 +162,30 @@ def _raise_alerts(now: datetime, cases: dict[int, dict], available: dict, change
             more = f" (+{c['duplicate_suggestions'] - 1} more)" if c["duplicate_suggestions"] > 1 else ""
             _alert("POSSIBLE_DUPLICATE", c, 0,
                    f"{c['code']} may be the same incident as {best['other_code']} ({best['distance_m']:g} m, {best['minutes_apart']:g} min apart){more}", now, changes)
+        _hospital_alerts(now, c, changes)
         sla = c["sla"]
         if sla["assign_breached"] and sla["assigned_at"] is None:
             _alert("SLA_ASSIGN_BREACH", c, 0, f"{c['code']} has waited {sla['assign_min']:g} min for a responder (target {sla['assign_target_min']:g})", now, changes)
         if sla["on_scene_breached"] and sla["on_scene_at"] is None:
             _alert("SLA_ON_SCENE_BREACH", c, 0, f"{c['code']}: no responder on scene after {sla['on_scene_min']:g} min (target {sla['on_scene_target_min']:g})", now, changes)
+
+
+def _hospital_alerts(now: datetime, c: dict, changes: Changes) -> None:
+    """Pre-alert problems. The stage is the pre-alert's id, so a new pre-alert to another hospital can alert again.
+    Messages carry codes, hospital names and the decline reason label only: never clinical details."""
+    pre = c.get("prealert")
+    if not pre:
+        return
+    if pre["status"] == "DECLINED" and c["hospital_id"] is None:
+        next_best = c.get("hospital_suggestion")
+        hint = f". Suggested next: {next_best['name']}" if next_best else ". No other hospital has a free bed"
+        _alert("HOSPITAL_DECLINED", c, pre["id"],
+               f"{pre['hospital_name']} declined {c['code']} ({svc.PREALERT_DECLINE_REASONS[pre['decline_reason']]}){hint}", now, changes)
+    if pre["status"] == "SENT":
+        limit = svc.dispatch_setting("hospital_response_timeout_min", config.HOSPITAL_RESPONSE_TIMEOUT_MIN)
+        if now - parse_iso(pre["sent_at"]) >= timedelta(minutes=limit):
+            _alert("HOSPITAL_NO_RESPONSE", c, pre["id"],
+                   f"{pre['hospital_name']} has not answered the pre-alert for {c['code']} after {limit:g} min", now, changes)
 
 
 def _still_true(alert: dict, case: dict | None, available: dict) -> bool:
@@ -180,6 +201,11 @@ def _still_true(alert: dict, case: dict | None, available: dict) -> bool:
         return _nobody_free(case, available)
     if kind == "POSSIBLE_DUPLICATE":
         return bool(case.get("duplicate_suggestions"))
+    if kind == "HOSPITAL_DECLINED":
+        return case["hospital_id"] is None  # resolved as soon as a new destination is chosen
+    if kind == "HOSPITAL_NO_RESPONSE":
+        pre = case.get("prealert")
+        return bool(pre) and pre["status"] == "SENT" and pre["id"] == alert["stage"]
     if kind == "SLA_ASSIGN_BREACH":
         return case["sla"]["assigned_at"] is None
     if kind == "SLA_ON_SCENE_BREACH":

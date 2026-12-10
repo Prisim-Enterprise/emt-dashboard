@@ -5,10 +5,10 @@ Bike Responder app, Ambulance app, Hospital portal) talks to the same backend AP
 dashboard is where dispatchers see and act on all of it live.
 
 ```
- User app (SOS) ─┐
- Bike app ───────┤                       ┌── Dispatch dashboard (dashboard/)
- Ambulance app ──┼──►  backend/ (API) ◄──┤
- Hospital portal ┘   FastAPI + SQLite    └── simulator/ (stands in for the field apps today)
+ User app (SOS) â”€â”
+ Bike app â”€â”€â”€â”€â”€â”€â”€â”¤                       â”Œâ”€â”€ Dispatch dashboard (dashboard/)
+ Ambulance app â”€â”€â”¼â”€â”€â–º  backend/ (API) â—„â”€â”€â”¤
+ Hospital portal â”˜   FastAPI + SQLite    â””â”€â”€ simulator/ (stands in for the field apps today)
                      + WebSocket push
 ```
 
@@ -71,12 +71,12 @@ Defined once in [backend/app/state_machine.py](backend/app/state_machine.py). Ev
 and each step is stored as an event (who, when, note). SLA timers, reports and the audit trail come from those events.
 
 ```
-NEW → TRIAGED → BIKE_ASSIGNED → BIKE_EN_ROUTE → BIKE_ON_SCENE ─┬→ CLOSED_NO_TRANSPORT
-                     │  ↑ declined                               └→ AMBULANCE_REQUESTED
-                     └→ (critical) ──────────────────────────────→ AMBULANCE_REQUESTED
-AMBULANCE_REQUESTED → AMBULANCE_ASSIGNED → AMBULANCE_EN_ROUTE → PATIENT_PICKED_UP
-                         ↑ declined
-→ AT_HOSPITAL → HANDED_OVER → CLOSED            (CANCELLED / DUPLICATE from early states)
+NEW â†’ TRIAGED â†’ BIKE_ASSIGNED â†’ BIKE_EN_ROUTE â†’ BIKE_ON_SCENE â”€â”¬â†’ CLOSED_NO_TRANSPORT
+                     â”‚  â†‘ declined                               â””â†’ AMBULANCE_REQUESTED
+                     â””â†’ (critical) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â†’ AMBULANCE_REQUESTED
+AMBULANCE_REQUESTED â†’ AMBULANCE_ASSIGNED â†’ AMBULANCE_EN_ROUTE â†’ PATIENT_PICKED_UP
+                         â†‘ declined
+â†’ AT_HOSPITAL â†’ HANDED_OVER â†’ CLOSED            (CANCELLED / DUPLICATE from early states)
 ```
 
 ## Sign-in, roles and demo accounts
@@ -258,6 +258,29 @@ Dashboard: a "Possible duplicate" badge on the case card, a side-by-side compari
 the two cases in both timelines (closed and merged cases open by link), and a "Same incident?" step in the New call dialog.
 The simulator's `--dup-rate 1` reports every SOS a second time from about 30 m away, a minute later.
 
+## Hospital coordination, treatment and closure
+
+* **Pre-alert** (`hospital_prealerts`): choosing a destination (`assign-ambulance` or `assign-hospital`) sends a pre-alert (SENT). The hospital device answers its own
+  hospital's pre-alert only: `POST /api/cases/{id}/prealert/accept` or `/decline {reason: NO_BEDS | NO_SPECIALIST | OTHER, note}`. Changing hospital cancels the
+  old one and sends a new one; cancelling or merging the case cancels it. A decline clears the destination, raises **HOSPITAL_DECLINED** and the case carries
+  `hospital_suggestion` (the next best hospital). A pre-alert unanswered for `hospital_response_timeout_min` raises **HOSPITAL_NO_RESPONSE**. The pre-alert shows priority,
+  needed specialty, the responder's assessment note, ambulance code and ETA, read from the case.
+* **Ranking** `GET /api/cases/{id}/hospital-options` (Dispatch, Operations): free beds, then needed-specialty match, then ETA; hospitals that declined go last; with no
+  specialty match it says so and falls back to the nearest with beds. The auto-choice at ambulance assignment uses the same ranking.
+* **Beds**: `POST /api/hospitals/{id}/beds` (hospital device, own hospital). `hospitals.beds_updated_at` is stamped there and on admin edits; counts older than the rule
+  `bed_stale_min` are `beds_stale` (dashboard: dashed marker, "stale" in the tooltip and picker).
+* **Clinical**: `POST /api/cases/{id}/clinical {needed_specialty_id, assessment_note}` (Dispatch, or the bike/ambulance on its own case).
+* **Treatment**: `POST /api/cases/{id}/treatment {status: UNDER_TREATMENT | ADMITTED | ICU | REFERRED | DISCHARGED, text}`, only from the destination hospital and
+  only after handover; shown in the case timeline.
+* **Closing**: `POST /transition` to `CLOSED` needs `outcome` (TREATED_ON_SCENE, TRANSPORTED_ADMITTED, TRANSPORTED_DISCHARGED, REFERRED, REFUSED_CARE, DECEASED, OTHER with
+  `outcome_note`); `CLOSED_NO_TRANSPORT` defaults to TREATED_ON_SCENE. **Feedback**: `POST /api/cases/{id}/feedback {rating 1-5, comment}` from Dispatch, or from the user app for a
+  case it raised (it gets only an acknowledgement back). Both store who and when.
+* **Health data** (assessment notes, treatment updates, outcome and feedback text) travels only inside case records, which go to roles that can view cases. Alert
+  messages carry codes, hospital names and the decline reason label only; device accounts cannot open the live feed; nothing is written to logs (tested).
+
+The simulator: `--hospital-decline-rate 0.5` makes hospitals decline half the pre-alerts; hospitals also update beds and post treatment updates, bikes name a needed
+specialty, and the auto-dispatcher closes with an outcome and sometimes records feedback.
+
 ## API contract for the other apps
 
 | Who may call | Call | Purpose |
@@ -308,6 +331,7 @@ The production server won't have these limits; PostgreSQL + PostGIS replaces SQL
   [backend/app/config.py](backend/app/config.py); after first start they live in the database (`sla_rules`) and are edited with `PUT /api/admin/rules/sla/{priority}`.
 - Responder accept timeout 60 s and minimum 3 bikes per area (same: seeded, then edited in `settings`).
 - Alert recipients per alert type are my defaults, not confirmed.
+- Hospital response timeout 3 min, bed data stale after 2 h, HOSPITAL_DECLINED / HOSPITAL_NO_RESPONSE to Dispatch; the outcome and treatment-status lists (fixed in code, not editable).
 - Duplicate SOS radius 200 m and window 10 min (rules, editable); POSSIBLE_DUPLICATE goes to Dispatch.
 - ETAs are straight-line estimates; production needs road routing (Google / Ola Maps).
 - Hospitals and fleet in the seed data are demo values.

@@ -71,14 +71,17 @@ function DispatchForm({ value, onSaved }: { value: Rules["dispatch"]; onSaved: (
   const [auto, setAuto] = useState(value.auto_reassign >= 1);
   const [radius, setRadius] = useState(String(value.duplicate_radius_m));
   const [window_, setWindow] = useState(String(value.duplicate_window_min));
+  const [hospTimeout, setHospTimeout] = useState(String(value.hospital_response_timeout_min));
+  const [bedStale, setBedStale] = useState(String(value.bed_stale_min));
   const [saved, setSaved] = useState(false);
-  const s = useSubmit(["accept_timeout_sec", "min_bikes_per_area", "auto_reassign", "duplicate_radius_m", "duplicate_window_min"]);
+  const s = useSubmit(["accept_timeout_sec", "min_bikes_per_area", "auto_reassign", "duplicate_radius_m", "duplicate_window_min", "hospital_response_timeout_min", "bed_stale_min"]);
   const { ref, hidden } = useHiddenErrors<HTMLElement>(s);
-  useEffect(() => { setTimeoutV(String(value.accept_timeout_sec)); setMinBikes(String(value.min_bikes_per_area)); setAuto(value.auto_reassign >= 1); setRadius(String(value.duplicate_radius_m)); setWindow(String(value.duplicate_window_min)); }, [value.accept_timeout_sec, value.min_bikes_per_area, value.auto_reassign, value.duplicate_radius_m, value.duplicate_window_min]);
+  useEffect(() => { setTimeoutV(String(value.accept_timeout_sec)); setMinBikes(String(value.min_bikes_per_area)); setAuto(value.auto_reassign >= 1); setRadius(String(value.duplicate_radius_m)); setWindow(String(value.duplicate_window_min)); setHospTimeout(String(value.hospital_response_timeout_min)); setBedStale(String(value.bed_stale_min)); }, [value.hospital_response_timeout_min, value.bed_stale_min, value.accept_timeout_sec, value.min_bikes_per_area, value.auto_reassign, value.duplicate_radius_m, value.duplicate_window_min]);
   const dirty = Number(timeout) !== value.accept_timeout_sec || Number(minBikes) !== value.min_bikes_per_area || auto !== (value.auto_reassign >= 1)
-    || Number(radius) !== value.duplicate_radius_m || Number(window_) !== value.duplicate_window_min;
+    || Number(radius) !== value.duplicate_radius_m || Number(window_) !== value.duplicate_window_min
+    || Number(hospTimeout) !== value.hospital_response_timeout_min || Number(bedStale) !== value.bed_stale_min;
   const save = async () => {
-    const r = await s.run(() => http.put("/admin/rules/dispatch", { accept_timeout_sec: Number(timeout), min_bikes_per_area: Number(minBikes), auto_reassign: auto, duplicate_radius_m: Number(radius), duplicate_window_min: Number(window_) }));
+    const r = await s.run(() => http.put("/admin/rules/dispatch", { accept_timeout_sec: Number(timeout), min_bikes_per_area: Number(minBikes), auto_reassign: auto, duplicate_radius_m: Number(radius), duplicate_window_min: Number(window_), hospital_response_timeout_min: Number(hospTimeout), bed_stale_min: Number(bedStale) }));
     if (r) { setSaved(true); onSaved(); window.setTimeout(() => setSaved(false), 2500); }
   };
   return (
@@ -98,6 +101,14 @@ function DispatchForm({ value, onSaved }: { value: Rules["dispatch"]; onSaved: (
         </Field>
         <Field label="Duplicate SOS time window (minutes)" error={s.fields.duplicate_window_min} hint="1 to 240. How recent the other case must be">
           <input value={window_} onChange={(e) => setWindow(e.target.value)} inputMode="numeric" />
+        </Field>
+      </div>
+      <div className="two narrow">
+        <Field label="Hospital response timeout (minutes)" error={s.fields.hospital_response_timeout_min} hint="1 to 120. A pre-alert nobody answered for this long raises an alert">
+          <input value={hospTimeout} onChange={(e) => setHospTimeout(e.target.value)} inputMode="numeric" />
+        </Field>
+        <Field label="Bed data counts as stale after (minutes)" error={s.fields.bed_stale_min} hint="5 to 10080 (120 = 2 hours). Older bed counts are marked on the map and in the picker">
+          <input value={bedStale} onChange={(e) => setBedStale(e.target.value)} inputMode="numeric" />
         </Field>
       </div>
       <label className="toggle inline">
