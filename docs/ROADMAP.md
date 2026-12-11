@@ -52,9 +52,8 @@ Build in milestone order; each numbered item is roughly one feature branch.
 
 ## Milestone 3: Reports, audit, API contract
 
-8. **Reports and analytics** ⬜. Response time and TAT per stage, SLA compliance by area/division/day/shift, resource
-   utilisation, outcomes, feedback; CSV export; date filters.
-9. **Audit log viewer** ⬜. Who did what, when (case actions, logins, config changes); Auditor read-only.
+8. **Reports and analytics** ✅ (backend and dashboard done on `feature/reports`, pending the owner's manual test). Turnaround per stage, SLA compliance by priority/area/shift with a breach list, volume, resource use and coverage gaps, hospitals, outcomes and feedback; filters (dates, division, area, priority); CSV export, which is audited.
+9. **Audit log viewer** ✅ (done on `feature/reports`, pending the owner's manual test). One searchable, paged, read-only page over case events, config changes, sign-ins and failed sign-ins, alert escalations and acknowledgements, report exports; CSV export (audited).
 10. **API contract document** ⬜. One document for the three apps that send data to the dashboard (customer app, rider/bike app, ambulance app):
     endpoints, request and response fields, login, the case lifecycle each app drives, and example calls. Generated from the running API where possible.
 

@@ -198,9 +198,9 @@ SLA targets, coverage gaps and the stats all read these rules, using each case's
 
 ## Dashboard: Admin and Audit log views
 
-The top bar shows only the views the signed-in role may open (`#/ops`, `#/admin/<page>`, `#/audit`; a reload keeps the view).
+The top bar shows only the views the signed-in role may open (`#/ops`, `#/admin/<page>`, `#/reports/<report>`, `#/audit`; a reload keeps the view).
 - **Admin** (ADMIN): Hierarchy (divisions, areas, wards with a pasted or uploaded GeoJSON boundary and a map preview), Hospitals and doctors (location picked on a map, specialties), Fleet (bikes, ambulances, partners), Rules and alerts (SLA per priority, accept timeout, minimum bikes, alert recipients), Users (create, change role, deactivate, reset password; a temporary password is shown once). Nothing is deleted; lists have "Show inactive". Server validation errors appear next to the field and `warnings` are shown after saving.
-- **Audit log** (ADMIN, AUDITOR): filter by entity, user and date, with a before/after view per change.
+- **Reports** and **Audit log**: see "Reports and the audit log" below.
 - **Operations** refreshes hospitals, vehicles and areas when an admin saves (WebSocket `config` message); "Ward boundaries" is an optional map layer.
 - **Passwords:** a temporary password forces a change screen before anything else; everyone has "Change password" in the user menu.
 
@@ -318,6 +318,33 @@ database triggers refuse `UPDATE` and `DELETE`. The sender is always taken from 
 * **Dashboard**: a Chat tab in the case detail (thread, message box, Log a call), an unread badge on the case cards and on the tab; opening the thread marks it read.
 * **Simulator**: the bike sometimes tells dispatch "On scene, patient conscious"; a hospital sometimes answers a pre-alert in chat.
 
+## Reports and the audit log
+
+**Permissions.** `reports.view`: Operations, Auditor, Admin (Dispatch, Doctor, responder and hospital devices are refused). `audit.view`: Auditor, Admin.
+
+**Endpoints** (all read only, all guarded):
+* `GET /api/reports/{tat|sla|volume|resources|hospitals|outcomes}` with `from`, `to` (India dates, inclusive; default the last 7 days; at most 800 days), `division_id`, `area_id`, `priority`.
+  Every report has the same shape `{report, title, filters, generated_at, notes, tables: [{name, title, columns: [{key, label, link?}], rows}]}`, so the dashboard has one table renderer and one CSV writer.
+  `format=csv` downloads the same tables (sections headed `# title`; `table=<name>` limits it to one table). Cells starting with `=`, `+`, `@` are prefixed with `'` so a spreadsheet does not run them.
+* `GET /api/audit-log` with `from`, `to`, `actor` (contains), `type`, `case_code`, `page`, `page_size` (max 200) → `{items, total, page, pages, ...}`, newest first; `format=csv` exports up to 5000 matching entries.
+  Types: `CASE_EVENT`, `CONFIG_CHANGE` (old and new values as stored), `LOGIN`, `LOGIN_FAILED`, `ALERT_ESCALATED`, `ALERT_ACKNOWLEDGED`, `REPORT_EXPORT`.
+
+**How the numbers are made.**
+* Case reports select cases by creation time in the chosen India-day range plus division, area and priority. Times are UTC in the data and India time on screen.
+* Turnaround uses closed cases only, from `case_events` (plain status changes). Median, and 90th percentile by nearest rank. A stage a case skipped (for example no ambulance) is left out of that stage's count.
+* SLA uses the same definitions as the live SLA alerts: assigned = first bike/ambulance assigned; on scene = first bike on scene or patient picked up; against the **current** target of the case's priority.
+  A case still open and past a target with the stage not reached counts as breached. Shifts come from the dispatch settings `shift1/2/3_start_hour` (default 06:00, 14:00, 22:00, so 22:00-06:00 runs overnight), set with `PUT /api/admin/rules/dispatch`; they must be increasing hours.
+* Resource use needs data the prototype did not keep, so two tables were added and are filled **from now on** (earlier cases have no busy time):
+  `responder_assignments(responder_id, case_id, started_at, ended_at)` (written when a bike/ambulance is assigned, closed when it is released) and
+  `coverage_gaps(area_id, started_at, ended_at, min_required, lowest_available)` (opened by the escalation pass when an area has fewer available bikes than the minimum). Busy share is busy time within the period over the period length.
+  Also `export_log(at, actor, report, filters, row_count)`, kept on a dev reset like `auth_events`. Indexes were added on `cases.created_at`, `case_events.at`, `alerts` and `config_audit.at`.
+* Declines are a responder moving a case back to triage; timeouts are an assignment that expired or was reassigned by dispatch.
+
+**Privacy.** Reports contain counts, times, codes, areas and priorities only: no patient names, phones, vitals or clinical notes. Feedback comments appear only for roles with clinical view (not the Auditor).
+In the audit log, event notes follow the same masking as the case view for roles without clinical view. Passwords, hashes and tokens are never recorded. Every CSV export (report or audit log) writes a `REPORT_EXPORT` entry with who, which report and which filters; looking at the screen does not.
+
+**Dashboard.** `#/reports/<tat|sla|volume|resources|hospitals|outcomes>` (filter bar, SVG charts, tables, "Download CSV"; case codes open the case on the Operations view) and `#/audit` (filters, paging, CSV).
+
 ## API contract for the other apps
 
 | Who may call | Call | Purpose |
@@ -349,6 +376,8 @@ database triggers refuse `UPDATE` and `DELETE`. The sender is always taken from 
 | The assigned bike or ambulance (and admin) | `POST /api/cases/{id}/vitals` | One vitals reading |
 | Doctor, admin | `POST /api/cases/{id}/guidance`, `POST /api/cases/{id}/treatment` | Medical guidance; treatment update after handover (the destination hospital may also post treatment) |
 | Staff roles (admin, dispatch, operations, doctor, auditor); a responder device (its own case and chat); a hospital device (chat of cases it is the destination of); the customer app is refused | `WS /ws?token=<jwt>` | Live push: `case`, `responder`, `stats`, `config`; each client only receives what its role may read, `case` messages masked without clinical view |
+| Admin, operations, auditor | `GET /api/reports/{name}` (`format=csv`) | Reports; a CSV download is audited |
+| Admin, auditor | `GET /api/audit-log` (`format=csv`) | Audit log |
 | Admin, and only with `EMT_ENV=dev` | `POST /api/dev/reset` | Wipe cases and re-seed (including demo accounts) |
 
 Responder-device moves (nothing else, and never cancel, handover or close):
@@ -378,6 +407,7 @@ The production server won't have these limits; PostgreSQL + PostGIS replaces SQL
 - Alert recipients per alert type are my defaults, not confirmed.
 - Hospital response timeout 3 min, bed data stale after 2 h, HOSPITAL_DECLINED / HOSPITAL_NO_RESPONSE to Dispatch; the outcome and treatment-status lists (fixed in code, not editable).
 - Duplicate SOS radius 200 m and window 10 min (rules, editable); POSSIBLE_DUPLICATE goes to Dispatch.
+- Shift hours 06:00-14:00, 14:00-22:00, 22:00-06:00 (editable setting) and reporting SLA against today's targets (not the targets in force when the case happened) are my choices; the 90th percentile uses nearest rank.
 - ETAs are straight-line estimates; production needs road routing (Google / Ola Maps).
 - Hospitals and fleet in the seed data are demo values.
 - Masking for the Auditor (first letter of names, last two digits of phones), the vitals ranges accepted, and the Doctor posting treatment only after handover are my choices, not confirmed.

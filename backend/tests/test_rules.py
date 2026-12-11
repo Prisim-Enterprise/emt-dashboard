@@ -25,7 +25,8 @@ def test_rules_are_seeded_from_config_defaults():
         assert priority == {"assign_min": 2.0, "on_scene_min": 8.0}          # config.py's SLA_* placeholders
     assert rules["dispatch"] == {"accept_timeout_sec": 60.0, "min_bikes_per_area": 3.0, "auto_reassign": 1.0,
                                  "duplicate_radius_m": 200.0, "duplicate_window_min": 10.0,
-                                 "hospital_response_timeout_min": 3.0, "bed_stale_min": 120.0}
+                                 "hospital_response_timeout_min": 3.0, "bed_stale_min": 120.0,
+                                 "shift1_start_hour": 6.0, "shift2_start_hour": 14.0, "shift3_start_hour": 22.0}
 
 
 def test_sla_block_and_stats_use_the_rule_for_each_cases_priority():
@@ -80,7 +81,8 @@ def test_dispatch_settings_are_editable_and_validated():
     r = c.put("/api/admin/rules/dispatch", json={"accept_timeout_sec": 90})
     assert r.status_code == 200 and r.json() == {"accept_timeout_sec": 90.0, "min_bikes_per_area": 3.0, "auto_reassign": 1.0,
                                  "duplicate_radius_m": 200.0, "duplicate_window_min": 10.0,
-                                 "hospital_response_timeout_min": 3.0, "bed_stale_min": 120.0}  # partial update
+                                 "hospital_response_timeout_min": 3.0, "bed_stale_min": 120.0,
+                                 "shift1_start_hour": 6.0, "shift2_start_hour": 14.0, "shift3_start_hour": 22.0}  # partial update
     assert c.get("/api/rules").json()["dispatch"]["accept_timeout_sec"] == 90
     for body in ({}, {"accept_timeout_sec": 1}, {"accept_timeout_sec": 99999}, {"min_bikes_per_area": -1}, {"min_bikes_per_area": 99}):
         assert c.put("/api/admin/rules/dispatch", json=body).status_code == 422, body

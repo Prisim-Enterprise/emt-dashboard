@@ -318,3 +318,23 @@ export interface AuditRow {
   id: number; at: string; actor: string; entity: string; entity_id: string | null; action: string;
   before: Record<string, unknown> | null; after: Record<string, unknown> | null;
 }
+
+// ---------------------------------------------------------------- reports and the audit log
+
+export interface ReportColumn { key: string; label: string; link?: "case" }
+export interface ReportTable {
+  name: string; title: string; columns: ReportColumn[];
+  rows: Record<string, string | number | null>[];
+}
+export interface ReportFilters { from: string; to: string; division_id: number | null; area_id: number | null; priority: Priority | null }
+export interface Report {
+  report: string; title: string; filters: ReportFilters; generated_at: string; notes: string[]; tables: ReportTable[];
+}
+
+export type AuditType =
+  | "CASE_EVENT" | "CONFIG_CHANGE" | "LOGIN" | "LOGIN_FAILED" | "ALERT_ESCALATED" | "ALERT_ACKNOWLEDGED" | "REPORT_EXPORT";
+export interface AuditItem {
+  at: string; type: AuditType; actor: string; case_id: number | null; case_code: string | null; summary: string;
+  detail: Record<string, unknown>;
+}
+export interface AuditFeed { items: AuditItem[]; total: number; page: number; page_size: number; pages: number }

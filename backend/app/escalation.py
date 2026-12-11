@@ -69,6 +69,7 @@ def run_once(now: datetime | None = None) -> Changes:
 def _pass(now: datetime) -> Changes:
     changes = Changes()
     _expire_unaccepted(now, changes)
+    svc.record_coverage()  # for the coverage-gap report
     cases = {c["id"]: c for c in svc.list_cases("active", limit=1000)}
     available = _available_responders()
     _raise_alerts(now, cases, available, changes)

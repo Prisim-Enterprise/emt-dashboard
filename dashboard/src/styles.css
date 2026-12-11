@@ -360,3 +360,27 @@ ul.history { list-style: none; margin: 0; padding: 0; display: flex; flex-direct
 .call-form label { display: flex; flex-direction: column; gap: 2px; }
 .outcome-box { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 13px; background: #121826; display: flex; flex-direction: column; gap: 6px; }
 .modal select, .modal textarea, .modal input { width: 100%; }
+
+/* ---------------------------------------------------------------- reports and the audit log */
+.scroll-page { flex: 1; overflow-y: auto; min-height: 0; }
+.linkbtn { background: none; border: none; padding: 0; color: #93c5fd; text-decoration: underline; cursor: pointer; font: inherit; }
+.linkbtn:hover:not(:disabled) { background: none; color: #bfdbfe; }
+.table td.num { font-variant-numeric: tabular-nums; }
+.report-block { display: flex; flex-direction: column; gap: 4px; }
+.reports .note { margin: 0; }
+.chart { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; max-width: 820px; }
+.chart figcaption { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 6px; }
+.chart svg { width: 100%; height: auto; display: block; }
+.chart .axis { fill: var(--muted); font-size: 12px; }
+.chart .axis.small { font-size: 11px; }
+.chart .axis-line { stroke: var(--line); }
+.bar-median { fill: #3b82f6; }
+.bar-p90 { fill: #f59e0b; }
+.bar-crit { fill: var(--crit); }
+.bar-high { fill: var(--high); }
+.bar-normal { fill: var(--normal); }
+.pager { display: flex; align-items: center; gap: 12px; }
+.pill.type-login_failed { background: #7f1d1d; color: #fecaca; margin-left: 0; }
+.pill.type-config_change { background: #1e3a8a; color: #bfdbfe; margin-left: 0; }
+.pill.type-report_export { background: #78350f; color: #fde68a; margin-left: 0; }
+.pill.type-case_event, .pill.type-login, .pill.type-alert_escalated, .pill.type-alert_acknowledged { background: #1f2937; color: #d1d5db; margin-left: 0; }
