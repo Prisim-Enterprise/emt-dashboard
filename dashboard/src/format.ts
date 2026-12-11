@@ -71,4 +71,7 @@ export const TREATMENT_LABEL: Record<string, string> = {
   UNDER_TREATMENT: "Under treatment", ADMITTED: "Admitted", ICU: "In ICU", REFERRED: "Referred", DISCHARGED: "Discharged",
 };
 
+export const AVPU_LABEL: Record<string, string> = { A: "Alert", V: "Responds to voice", P: "Responds to pain", U: "Unresponsive" };
+export const SEX_LABEL: Record<string, string> = { M: "Male", F: "Female", OTHER: "Other" };
+
 export const DECLINE_LABEL: Record<string, string> = { NO_BEDS: "no beds", NO_SPECIALIST: "no specialist available", OTHER: "other reason" };

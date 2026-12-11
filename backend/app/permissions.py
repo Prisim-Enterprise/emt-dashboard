@@ -53,6 +53,12 @@ ALL = "*"  # ADMIN holds every permission
 #   hospitals.update_beds POST /hospitals/{id}/beds; a hospital device only for its own hospital
 #   treatment.update      POST /cases/{id}/treatment; a hospital device only for the destination hospital, after handover
 #   feedback.give         POST /cases/{id}/feedback; the user app only for a case it created
+#   clinical.view         patient details, vitals, assessment, guidance, treatment updates and case history (health data).
+#                         Without it a role that can view cases sees them with names and phones masked and no clinical fields.
+#                         The responder on a case and the hospital it is going to see that case's clinical data too (per-record rule).
+#   patient.edit          POST /cases/{id}/patient; the user app only for a case it raised, a responder only for the case it is on
+#   vitals.record         POST /cases/{id}/vitals; only the responder assigned to the case
+#   guidance.give         POST /cases/{id}/guidance (a doctor's medical guidance)
 #   alerts.view           GET /alerts (the open ones addressed to your role), GET /cases/{id}/alerts, WebSocket "alert"
 #   alerts.ack            POST /alerts/{id}/acknowledge (only for an alert your role is a recipient of)
 #   config.audit_view     GET /admin/audit
@@ -62,18 +68,19 @@ PERMISSIONS: dict[Role, frozenset[str]] = {
     Role.DISPATCH: frozenset({
         "cases.view", "cases.create", "cases.create_call", "cases.triage", "cases.assign",
         "cases.assign_hospital", "cases.transition.any", "cases.merge", "cases.clinical", "feedback.give",
+        "clinical.view", "patient.edit",
         "ops.view", "hospitals.view", "responders.manage", "master.view", "alerts.view", "alerts.ack",
     }),
     Role.OPERATIONS: frozenset({
-        "cases.view", "cases.assign_hospital", "cases.transition.handover_close",
+        "cases.view", "clinical.view", "cases.assign_hospital", "cases.transition.handover_close",
         "ops.view", "hospitals.view", "master.view", "alerts.view", "alerts.ack",
     }),
-    Role.DOCTOR: frozenset({"cases.view", "alerts.view"}),
+    Role.DOCTOR: frozenset({"cases.view", "alerts.view", "clinical.view", "guidance.give", "treatment.update"}),
     Role.AUDITOR: frozenset({"cases.view", "ops.view", "hospitals.view", "master.view", "config.audit_view", "alerts.view"}),
-    Role.USER_APP: frozenset({"cases.create", "feedback.give"}),
+    Role.USER_APP: frozenset({"cases.create", "feedback.give", "patient.edit"}),
     Role.RESPONDER: frozenset({
         "cases.view_scoped", "cases.transition.assigned", "hospitals.view",
-        "responders.view_self", "responders.self", "cases.clinical",
+        "responders.view_self", "responders.self", "cases.clinical", "patient.edit", "vitals.record",
     }),
     Role.HOSPITAL: frozenset({
         "cases.view_scoped", "cases.transition.own_hospital", "prealerts.respond", "hospitals.update_beds", "treatment.update",

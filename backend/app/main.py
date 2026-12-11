@@ -14,7 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import auth, config, escalation
+from . import auth, config, escalation, privacy
 from . import services as svc
 from .admin_api import router as admin_router
 from .auth import User, current_user, current_user_any, require
@@ -100,6 +100,37 @@ class PasswordChangeIn(BaseModel):
     new_password: str = Field(min_length=1, max_length=256)
 
 
+PHONE_PATTERN = r"^(\+?[0-9][0-9 ()\-]{3,18})?$"  # blank clears it
+
+
+class PatientIn(BaseModel):
+    """Who the patient is. Every field is optional; an unknown patient is normal. Only the fields sent are changed."""
+    name: str | None = Field(default=None, max_length=120)
+    age: int | None = Field(default=None, ge=0, le=120)
+    age_approx: bool | None = None  # the age is a guess
+    sex: Literal["M", "F", "OTHER"] | None = None
+    conditions: str | None = Field(default=None, max_length=500)
+    allergies: str | None = Field(default=None, max_length=500)
+    phone: str | None = Field(default=None, pattern=PHONE_PATTERN)  # only when different from the caller's
+
+
+class VitalsIn(BaseModel):
+    """One reading. Every measurement is optional but at least one is needed. Temperature in Celsius, glucose in mg/dL."""
+    pulse: int | None = Field(default=None, ge=20, le=300)
+    bp_systolic: int | None = Field(default=None, ge=40, le=300)
+    bp_diastolic: int | None = Field(default=None, ge=20, le=200)
+    spo2: int | None = Field(default=None, ge=50, le=100)
+    resp_rate: int | None = Field(default=None, ge=4, le=80)
+    temperature_c: float | None = Field(default=None, ge=30, le=45)
+    avpu: Literal["A", "V", "P", "U"] | None = None  # Alert, Voice, Pain, Unresponsive
+    glucose_mgdl: int | None = Field(default=None, ge=10, le=1000)
+    taken_at: datetime | None = None  # when it was measured; default now
+
+
+class GuidanceIn(BaseModel):
+    text: str = Field(min_length=1, max_length=1000)
+
+
 class SOSIn(BaseModel):
     lat: float = Field(**LAT)
     lng: float = Field(**LNG)
@@ -108,6 +139,7 @@ class SOSIn(BaseModel):
     caller_phone: str | None = Field(default=None, max_length=20)
     source: Literal["APP", "CALL"] = "APP"
     priority: Priority | None = None
+    patient: PatientIn | None = None
 
 
 class TriageIn(BaseModel):
@@ -273,7 +305,8 @@ async def cases(
     user: User = Depends(require("cases.view", "cases.view_scoped")),
 ):
     if user.can("cases.view"):
-        return svc.list_cases(scope)
+        listed = svc.list_cases(scope)
+        return listed if user.can("clinical.view") else [privacy.redact_case(c) for c in listed]  # the Auditor sees masked cases
     if user.role == Role.HOSPITAL:  # only cases routed to this hospital
         return svc.list_cases(scope, hospital_id=user.hospital_id)
     current = svc.get_responder(user.responder_id)["current_case_id"]  # responder: only the case it is on
@@ -291,7 +324,7 @@ async def case(case_id: int, user: User = Depends(require("cases.view", "cases.v
     found = svc.get_case(case_id)
     if not auth.can_view_case(user, found):
         raise HTTPException(403, "Your role is not allowed to see this case")
-    return found
+    return found if auth.clinical_view(user, found) else privacy.redact_case(found)
 
 
 @app.get("/api/cases/{case_id}/candidates")
@@ -306,8 +339,12 @@ async def create_case(body: SOSIn, user: User = Depends(require("cases.create", 
     # The user app may only raise an app SOS; phone calls and a preset priority belong to the call-taker.
     if not user.can("cases.create_call") and (body.source != "APP" or body.priority is not None):
         raise HTTPException(403, "Your role may only create app SOS cases, without a priority")
-    created = await push_case(svc.create_case(body.model_dump(), user.actor))
+    data = body.model_dump()
+    data["patient"] = body.patient.model_dump(exclude_unset=True) if body.patient else None
+    created = await push_case(svc.create_case(data, user.actor))
     await escalation.tick()  # a critical SOS alerts at once, not at the next pass
+    if user.role == Role.USER_APP:  # the customer screen needs only a few fields (see services.customer_view)
+        return svc.customer_view(svc.get_case(created["id"], include_events=False))
     return created
 
 
@@ -409,6 +446,42 @@ async def clinical(case_id: int, body: ClinicalIn, user: User = Depends(require(
     if user.role == Role.RESPONDER and not auth.is_assigned(user, case):
         raise HTTPException(403, "You can only update the case you are on")
     return await push_case(svc.update_clinical(case_id, user.actor, body.model_dump(exclude_unset=True)))
+
+
+@app.post("/api/cases/{case_id}/patient")
+async def patient_details(case_id: int, body: PatientIn, user: User = Depends(require("patient.edit"))):
+    """Fill in or correct the patient's details. The user app only for a case it raised, a responder only for the case it is on."""
+    case = svc.get_case(case_id, include_events=False)
+    if user.role == Role.USER_APP and case["created_by"] != user.actor:
+        raise HTTPException(403, "You can only add patient details to a case you raised")
+    if user.role == Role.RESPONDER and not auth.is_assigned(user, case):
+        raise HTTPException(403, "You can only update the case you are on")
+    done = await push_case(svc.update_patient(case_id, user.actor, body.model_dump(exclude_unset=True)))
+    return {"ok": True} if user.role == Role.USER_APP else done  # the app never gets the case record back
+
+
+@app.post("/api/cases/{case_id}/vitals")
+async def vitals(case_id: int, body: VitalsIn, user: User = Depends(require("vitals.record"))):
+    """A vitals reading from the responder on the case."""
+    case = svc.get_case(case_id, include_events=False)
+    if user.role == Role.RESPONDER and not auth.is_assigned(user, case):
+        raise HTTPException(403, "You can only record vitals for the case you are on")
+    values = body.model_dump(exclude={"taken_at"})
+    taken = body.taken_at.astimezone(timezone.utc).isoformat(timespec="milliseconds") if body.taken_at else None
+    return await push_case(svc.record_vitals(case_id, user.actor, values, taken))
+
+
+@app.post("/api/cases/{case_id}/guidance")
+async def guidance(case_id: int, body: GuidanceIn, user: User = Depends(require("guidance.give"))):
+    """A doctor's medical guidance. It shows in the case timeline and is pushed live to everyone watching the case,
+    including the responder on it."""
+    return await push_case(svc.add_guidance(case_id, user.actor, body.text))
+
+
+@app.get("/api/cases/{case_id}/history")
+async def history(case_id: int, _: User = Depends(require("clinical.view"))):
+    """Earlier cases from the same caller phone or patient phone."""
+    return svc.case_history(case_id)
 
 
 @app.post("/api/cases/{case_id}/treatment")
@@ -540,11 +613,12 @@ async def ws(websocket: WebSocket, token: str | None = Query(default=None)):
         await websocket.close(code=WS_CLOSE_UNAUTHORIZED)
         return
     user, expires = found
-    if not user.can("cases.view") or user.must_change_password:
+    # Staff dashboards, and responder devices (which are sent only the case they are on).
+    if not (user.can("cases.view") or (user.role == Role.RESPONDER and user.can("cases.view_scoped"))) or user.must_change_password:
         await websocket.accept()
         await websocket.close(code=WS_CLOSE_FORBIDDEN)
         return
-    await hub.connect(websocket, user.can, expires, user.role.value)
+    await hub.connect(websocket, user.can, expires, user.role.value, user.responder_id if user.role == Role.RESPONDER else None)
     try:
         while True:
             await websocket.receive_text()  # keep-alive; clients don't send commands here

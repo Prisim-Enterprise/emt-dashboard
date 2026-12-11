@@ -119,8 +119,42 @@ CREATE TABLE IF NOT EXISTS cases (
     feedback_rating INTEGER CHECK (feedback_rating BETWEEN 1 AND 5),
     feedback_comment TEXT,
     feedback_by TEXT,
-    feedback_at TEXT
+    feedback_at TEXT,
+    -- Who the patient is, as far as anyone knows. Every field is optional: an unknown patient is normal. Health data.
+    patient_name TEXT,
+    patient_age INTEGER CHECK (patient_age BETWEEN 0 AND 120),
+    patient_age_approx INTEGER NOT NULL DEFAULT 0 CHECK (patient_age_approx IN (0, 1)),
+    patient_sex TEXT CHECK (patient_sex IN ('M', 'F', 'OTHER')),
+    patient_conditions TEXT,
+    patient_allergies TEXT,
+    patient_phone TEXT                          -- only when different from the caller's
 );
+-- Vitals readings from the responder on the case (health data). Every measurement is optional; taken_at is when it was measured.
+CREATE TABLE IF NOT EXISTS case_vitals (
+    id INTEGER PRIMARY KEY,
+    case_id INTEGER NOT NULL REFERENCES cases(id),
+    pulse INTEGER,
+    bp_systolic INTEGER,
+    bp_diastolic INTEGER,
+    spo2 INTEGER,
+    resp_rate INTEGER,
+    temperature_c REAL,
+    avpu TEXT CHECK (avpu IN ('A', 'V', 'P', 'U')),
+    glucose_mgdl INTEGER,
+    taken_at TEXT NOT NULL,
+    recorded_at TEXT NOT NULL,
+    actor TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_vitals_case ON case_vitals(case_id, taken_at);
+-- Medical guidance a doctor gives to the people on a case (health data).
+CREATE TABLE IF NOT EXISTS case_guidance (
+    id INTEGER PRIMARY KEY,
+    case_id INTEGER NOT NULL REFERENCES cases(id),
+    actor TEXT NOT NULL,
+    text TEXT NOT NULL,
+    at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_guidance_case ON case_guidance(case_id, at);
 -- A pre-alert tells a hospital a patient is coming. Only one is live (SENT or ACCEPTED) per case; the rest are history.
 -- What the hospital needs to see (priority, specialty, assessment, ambulance, ETA) is read from the case when shown.
 CREATE TABLE IF NOT EXISTS hospital_prealerts (
@@ -368,7 +402,7 @@ def reset_db() -> None:
     # describes the demo rows being wiped, and their ids restart from 1 (dev only; production has no reset).
     c.execute("PRAGMA foreign_keys = OFF")
     c.executescript(
-        "DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
+        "DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
         "DROP TABLE IF EXISTS cases; DROP TABLE IF EXISTS doctors; DROP TABLE IF EXISTS hospital_specialties;"
         "DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS specialties; DROP TABLE IF EXISTS ambulance_partners;"
         "DROP TABLE IF EXISTS wards; DROP TABLE IF EXISTS areas; DROP TABLE IF EXISTS divisions;"
@@ -428,6 +462,10 @@ def migrate(c: sqlite3.Connection) -> None:
             ("outcome", "TEXT"), ("outcome_note", "TEXT"), ("outcome_by", "TEXT"), ("outcome_at", "TEXT"),
             ("feedback_rating", "INTEGER CHECK (feedback_rating BETWEEN 1 AND 5)"), ("feedback_comment", "TEXT"),
             ("feedback_by", "TEXT"), ("feedback_at", "TEXT"),
+            ("patient_name", "TEXT"), ("patient_age", "INTEGER CHECK (patient_age BETWEEN 0 AND 120)"),
+            ("patient_age_approx", "INTEGER NOT NULL DEFAULT 0 CHECK (patient_age_approx IN (0, 1))"),
+            ("patient_sex", "TEXT CHECK (patient_sex IN ('M', 'F', 'OTHER'))"), ("patient_conditions", "TEXT"),
+            ("patient_allergies", "TEXT"), ("patient_phone", "TEXT"),
         ):
             _add_column(c, "cases", col, decl)
         c.execute("UPDATE cases SET created_by = (SELECT e.actor FROM case_events e WHERE e.case_id = cases.id ORDER BY e.id LIMIT 1) WHERE created_by IS NULL")

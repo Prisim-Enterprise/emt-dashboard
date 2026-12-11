@@ -1,6 +1,7 @@
 """Business operations behind every API call. Each change to a case goes through _move()."""
 
 import json
+import re
 import sqlite3
 from functools import lru_cache
 from datetime import datetime, timedelta, timezone
@@ -223,6 +224,8 @@ def get_case(case_id: int, include_events: bool = True) -> dict:
         case["treatment_updates"] = _all(
             "SELECT t.id, t.hospital_id, h.name AS hospital_name, t.status, t.text, t.actor, t.at FROM treatment_updates t "
             "JOIN hospitals h ON h.id = t.hospital_id WHERE t.case_id = ? ORDER BY t.at, t.id", (case_id,))
+        case["vitals"] = _all("SELECT * FROM case_vitals WHERE case_id = ? ORDER BY taken_at DESC, id DESC", (case_id,))  # newest first
+        case["guidance"] = _all("SELECT id, actor, text, at FROM case_guidance WHERE case_id = ? ORDER BY at, id", (case_id,))
         case["duplicate_links"] = duplicate_links(case_id)
         case["merged_cases"] = _all("SELECT id, code, caller_name, caller_phone, description, created_at FROM cases WHERE duplicate_of = ? ORDER BY created_at", (case_id,))
     return case
@@ -258,6 +261,12 @@ def list_cases(scope: str = "active", limit: int = 200, hospital_id: int | None 
     out = [_decorate(r, events[r["id"]], include_events=False, rules=rules) for r in rows]
     for r in out:
         r["duplicate_suggestions"] = suggested.get(r["id"], 0)
+    guided = {
+        r["case_id"]: r["n"]
+        for r in _all(f"SELECT case_id, COUNT(*) AS n FROM case_guidance WHERE case_id IN ({','.join('?' * len(ids))}) GROUP BY case_id", tuple(ids))
+    }
+    for r in out:
+        r["guidance_count"] = guided.get(r["id"], 0)
     _attach_prealerts(out)
     return out
 
@@ -389,6 +398,8 @@ def create_case(data: dict, actor: str) -> dict:
         code = f"EMT-{datetime.now(timezone.utc):%y%m%d}-{case_id:04d}"
         conn().execute("UPDATE cases SET code = ? WHERE id = ?", (code, case_id))
         _event(case_id, None, S.NEW.value, actor, f"SOS via {data.get('source', 'APP')}", ts)
+        if data.get("patient"):
+            _write_patient(case_id, data["patient"])
         _detect_duplicates(case_id, data["lat"], data["lng"], ts)
     return get_case(case_id)
 
@@ -1151,3 +1162,123 @@ def give_feedback(case_id: int, rating: int, comment: str | None, actor: str) ->
         )
         _event(case_id, case["status"], case["status"], actor, f"Feedback recorded: {rating}/5", ts, "FEEDBACK")
     return get_case(case_id)
+
+
+# ---------------------------------------------------------------- patient record, vitals, guidance, case history
+
+PATIENT_KEYS = ("name", "age", "age_approx", "sex", "conditions", "allergies", "phone")
+VITAL_KEYS = ("pulse", "bp_systolic", "bp_diastolic", "spo2", "resp_rate", "temperature_c", "avpu", "glucose_mgdl")
+
+
+def _write_patient(case_id: int, patient: dict) -> None:
+    """Set the patient columns named in `patient` (short names: name, age, ...). Blank text clears a field."""
+    sets: dict = {}
+    for key in PATIENT_KEYS:
+        if key not in patient:
+            continue
+        value = patient[key]
+        if key == "age_approx":
+            value = 1 if value else 0
+        elif isinstance(value, str):
+            value = value.strip() or None
+        sets[f"patient_{key}"] = value
+    if sets:
+        conn().execute(f"UPDATE cases SET {', '.join(f'{c} = ?' for c in sets)} WHERE id = ?", (*sets.values(), case_id))
+
+
+def update_patient(case_id: int, actor: str, patient: dict) -> dict:
+    """Fill in or correct who the patient is. Every field is optional; only the keys sent are changed."""
+    case = get_case(case_id, include_events=False)
+    if not case["is_active"]:
+        raise BadRequest("Case is closed")
+    if not any(k in patient for k in PATIENT_KEYS):
+        raise BadRequest("Send at least one patient detail")
+    ts = now_iso()
+    with _tx():
+        _write_patient(case_id, patient)
+        conn().execute("UPDATE cases SET updated_at = ? WHERE id = ?", (ts, case_id))
+        _event(case_id, case["status"], case["status"], actor, "Patient details updated", ts, "PATIENT")  # what changed is not copied here
+    return get_case(case_id)
+
+
+def record_vitals(case_id: int, actor: str, values: dict, taken_at: str | None) -> dict:
+    case = get_case(case_id, include_events=False)
+    if not case["is_active"]:
+        raise BadRequest("Case is closed")
+    present = {k: values[k] for k in VITAL_KEYS if values.get(k) is not None}
+    if not present:
+        raise BadRequest("Send at least one measurement")
+    if (present.get("bp_systolic") is None) != (present.get("bp_diastolic") is None):
+        raise BadRequest("Blood pressure needs both the systolic and the diastolic value")
+    ts = now_iso()
+    taken = taken_at or ts
+    if parse_iso(taken) > parse_iso(ts) + timedelta(minutes=5):
+        raise BadRequest("The reading time is in the future")
+    cols = list(present)
+    with _tx():
+        conn().execute(
+            f"INSERT INTO case_vitals ({', '.join(cols)}, taken_at, recorded_at, actor, case_id) VALUES ({', '.join('?' * len(cols))}, ?, ?, ?, ?)",
+            (*present.values(), taken, ts, actor, case_id),
+        )
+        conn().execute("UPDATE cases SET updated_at = ? WHERE id = ?", (ts, case_id))
+    return get_case(case_id)
+
+
+def add_guidance(case_id: int, actor: str, text: str) -> dict:
+    case = get_case(case_id, include_events=False)
+    if not case["is_active"]:
+        raise BadRequest("Case is closed")
+    text = (text or "").strip()
+    if not text:
+        raise BadRequest("Write the guidance")
+    ts = now_iso()
+    with _tx():
+        conn().execute("INSERT INTO case_guidance (case_id, actor, text, at) VALUES (?, ?, ?, ?)", (case_id, actor, text, ts))
+        conn().execute("UPDATE cases SET updated_at = ? WHERE id = ?", (ts, case_id))
+    return get_case(case_id)
+
+
+def _digits(phone: str | None) -> str:
+    """The last 10 digits of a phone number, so '+91 98765-43210' and '9876543210' are the same number."""
+    d = re.sub(r"\D", "", phone or "")
+    return d[-10:] if len(d) >= 7 else ""
+
+
+def case_history(case_id: int) -> list[dict]:
+    """Earlier cases from the same caller phone or patient phone (either way round), newest first."""
+    case = get_case(case_id, include_events=False)
+    phones = {p for p in (_digits(case["caller_phone"]), _digits(case["patient_phone"])) if p}
+    if not phones:
+        return []
+    rows = _all(
+        "SELECT id, code, created_at, priority, status, outcome, caller_phone, patient_phone FROM cases "
+        "WHERE id != ? AND created_at < ? AND (caller_phone IS NOT NULL OR patient_phone IS NOT NULL) "
+        "ORDER BY created_at DESC LIMIT 2000", (case_id, case["created_at"]),
+    )
+    return [
+        {k: r[k] for k in ("id", "code", "created_at", "priority", "status", "outcome")}
+        for r in rows if phones & {_digits(r["caller_phone"]), _digits(r["patient_phone"])}
+    ][:50]
+
+
+# ---------------------------------------------------------------- what the customer app may see
+
+
+
+def customer_view(case: dict) -> dict:
+    """The only case data the customer app gets: code, status, priority, created time and the assigned bike/ambulance
+    (code and ETA only). No caller or patient data, no responder phone, no other cases, no clinical or hospital detail."""
+    def vehicle(rid: int | None, kind: str) -> dict | None:
+        if not rid:
+            return None
+        r = _one("SELECT code, lat, lng FROM responders WHERE id = ?", (rid,))
+        if not r:
+            return None
+        arrived = case["status"] in ("BIKE_ON_SCENE", "AMBULANCE_REQUESTED", "AMBULANCE_ASSIGNED", "AMBULANCE_EN_ROUTE", "PATIENT_PICKED_UP", "AT_HOSPITAL", "HANDED_OVER") if kind == "BIKE" else case["status"] in ("PATIENT_PICKED_UP", "AT_HOSPITAL", "HANDED_OVER")
+        eta = None if arrived or not case["is_active"] else eta_minutes(haversine_km(case["lat"], case["lng"], r["lat"], r["lng"]), kind)
+        return {"code": r["code"], "eta_min": eta}
+
+    return {
+        "id": case["id"], "code": case["code"], "status": case["status"], "priority": case["priority"], "created_at": case["created_at"],
+        "bike": vehicle(case.get("bike_id"), "BIKE"), "ambulance": vehicle(case.get("ambulance_id"), "AMBULANCE"),
+    }

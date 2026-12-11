@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
 import { liveSla, overrideTargets } from "../flow";
-import { DECLINE_LABEL, OUTCOME_LABEL, STATUS_LABEL, TREATMENT_LABEL, actorLabel, ageLabel, clock, since } from "../format";
+import { AVPU_LABEL, DECLINE_LABEL, OUTCOME_LABEL, SEX_LABEL, STATUS_LABEL, TREATMENT_LABEL, actorLabel, ageLabel, clock, since } from "../format";
 import { http } from "../api";
 import { CloseCaseDialog } from "./CloseCaseDialog";
 import { can, canMoveTo } from "../auth";
 import { ALERT_LABEL } from "../alerts";
-import type { AlertItem, Case, DuplicateLink, Hospital, HospitalOptions, Me, Priority, Responder, Specialty, Status } from "../types";
+import type { AlertItem, Case, DuplicateLink, HistoryItem, Hospital, HospitalOptions, Me, PatientInput, Priority, Responder, Specialty, Status, Vitals } from "../types";
 
 interface Props {
   user: Me;
@@ -23,6 +23,11 @@ interface Props {
   onClose: () => void;
   /** Open another case (a duplicate link in the timeline or the comparison). */
   onOpenCase: (id: number) => void;
+}
+
+/** Changes when the phones that the history is matched on change. */
+function c_phones(c: Case): string {
+  return `${c.caller_phone ?? ""}|${c.patient_phone ?? ""}`;
 }
 
 function SlaBar({ label, value, target, done, breached }: { label: string; value: number; target: number; done: boolean; breached: boolean }) {
@@ -97,13 +102,17 @@ function Candidates({ caseId, type, onAssign }: { caseId: number; type: "BIKE" |
 type TimelineItem =
   | { kind: "event"; at: string; event: NonNullable<Case["events"]>[number] }
   | { kind: "alert"; at: string; key: string; title: string; note?: string }
-  | { kind: "treatment"; at: string; key: string; title: string; note?: string };
+  | { kind: "treatment"; at: string; key: string; title: string; note?: string }
+  | { kind: "guidance"; at: string; key: string; title: string; note?: string };
 
 /** Status changes and the case's alerts (raised, escalated, acknowledged, resolved) in one time-ordered list. */
 function timeline(c: Case, history: AlertItem[]): TimelineItem[] {
   const items: TimelineItem[] = (c.events ?? []).map((event) => ({ kind: "event", at: event.at, event }));
   for (const t of c.treatment_updates ?? []) {
-    items.push({ kind: "treatment", at: t.at, key: `t${t.id}`, title: `Treatment: ${TREATMENT_LABEL[t.status] ?? t.status}`, note: `${t.text ? `${t.text} · ` : ""}${t.hospital_name}` });
+    items.push({ kind: "treatment", at: t.at, key: `t${t.id}`, title: `Treatment: ${TREATMENT_LABEL[t.status] ?? t.status}`, note: `${t.text ? `${t.text} · ` : ""}${t.hospital_name} · ${actorLabel(t.actor)}` });
+  }
+  for (const g of c.guidance ?? []) {
+    items.push({ kind: "guidance", at: g.at, key: `g${g.id}`, title: `Medical guidance · ${actorLabel(g.actor)}`, note: g.text });
   }
   for (const a of history) {
     const label = ALERT_LABEL[a.alert_type] ?? a.alert_type;
@@ -179,9 +188,10 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
   const [closing, setClosing] = useState(false);
   const [opts, setOpts] = useState<HospitalOptions | null>(null);
   const [specialties, setSpecialties] = useState<Specialty[]>([]);
+  const [past, setPast] = useState<HistoryItem[]>([]);
 
   // Live summary (from the WebSocket) wins when it's newer; the timeline comes from the fetched detail.
-  const c: Case = summary.updated_at > detail.updated_at ? { ...summary, events: detail.events, duplicate_links: detail.duplicate_links, merged_cases: detail.merged_cases } : detail;
+  const c: Case = summary.updated_at > detail.updated_at ? { ...summary, events: detail.events, duplicate_links: detail.duplicate_links, merged_cases: detail.merged_cases, vitals: detail.vitals, guidance: detail.guidance, treatment_updates: detail.treatment_updates } : detail;
   const setC = useCallback((x: Case) => setDetail((p) => newer(p, x)), []);
   const reload = useCallback(() => api.case(summary.id).then(setC).catch(() => undefined), [summary.id, setC]);
   useEffect(() => {
@@ -208,6 +218,14 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
     api.hospitalOptions(c.id).then((o) => on && setOpts(o)).catch(() => undefined);
     return () => { on = false; };
   }, [c.id, c.needed_specialty_id, c.hospital_id, c.status, c.is_active, hospitals, user]);
+  // Earlier cases from the same caller or patient phone (only for roles that may view clinical data).
+  const clinical = can(user, "clinical.view");
+  useEffect(() => {
+    if (!clinical) { setPast([]); return; }
+    let on = true;
+    api.history(summary.id).then((h) => on && setPast(h)).catch(() => undefined);
+    return () => { on = false; };
+  }, [summary.id, clinical, c_phones(detail)]);
   useEffect(() => {
     if (!can(user, "master.view")) return;
     http.get<Specialty[]>("/specialties").then((s) => setSpecialties(s.filter((x) => x.active))).catch(() => undefined);
@@ -298,7 +316,7 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
       <section>
         <p className="desc-lg">{c.description || "No description"}</p>
         <div className="small">
-          Caller: {c.caller_name ?? "unknown"} {c.caller_phone && <a href={`tel:${c.caller_phone}`}>{c.caller_phone}</a>}
+          Caller: {c.caller_name ?? "unknown"} {c.caller_phone && (clinical ? <a href={`tel:${c.caller_phone}`}>{c.caller_phone}</a> : <span>{c.caller_phone}</span>)}
         </div>
         <div className="small muted">
           {c.bike_code && <>🏍 {c.bike_code} </>}
@@ -306,6 +324,41 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
           {c.hospital_name && <>· 🏥 {c.hospital_name}</>}
         </div>
       </section>
+
+      {!clinical && (
+        <section>
+          <p className="muted small readonly-note">Patient details, vitals and medical notes are hidden for your role. Names and phone numbers are masked.</p>
+        </section>
+      )}
+
+      {clinical && (
+        <PatientSection c={c} busy={busy} canEdit={can(user, "patient.edit") && c.is_active} onSave={(p) => act(() => api.patient(c.id, p))} />
+      )}
+
+      {clinical && <VitalsSection rows={c.vitals ?? []} />}
+
+      {clinical && (
+        <GuidanceSection
+          c={c} busy={busy} canGive={can(user, "guidance.give") && c.is_active}
+          canTreat={can(user, "treatment.update") && !!c.hospital_id && (c.status === "HANDED_OVER" || c.status === "CLOSED")}
+          onGuide={(text) => act(() => api.guidance(c.id, text))}
+          onTreat={(status, text) => act(() => api.treatment(c.id, status, text))}
+        />
+      )}
+
+      {clinical && past.length > 0 && (
+        <section>
+          <h3>Earlier cases from this phone ({past.length})</h3>
+          <ul className="history">
+            {past.map((h) => (
+              <li key={h.id}>
+                <button className="dup-link" onClick={() => onOpenCase(h.id)}>{h.code}</button>
+                <span className="muted small"> {new Date(h.created_at).toLocaleDateString("en-IN")} · {h.priority.toLowerCase()} · {h.outcome ? OUTCOME_LABEL[h.outcome] ?? h.outcome : STATUS_LABEL[h.status]}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {c.duplicate_of != null && (
         <section>
@@ -595,6 +648,14 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
                   {item.note && <div className="small">{item.note}</div>}
                 </span>
               </li>
+            ) : item.kind === "guidance" ? (
+              <li key={item.key} className="is-guidance">
+                <span className="t">{clock(item.at)}</span>
+                <span>
+                  <b>🩺 {item.title}</b>
+                  {item.note && <div className="small">{item.note}</div>}
+                </span>
+              </li>
             ) : (
               <li key={item.key} className="is-alert">
                 <span className="t">{clock(item.at)}</span>
@@ -614,6 +675,129 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
         />
       )}
     </aside>
+  );
+}
+
+const SEXES = ["M", "F", "OTHER"] as const;
+const blank = (v: string) => (v.trim() === "" ? null : v.trim());
+
+function PatientSection({ c, busy, canEdit, onSave }: { c: Case; busy: boolean; canEdit: boolean; onSave: (p: PatientInput) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [f, setF] = useState({ name: "", age: "", approx: false, sex: "", conditions: "", allergies: "", phone: "" });
+  const known = c.patient_name || c.patient_age != null || c.patient_sex || c.patient_conditions || c.patient_allergies || c.patient_phone;
+  function open() {
+    setF({
+      name: c.patient_name ?? "", age: c.patient_age != null ? String(c.patient_age) : "", approx: !!c.patient_age_approx, sex: c.patient_sex ?? "",
+      conditions: c.patient_conditions ?? "", allergies: c.patient_allergies ?? "", phone: c.patient_phone ?? "",
+    });
+    setEditing(true);
+  }
+  function save() {
+    onSave({
+      name: blank(f.name), age: f.age === "" ? null : Number(f.age), age_approx: f.approx, sex: (f.sex || null) as PatientInput["sex"],
+      conditions: blank(f.conditions), allergies: blank(f.allergies), phone: blank(f.phone),
+    });
+    setEditing(false);
+  }
+  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF((p) => ({ ...p, [k]: e.target.value }));
+  return (
+    <section className="patient">
+      <div className="row"><h3>Patient</h3>{canEdit && !editing && <button className="link" onClick={open}>{known ? "Edit" : "Add details"}</button>}</div>
+      {editing ? (
+        <div className="patient-form">
+          <label className="small">Name<input value={f.name} maxLength={120} onChange={set("name")} /></label>
+          <div className="row">
+            <label className="small">Age<input type="number" min={0} max={120} value={f.age} onChange={set("age")} /></label>
+            <label className="small toggle inline"><input type="checkbox" checked={f.approx} onChange={(e) => setF((p) => ({ ...p, approx: e.target.checked }))} />approximate</label>
+            <label className="small">Sex
+              <select value={f.sex} onChange={set("sex")}><option value="">Unknown</option>{SEXES.map((s) => <option key={s} value={s}>{SEX_LABEL[s]}</option>)}</select>
+            </label>
+          </div>
+          <label className="small">Known conditions<input value={f.conditions} maxLength={500} onChange={set("conditions")} /></label>
+          <label className="small">Allergies<input value={f.allergies} maxLength={500} onChange={set("allergies")} /></label>
+          <label className="small">Patient's phone (if not the caller's)<input value={f.phone} maxLength={20} onChange={set("phone")} /></label>
+          <div className="btns"><button className="primary" disabled={busy} onClick={save}>Save</button><button onClick={() => setEditing(false)}>Cancel</button></div>
+        </div>
+      ) : known ? (
+        <dl className="patient-dl">
+          <dt>Name</dt><dd>{c.patient_name ?? "unknown"}</dd>
+          <dt>Age</dt><dd>{c.patient_age != null ? `${c.patient_age_approx ? "about " : ""}${c.patient_age}` : "unknown"}</dd>
+          <dt>Sex</dt><dd>{c.patient_sex ? SEX_LABEL[c.patient_sex] : "unknown"}</dd>
+          <dt>Conditions</dt><dd>{c.patient_conditions ?? "none recorded"}</dd>
+          <dt>Allergies</dt><dd>{c.patient_allergies ?? "none recorded"}</dd>
+          {c.patient_phone && <><dt>Phone</dt><dd><a href={`tel:${c.patient_phone}`}>{c.patient_phone}</a></dd></>}
+        </dl>
+      ) : <p className="muted small">Patient not identified yet.</p>}
+    </section>
+  );
+}
+
+function VitalsSection({ rows }: { rows: Vitals[] }) {
+  if (!rows.length) return <section><h3>Vitals</h3><p className="muted small">No readings yet.</p></section>;
+  const dash = (v: number | null) => (v == null ? "·" : String(v));
+  return (
+    <section>
+      <h3>Vitals</h3>
+      <div className="table-scroll">
+        <table className="vitals">
+          <thead><tr><th>Taken</th><th>Pulse</th><th>BP</th><th>SpO₂</th><th>Resp</th><th>Temp °C</th><th>AVPU</th><th>Glucose</th><th>By</th></tr></thead>
+          <tbody>
+            {rows.map((v) => (
+              <tr key={v.id}>
+                <td>{clock(v.taken_at)}</td><td>{dash(v.pulse)}</td>
+                <td>{v.bp_systolic != null ? `${v.bp_systolic}/${v.bp_diastolic}` : "·"}</td>
+                <td>{dash(v.spo2)}</td><td>{dash(v.resp_rate)}</td><td>{dash(v.temperature_c)}</td>
+                <td title={v.avpu ? AVPU_LABEL[v.avpu] : undefined}>{v.avpu ?? "·"}</td><td>{dash(v.glucose_mgdl)}</td>
+                <td>{actorLabel(v.actor)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+function GuidanceSection({ c, busy, canGive, canTreat, onGuide, onTreat }: {
+  c: Case; busy: boolean; canGive: boolean; canTreat: boolean; onGuide: (text: string) => void; onTreat: (status: string, text?: string) => void;
+}) {
+  const [text, setText] = useState("");
+  const [status, setStatus] = useState("");
+  const [tnote, setTnote] = useState("");
+  const list = c.guidance ?? [];
+  if (!list.length && !canGive && !canTreat) return null;
+  return (
+    <section className="guidance">
+      <h3>Medical guidance</h3>
+      {list.length === 0 && <p className={c.is_active ? "warn small" : "muted small"}>No guidance has been given on this case.</p>}
+      {[...list].reverse().map((g) => (
+        <div key={g.id} className="guide-item">
+          <div className="small muted">{clock(g.at)} · {actorLabel(g.actor)}</div>
+          <div className="small">{g.text}</div>
+        </div>
+      ))}
+      {canGive && (
+        <div className="guide-form">
+          <textarea rows={3} maxLength={1000} placeholder="Medical guidance for the responders (sent to them live)" value={text} onChange={(e) => setText(e.target.value)} />
+          <div className="btns">
+            <button className="primary" disabled={busy || !text.trim()} onClick={() => { onGuide(text.trim()); setText(""); }}>Send guidance</button>
+          </div>
+        </div>
+      )}
+      {canTreat && (
+        <div className="guide-form">
+          <div className="small muted">Treatment update (after handover)</div>
+          <div className="btns">
+            <select value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Treatment status">
+              <option value="">Status…</option>
+              {Object.entries(TREATMENT_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            </select>
+            <input placeholder="Note (optional)" value={tnote} maxLength={1000} onChange={(e) => setTnote(e.target.value)} />
+            <button disabled={busy || !status} onClick={() => { onTreat(status, tnote.trim() || undefined); setStatus(""); setTnote(""); }}>Save</button>
+          </div>
+        </div>
+      )}
+    </section>
   );
 }
 

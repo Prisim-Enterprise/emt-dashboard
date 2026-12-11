@@ -141,8 +141,8 @@ only from the permission list in `GET /api/me`; the server still enforces every 
 |---|---|---|
 | ADMIN, DISPATCH | Everything | New call, triage, assign bike/ambulance, hospital, handover, close, manual override |
 | OPERATIONS | Everything | Only change hospital, confirm handover, close case |
-| DOCTOR | Case queue, case markers, case details | Nothing (read only); no KPI bar, no fleet layer |
-| AUDITOR | Everything | Nothing (read only) |
+| DOCTOR | Case queue (critical first, cases without guidance highlighted), case markers, case details with patient, vitals and guidance | Post medical guidance, post treatment updates after handover; cannot dispatch, assign, merge, close or change master data |
+| AUDITOR | Everything except clinical data: patient name and phone masked, no patient details, vitals, guidance, treatment or notes | Nothing (read only) |
 
 ## Master data, rules and user administration (backend)
 
@@ -281,6 +281,24 @@ The simulator's `--dup-rate 1` reports every SOS a second time from about 30 m a
 The simulator: `--hospital-decline-rate 0.5` makes hospitals decline half the pre-alerts; hospitals also update beds and post treatment updates, bikes name a needed
 specialty, and the auto-dispatcher closes with an outcome and sometimes records feedback.
 
+## Patient record, vitals and doctor guidance
+
+* **Patient details** (columns `patient_*` on `cases`; all optional, an unknown patient is normal): name, age (0 to 120, `patient_age_approx` when estimated), sex (M, F, OTHER),
+  known conditions, allergies, and the patient's own phone if different from the caller's. `POST /api/cases/{id}/patient` (only the fields sent change; `null` clears one) from
+  Dispatch/Admin, the bike or ambulance on that case, or the user app for a case it raised (it gets `{ok: true}` back). The SOS itself may carry a `patient` object.
+  The timeline records who changed them, not the values.
+* **Vitals** (`case_vitals`): `POST /api/cases/{id}/vitals` from the assigned bike or ambulance only: pulse, `bp_systolic` + `bp_diastolic`, `spo2`, `resp_rate`, `temperature_c`,
+  `avpu` (A, V, P, U), `glucose_mgdl`, each optional (at least one), plus `taken_at` (default now, not in the future). Shown newest first with who recorded each reading.
+* **Guidance** (`case_guidance`): `POST /api/cases/{id}/guidance {text}` from the Doctor (and Admin), on an open case. It appears in the case timeline and is pushed live
+  to every watcher of the case, including the assigned responders. The Doctor can also `POST /treatment` once the hospital has taken the patient over.
+* **Case history**: `GET /api/cases/{id}/history` lists earlier cases with the same caller phone or patient phone (matched on the last 10 digits, either way round): code, date,
+  priority, outcome. Clinical-view roles only.
+* **Who sees clinical data** (permission `clinical.view`: Dispatch, Operations, Doctor, Admin): patient details, vitals, guidance, treatment updates, assessment notes, outcome
+  and feedback text. Everyone else is served `privacy.redact_case`: names and phones masked (`R•••`, `••••••11`), clinical fields null, the lists left out. This applies to
+  `GET /api/cases`, `GET /api/cases/{id}` and to `case` messages on the live feed (`realtime.Hub`). A responder device may open `/ws`, but receives only `case` messages for
+  the case it is on, in full (it treats the patient); it sees nothing else. Alerts carry codes and names only, and nothing clinical is logged (tested).
+* **Simulator**: about half the app SOS calls carry demo patient details ("Demo Patient NN"), the bike posts a reading on scene and the ambulance one in transit.
+
 ## API contract for the other apps
 
 | Who may call | Call | Purpose |
@@ -303,7 +321,11 @@ specialty, and the auto-dispatcher closes with an outcome and sometimes records 
 | Admin, dispatch: any move. Operations: `HANDED_OVER` and `CLOSED` only. Responder device: only the case it is on, only its own vehicle's moves (see below). Hospital device: `HANDED_OVER` for cases routed to its hospital | `POST /api/cases/{id}/transition` | Accept, en route, on scene, picked up, at hospital, handed over, close |
 | A responder device for itself; admin | `POST /api/responders/{id}/location` | GPS ping (every few seconds while moving, ~20 s idle) |
 | Admin, dispatch; a responder device for itself | `POST /api/responders/{id}/status` | `AVAILABLE` / `OFFLINE` |
-| Staff roles (admin, dispatch, operations, doctor, auditor); device accounts are refused | `WS /ws?token=<jwt>` | Live push: `case`, `responder`, `stats`, `config`; each client only receives what its role may read |
+| Admin, dispatch, operations, doctor | `GET /api/cases/{id}/history` | Earlier cases from the same phone |
+| Admin, dispatch; the responder on the case; the user app for its own case | `POST /api/cases/{id}/patient` | Patient details (all optional) |
+| The assigned bike or ambulance (and admin) | `POST /api/cases/{id}/vitals` | One vitals reading |
+| Doctor, admin | `POST /api/cases/{id}/guidance`, `POST /api/cases/{id}/treatment` | Medical guidance; treatment update after handover (the destination hospital may also post treatment) |
+| Staff roles (admin, dispatch, operations, doctor, auditor); a responder device (only its own case); other device accounts are refused | `WS /ws?token=<jwt>` | Live push: `case`, `responder`, `stats`, `config`; each client only receives what its role may read, `case` messages masked without clinical view |
 | Admin, and only with `EMT_ENV=dev` | `POST /api/dev/reset` | Wipe cases and re-seed (including demo accounts) |
 
 Responder-device moves (nothing else, and never cancel, handover or close):
@@ -335,6 +357,7 @@ The production server won't have these limits; PostgreSQL + PostGIS replaces SQL
 - Duplicate SOS radius 200 m and window 10 min (rules, editable); POSSIBLE_DUPLICATE goes to Dispatch.
 - ETAs are straight-line estimates; production needs road routing (Google / Ola Maps).
 - Hospitals and fleet in the seed data are demo values.
+- Masking for the Auditor (first letter of names, last two digits of phones), the vitals ranges accepted, and the Doctor posting treatment only after handover are my choices, not confirmed.
 
 ## What's next
 

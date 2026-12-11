@@ -114,6 +114,18 @@ export interface Case {
   /** After a hospital declined and no destination is set: the next best hospital. */
   hospital_suggestion?: { id: number; name: string } | null;
   treatment_updates?: TreatmentUpdate[];
+  // patient record (clinical view only; masked or null for other roles)
+  patient_name?: string | null;
+  patient_age?: number | null;
+  patient_age_approx?: number;
+  patient_sex?: "M" | "F" | "OTHER" | null;
+  patient_conditions?: string | null;
+  patient_allergies?: string | null;
+  patient_phone?: string | null;
+  /** Newest first. Absent for roles without clinical view. */
+  vitals?: Vitals[];
+  guidance?: Guidance[];
+  guidance_count?: number;
   outcome?: string | null;
   outcome_note?: string | null;
   outcome_by?: string | null;
@@ -195,6 +207,22 @@ export interface HospitalOption {
 export interface HospitalOptions {
   needed_specialty: string | null; no_specialty_match: boolean; suggested: HospitalOption | null; options: HospitalOption[];
 }
+export interface Vitals {
+  id: number; pulse: number | null; bp_systolic: number | null; bp_diastolic: number | null; spo2: number | null;
+  resp_rate: number | null; temperature_c: number | null; avpu: "A" | "V" | "P" | "U" | null; glucose_mgdl: number | null;
+  taken_at: string; recorded_at: string; actor: string;
+}
+
+export interface Guidance { id: number; actor: string; text: string; at: string }
+
+export interface PatientInput {
+  name?: string | null; age?: number | null; age_approx?: boolean; sex?: "M" | "F" | "OTHER" | null;
+  conditions?: string | null; allergies?: string | null; phone?: string | null;
+}
+
+/** An earlier case from the same caller or patient phone. */
+export interface HistoryItem { id: number; code: string; created_at: string; priority: Priority; status: Status; outcome: string | null }
+
 export interface TreatmentUpdate {
   id: number; hospital_id: number; hospital_name: string; status: "UNDER_TREATMENT" | "ADMITTED" | "ICU" | "REFERRED" | "DISCHARGED";
   text: string; actor: string; at: string;

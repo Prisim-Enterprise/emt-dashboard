@@ -157,6 +157,17 @@ def can_view_case(user: User, case: dict) -> bool:
     return False
 
 
+def clinical_view(user: User, case: dict) -> bool:
+    """May this user see this case's health data? Staff with clinical-view; the responder on the case; its hospital."""
+    if user.can("clinical.view"):
+        return True
+    if user.role == Role.RESPONDER:
+        return is_assigned(user, case)
+    if user.role == Role.HOSPITAL:
+        return case["hospital_id"] is not None and case["hospital_id"] == user.hospital_id
+    return False
+
+
 def authorize_transition(user: User, case: dict, target: Status) -> None:
     """Raises 403 unless this user may move this case to `target`. The state machine still validates the move."""
     if user.can("cases.transition.any"):

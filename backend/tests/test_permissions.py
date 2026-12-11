@@ -66,7 +66,11 @@ ROWS = [
         {"reason": "NO_BEDS"}, {R.ADMIN}),
     Row("POST clinical", "BIKE_ON_SCENE", "POST", lambda x: f"/api/cases/{x['case']}/clinical", {"assessment_note": "x"},
         {R.ADMIN, R.DISPATCH}),
-    Row("POST treatment", "HANDED_OVER", "POST", lambda x: f"/api/cases/{x['case']}/treatment", {"status": "ADMITTED"}, {R.ADMIN}),
+    Row("POST treatment", "HANDED_OVER", "POST", lambda x: f"/api/cases/{x['case']}/treatment", {"status": "ADMITTED"}, {R.ADMIN, R.DOCTOR}),
+    Row("POST patient", "BIKE_ON_SCENE", "POST", lambda x: f"/api/cases/{x['case']}/patient", {"name": "Demo Patient"}, {R.ADMIN, R.DISPATCH}),
+    Row("POST vitals", "BIKE_ON_SCENE", "POST", lambda x: f"/api/cases/{x['case']}/vitals", {"pulse": 80}, {R.ADMIN}),
+    Row("POST guidance", "BIKE_ON_SCENE", "POST", lambda x: f"/api/cases/{x['case']}/guidance", {"text": "Keep the airway open"}, {R.ADMIN, R.DOCTOR}),
+    Row("GET history", "NEW", "GET", lambda x: f"/api/cases/{x['case']}/history", None, {R.ADMIN, R.DISPATCH, R.OPERATIONS, R.DOCTOR}),
     Row("POST hospitals/{id}/beds", "NEW", "POST", lambda x: "/api/hospitals/1/beds", {"beds_available": 3}, {R.ADMIN}),
     Row("POST feedback", "CLOSED", "POST", lambda x: f"/api/cases/{x['case']}/feedback", {"rating": 5}, {R.ADMIN, R.DISPATCH}),
     Row("POST callers", "NEW", "POST", lambda x: f"/api/cases/{x['case']}/callers", {"description": "again"}, {R.ADMIN, R.DISPATCH}),
@@ -315,7 +319,7 @@ def test_user_app_can_only_raise_an_app_sos():
     app_user = H(c, "demo-app")
     r = c.post("/api/cases", json=SOS, headers=app_user)
     assert r.status_code == 201
-    assert r.json()["source"] == "APP" and r.json()["events"][0]["actor"] == "user-app:demo-app"
+    assert c.get(f"/api/cases/{r.json()['id']}", headers=H(c, "asha")).json()["events"][0]["actor"] == "user-app:demo-app"  # the app itself gets only the customer fields
     assert c.post("/api/cases", json={**SOS, "source": "CALL"}, headers=app_user).status_code == 403
     assert c.post("/api/cases", json={**SOS, "priority": "CRITICAL"}, headers=app_user).status_code == 403
     cid = r.json()["id"]

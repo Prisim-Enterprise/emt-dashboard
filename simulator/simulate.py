@@ -41,6 +41,10 @@ COMPLAINTS = [
 ]
 NAMES = ["Ravi", "Priya", "Arjun", "Lakshmi", "Mohammed", "Ananya", "Suresh", "Kavya", "Rahul", "Divya"]
 
+PATIENT_RATE = 0.5    # share of app SOS calls that include basic patient details (the app lets the user fill them in)
+CONDITIONS = ["Diabetes", "High blood pressure", "Asthma", "Heart disease", "None known"]
+ALLERGIES = ["Penicillin", "None known", "Dust", "Peanuts"]
+
 ACCEPT_SEC = 3        # responder taps "accept"
 ASSESS_SEC = 8        # bike responder assessing on scene
 HANDOVER_SEC = 6      # hospital handover paperwork
@@ -52,6 +56,22 @@ IGNORE_RATE = 0.1     # default share of assignments a responder never answers (
 TRANSPORT_RATE = 0.65  # bike decides an ambulance is needed
 ARRIVE_M = 40
 HEARTBEAT_SEC = 20
+
+
+def demo_patient() -> dict:
+    """Invented details, clearly marked as demo. Never real people."""
+    return {"name": f"Demo Patient {random.randint(1, 99):02d}", "age": random.randint(8, 85), "age_approx": random.random() < 0.3,
+            "sex": random.choice(["M", "F"]), "conditions": random.choice(CONDITIONS), "allergies": random.choice(ALLERGIES)}
+
+
+def demo_vitals(unstable: bool) -> dict:
+    """A plausible demo reading; `unstable` shifts it toward the worrying side."""
+    r = random.randint
+    if unstable:
+        return {"pulse": r(110, 140), "bp_systolic": r(85, 105), "bp_diastolic": r(50, 65), "spo2": r(86, 93), "resp_rate": r(22, 30),
+                "temperature_c": round(random.uniform(36.0, 39.0), 1), "avpu": random.choice(["V", "P"]), "glucose_mgdl": r(60, 220)}
+    return {"pulse": r(65, 100), "bp_systolic": r(105, 135), "bp_diastolic": r(65, 85), "spo2": r(95, 99), "resp_rate": r(12, 20),
+            "temperature_c": round(random.uniform(36.2, 37.6), 1), "avpu": "A", "glucose_mgdl": r(80, 140)}
 
 
 def step_toward(lat, lng, tlat, tlng, metres):
@@ -125,6 +145,7 @@ class Sim:
         self.dup_rate = dup_rate
         self.hospital_decline_rate = hospital_decline_rate
         self.assessed: set[int] = set()   # cases a bike already described
+        self.vitals_taken: set = set()      # cases (or ambulance, case pairs) that already have a demo reading
         self.treatment_posted: dict[tuple, int] = {}  # (hospital, case) -> updates posted
         self.next_beds: dict[int, float] = {}         # hospital -> when it next reports its beds
         self.second_reports: list[tuple] = []  # (due, lat, lng, text): a bystander reporting an incident already reported
@@ -188,14 +209,15 @@ class Sim:
         # App SOS comes from the user app; a phone call is typed in by the dispatcher (call-taker).
         by_call = random.random() < 0.25
         who = self.dispatch if by_call else self.user_app
-        case = who.post("/api/cases", lat=lat + random.uniform(-0.018, 0.018),
-                        lng=lng + random.uniform(-0.018, 0.018), description=text,
+        sent_lat, sent_lng = lat + random.uniform(-0.018, 0.018), lng + random.uniform(-0.018, 0.018)
+        case = who.post("/api/cases", lat=sent_lat, lng=sent_lng, description=text,
                         caller_name=random.choice(NAMES), caller_phone=f"9{random.randint(100000000, 999999999)}",
-                        source="CALL" if by_call else "APP")
+                        source="CALL" if by_call else "APP",
+                        **({"patient": demo_patient()} if not by_call and random.random() < PATIENT_RATE else {}))
         if case:
             print(f"SOS  {case['code']} {area}: {text} ({'call' if by_call else 'app'})")
             if random.random() < self.dup_rate:
-                self.second_reports.append((time.time() + 60 / self.speed, case["lat"], case["lng"], text))
+                self.second_reports.append((time.time() + 60 / self.speed, sent_lat, sent_lng, text))
 
     def dispatcher(self, cases):
         for c in cases:
@@ -240,6 +262,9 @@ class Sim:
                 dev.session.post(f"/api/cases/{c['id']}/clinical", needed_specialty_id=random.choice(self.specialties),
                                  assessment_note="Assessed on scene (demo): vitals recorded")
             self.assessed.add(c["id"])
+            if c["id"] not in self.vitals_taken:  # a reading on scene, before deciding whether to transport
+                self.vitals_taken.add(c["id"])
+                dev.session.post(f"/api/cases/{c['id']}/vitals", **demo_vitals(unstable=c["priority"] != "NORMAL"))
             if random.random() < TRANSPORT_RATE:
                 post(path, to="AMBULANCE_REQUESTED", note="Vitals unstable, needs hospital")
             else:
@@ -256,6 +281,9 @@ class Sim:
             post(path, to="PATIENT_PICKED_UP")
             print(f"     {dev.code} picked up patient for {c['code']}")
         elif st == "PATIENT_PICKED_UP" and c["hospital_id"]:
+            if (dev.code, c["id"]) not in self.vitals_taken:  # a reading during transit
+                self.vitals_taken.add((dev.code, c["id"]))
+                dev.session.post(f"/api/cases/{c['id']}/vitals", **demo_vitals(unstable=c["priority"] == "CRITICAL"))
             h = self.hospitals[c["hospital_id"]]
             if self.move(dev, h["lat"], h["lng"], 30):
                 post(path, to="AT_HOSPITAL")

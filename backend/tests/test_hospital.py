@@ -271,7 +271,7 @@ def test_treatment_updates_come_only_from_the_destination_hospital_and_only_afte
     assert c.post(url, json=body, headers=H(c, "hosp-1")).status_code == 400            # not handed over yet
     c.post(f"/api/cases/{cid}/transition", json={"to": "HANDED_OVER"}, headers=H(c, "hosp-1"))
     assert c.post(url, json=body, headers=H(c, "hosp-2")).status_code == 403              # another hospital
-    for who in ("asha", "vikram", "dr.rao", "demo-app", "B-JAY-1"):
+    for who in ("asha", "vikram", "demo-app", "B-JAY-1"):  # the doctor may too (test_patient_record)
         assert c.post(url, json=body, headers=H(c, who)).status_code == 403, who
     assert c.post(url, json={"status": "WELL"}, headers=H(c, "hosp-1")).status_code == 422
     done = c.post(url, json=body, headers=H(c, "hosp-1")).json()
@@ -384,7 +384,7 @@ def test_health_details_never_appear_in_alerts_logs_or_broadcasts_to_unauthorise
     assert SECRET not in caplog.text
     # ...and the device accounts that cannot view cases cannot open the live feed at all
     monkeypatch.undo()
-    for user in ("hosp-2", "B-JAY-1", "demo-app"):
+    for user in ("hosp-2", "demo-app"):
         with c.websocket_connect(f"/ws?token={token(c, user)}") as ws:
             with pytest.raises(WebSocketDisconnect) as e:
                 ws.receive_text()

@@ -10,6 +10,8 @@ from typing import Callable
 
 from fastapi import WebSocket
 
+from .privacy import redact_case
+
 # Permission needed to receive each message type. None = everyone connected. Unknown types are
 # deliverable to admins only (permission "*"), so a new message type is private until classified here.
 MESSAGE_PERMISSION: dict[str, str | None] = {
@@ -31,12 +33,14 @@ WS_CLOSE_FORBIDDEN = 4403     # valid token, but this role may not use the live 
 
 class Hub:
     def __init__(self) -> None:
-        # socket -> (can(permission), token expiry, role name)
-        self.clients: dict[WebSocket, tuple[Callable[[str], bool], datetime, str | None]] = {}
+        # socket -> (can(permission), token expiry, role name, responder id)
+        # A client with a responder id is a responder device: it receives only "case" messages for the case it is on.
+        self.clients: dict[WebSocket, tuple[Callable[[str], bool], datetime, str | None, int | None]] = {}
 
-    async def connect(self, ws: WebSocket, can: Callable[[str], bool], expires: datetime, role: str | None = None) -> None:
+    async def connect(self, ws: WebSocket, can: Callable[[str], bool], expires: datetime, role: str | None = None,
+                      responder_id: int | None = None) -> None:
         await ws.accept()
-        self.clients[ws] = (can, expires, role)
+        self.clients[ws] = (can, expires, role, responder_id)
 
     def disconnect(self, ws: WebSocket) -> None:
         self.clients.pop(ws, None)
@@ -44,10 +48,11 @@ class Hub:
     async def broadcast(self, message: dict, roles: list[str] | None = None) -> None:
         """Send to every client allowed to read this kind of message; with `roles`, only to clients of those roles."""
         data = json.dumps(message, default=str)
+        masked: str | None = None  # the "case" message as seen by a role without clinical-view, built once if needed
         needed = MESSAGE_PERMISSION.get(message.get("type"), "*")
         now = datetime.now(timezone.utc)
         dead = []
-        for ws, (can, expires, role) in list(self.clients.items()):
+        for ws, (can, expires, role, responder_id) in list(self.clients.items()):
             if now >= expires:  # the session ended while the socket was open
                 try:
                     await ws.close(code=WS_CLOSE_UNAUTHORIZED)
@@ -55,12 +60,22 @@ class Hub:
                     pass
                 dead.append(ws)
                 continue
-            if needed is not None and not can(needed):
-                continue
-            if roles is not None and role not in roles:
-                continue
+            payload = data
+            if responder_id is not None:  # a responder device: only its own case, in full (it treats the patient)
+                case = message.get("case") or {}
+                if message.get("type") != "case" or responder_id not in (case.get("bike_id"), case.get("ambulance_id")):
+                    continue
+            else:
+                if needed is not None and not can(needed):
+                    continue
+                if roles is not None and role not in roles:
+                    continue
+                if message.get("type") == "case" and "case" in message and not can("clinical.view"):
+                    if masked is None:
+                        masked = json.dumps({**message, "case": redact_case(message["case"])}, default=str)
+                    payload = masked
             try:
-                await ws.send_text(data)
+                await ws.send_text(payload)
             except Exception:
                 dead.append(ws)
         for ws in dead:
