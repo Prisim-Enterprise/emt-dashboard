@@ -16,6 +16,8 @@ from .privacy import redact_case
 # deliverable to admins only (permission "*"), so a new message type is private until classified here.
 MESSAGE_PERMISSION: dict[str, str | None] = {
     "case": "cases.view",
+    # A chat message: staff with chat.view. Devices are matched on the case's own ids (see Hub.broadcast).
+    "chat": "chat.view",
     "responder": "ops.view",
     "stats": "ops.view",
     "reset": None,
@@ -33,14 +35,15 @@ WS_CLOSE_FORBIDDEN = 4403     # valid token, but this role may not use the live 
 
 class Hub:
     def __init__(self) -> None:
-        # socket -> (can(permission), token expiry, role name, responder id)
-        # A client with a responder id is a responder device: it receives only "case" messages for the case it is on.
-        self.clients: dict[WebSocket, tuple[Callable[[str], bool], datetime, str | None, int | None]] = {}
+        # socket -> (can(permission), token expiry, role name, responder id, hospital id)
+        # A client with a responder id is a responder device: it receives only "case" and "chat" messages for the case it is on.
+        # A client with a hospital id is a hospital device: only "chat" messages for cases it is the destination of.
+        self.clients: dict[WebSocket, tuple[Callable[[str], bool], datetime, str | None, int | None, int | None]] = {}
 
     async def connect(self, ws: WebSocket, can: Callable[[str], bool], expires: datetime, role: str | None = None,
-                      responder_id: int | None = None) -> None:
+                      responder_id: int | None = None, hospital_id: int | None = None) -> None:
         await ws.accept()
-        self.clients[ws] = (can, expires, role, responder_id)
+        self.clients[ws] = (can, expires, role, responder_id, hospital_id)
 
     def disconnect(self, ws: WebSocket) -> None:
         self.clients.pop(ws, None)
@@ -52,7 +55,7 @@ class Hub:
         needed = MESSAGE_PERMISSION.get(message.get("type"), "*")
         now = datetime.now(timezone.utc)
         dead = []
-        for ws, (can, expires, role, responder_id) in list(self.clients.items()):
+        for ws, (can, expires, role, responder_id, hospital_id) in list(self.clients.items()):
             if now >= expires:  # the session ended while the socket was open
                 try:
                     await ws.close(code=WS_CLOSE_UNAUTHORIZED)
@@ -61,9 +64,16 @@ class Hub:
                 dead.append(ws)
                 continue
             payload = data
-            if responder_id is not None:  # a responder device: only its own case, in full (it treats the patient)
-                case = message.get("case") or {}
-                if message.get("type") != "case" or responder_id not in (case.get("bike_id"), case.get("ambulance_id")):
+            kind = message.get("type")
+            if responder_id is not None:  # a responder device: only its own case, in full (it treats the patient), and its chat
+                if kind == "case":
+                    case = message.get("case") or {}
+                    if responder_id not in (case.get("bike_id"), case.get("ambulance_id")):
+                        continue
+                elif kind != "chat" or responder_id not in (message.get("bike_id"), message.get("ambulance_id")):
+                    continue
+            elif hospital_id is not None:  # a hospital device: only the chat of a case it is the destination of
+                if kind != "chat" or message.get("hospital_id") != hospital_id:
                     continue
             else:
                 if needed is not None and not can(needed):

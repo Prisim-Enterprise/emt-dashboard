@@ -45,6 +45,10 @@ PATIENT_RATE = 0.5    # share of app SOS calls that include basic patient detail
 CONDITIONS = ["Diabetes", "High blood pressure", "Asthma", "Heart disease", "None known"]
 ALLERGIES = ["Penicillin", "None known", "Dust", "Peanuts"]
 
+CHAT_RATE = 0.5       # share of cases where the bike sends dispatch a short chat message on scene / the hospital answers in chat
+BIKE_CHAT = ["On scene, patient conscious", "On scene, patient breathing but drowsy", "Crowd at the scene, need space for the ambulance", "Patient stable, checking vitals"]
+HOSPITAL_CHAT = ["Bed ready, team waiting at the entrance", "Pre-alert received, resuscitation bay prepared", "We can take the patient, use the emergency gate"]
+
 ACCEPT_SEC = 3        # responder taps "accept"
 ASSESS_SEC = 8        # bike responder assessing on scene
 HANDOVER_SEC = 6      # hospital handover paperwork
@@ -261,6 +265,8 @@ class Sim:
             if c["id"] not in self.assessed and random.random() < 0.6:  # the bike says which kind of hospital is needed
                 dev.session.post(f"/api/cases/{c['id']}/clinical", needed_specialty_id=random.choice(self.specialties),
                                  assessment_note="Assessed on scene (demo): vitals recorded")
+            if c["id"] not in self.assessed and random.random() < CHAT_RATE:  # a short note to dispatch in the case chat
+                dev.session.post(f"/api/cases/{c['id']}/chat", text=random.choice(BIKE_CHAT))
             self.assessed.add(c["id"])
             if c["id"] not in self.vitals_taken:  # a reading on scene, before deciding whether to transport
                 self.vitals_taken.add(c["id"])
@@ -301,6 +307,8 @@ class Sim:
                     print(f"     {c['hospital_name']} declined the pre-alert for {c['code']}")
                 else:
                     session.post(f"/api/cases/{c['id']}/prealert/accept")
+                    if random.random() < CHAT_RATE:  # and sometimes says so in the case chat too
+                        session.post(f"/api/cases/{c['id']}/chat", text=random.choice(HOSPITAL_CHAT))
             if c["status"] == "HANDED_OVER":  # a few treatment updates once the patient is handed over
                 n = self.treatment_posted.get((hid, c["id"]), 0)
                 steps = [("UNDER_TREATMENT", "Seen by the emergency team (demo)"), ("ADMITTED", "Admitted to the ward (demo)")]

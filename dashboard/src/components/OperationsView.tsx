@@ -64,7 +64,7 @@ export function OperationsView({ user, live, notify, selectedId, onSelect: setSe
       <KpiBar stats={live.stats} onNewCall={canCall ? () => { setPicking(true); setSelectedId(null); } : undefined} />
       <div className="main">
         <CaseQueue
-          cases={[...live.cases.values()]} areas={live.areas} selectedId={selectedId} onSelect={setSelectedId} now={now} actionable={canTriage} alertsByCase={alertsByCase} guidanceDesk={user.role === "DOCTOR"}
+          cases={[...live.cases.values()]} areas={live.areas} selectedId={selectedId} onSelect={setSelectedId} now={now} actionable={canTriage} alertsByCase={alertsByCase} guidanceDesk={user.role === "DOCTOR"} unreadByCase={live.unread}
         />
         <div className="map-wrap">
           {picking && (
@@ -89,6 +89,7 @@ export function OperationsView({ user, live, notify, selectedId, onSelect: setSe
             key={selected.id} user={user} summary={selected} lastUpdate={live.lastCaseUpdate} hospitals={live.hospitals} now={now}
             alerts={alertsByCase.get(selected.id) ?? []} alertsVersion={live.alerts} canAck={canAck} onAck={onAck}
             onError={notify} onClose={() => setSelectedId(null)} onOpenCase={setSelectedId}
+            unread={live.unread.get(selected.id) ?? 0} lastChat={live.lastChat} onChatVisible={(v) => live.setChatVisible(selected.id, v)}
           />
         ) : (
           <aside className="detail empty">

@@ -346,5 +346,17 @@ table.vitals th, table.vitals td { padding: 3px 6px; text-align: left; border-bo
 .guide-item { border-left: 3px solid #38bdf8; padding: 2px 8px; }
 .guide-form textarea { width: 100%; resize: vertical; font: inherit; }
 ul.history { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.detail-tabs { padding: 8px 14px 0; border-bottom: 1px solid var(--line); }
+.chat-badge { background: #2563eb; color: #fff; border-radius: 10px; padding: 0 7px; font-size: 11px; font-weight: 700; margin-left: 6px; }
+.case-card .chat-badge { margin-left: 0; }
+.chat-thread { display: flex; flex-direction: column; gap: 6px; max-height: 46vh; overflow-y: auto; }
+.chat-msg { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; background: #121826; }
+.chat-msg.mine { border-color: #2563eb; }
+.chat-msg.is-call { border-style: dashed; }
+.chat-text { font-size: 13px; white-space: pre-wrap; word-break: break-word; }
+.chat-form, .call-form { display: flex; flex-direction: column; gap: 6px; }
+.chat-form textarea { width: 100%; resize: vertical; font: inherit; }
+.call-form { border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+.call-form label { display: flex; flex-direction: column; gap: 2px; }
 .outcome-box { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 13px; background: #121826; display: flex; flex-direction: column; gap: 6px; }
 .modal select, .modal textarea, .modal input { width: 100%; }

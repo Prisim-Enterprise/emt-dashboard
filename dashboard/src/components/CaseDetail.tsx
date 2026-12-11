@@ -4,9 +4,10 @@ import { liveSla, overrideTargets } from "../flow";
 import { AVPU_LABEL, DECLINE_LABEL, OUTCOME_LABEL, SEX_LABEL, STATUS_LABEL, TREATMENT_LABEL, actorLabel, ageLabel, clock, since } from "../format";
 import { http } from "../api";
 import { CloseCaseDialog } from "./CloseCaseDialog";
+import { ChatPanel } from "./ChatPanel";
 import { can, canMoveTo } from "../auth";
 import { ALERT_LABEL } from "../alerts";
-import type { AlertItem, Case, DuplicateLink, HistoryItem, Hospital, HospitalOptions, Me, PatientInput, Priority, Responder, Specialty, Status, Vitals } from "../types";
+import type { AlertItem, Case, ChatMessage, DuplicateLink, HistoryItem, Hospital, HospitalOptions, Me, PatientInput, Priority, Responder, Specialty, Status, Vitals } from "../types";
 
 interface Props {
   user: Me;
@@ -23,6 +24,10 @@ interface Props {
   onClose: () => void;
   /** Open another case (a duplicate link in the timeline or the comparison). */
   onOpenCase: (id: number) => void;
+  /** Unread chat messages on this case, the newest live chat message, and "the chat tab is on screen" for the shell. */
+  unread: number;
+  lastChat: ChatMessage | null;
+  onChatVisible: (visible: boolean) => void;
 }
 
 /** Changes when the phones that the history is matched on change. */
@@ -179,7 +184,7 @@ function newer(prev: Case, next: Case): Case {
   return next.updated_at >= prev.updated_at ? next : prev;
 }
 
-export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, alertsVersion, canAck, onAck, onError, onClose, onOpenCase }: Props) {
+export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, alertsVersion, canAck, onAck, onError, onClose, onOpenCase, unread, lastChat, onChatVisible }: Props) {
   const [detail, setDetail] = useState<Case>(summary);
   const [busy, setBusy] = useState(false);
   const [hospitalId, setHospitalId] = useState<number | "">(summary.hospital_id ?? "");
@@ -189,6 +194,7 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
   const [opts, setOpts] = useState<HospitalOptions | null>(null);
   const [specialties, setSpecialties] = useState<Specialty[]>([]);
   const [past, setPast] = useState<HistoryItem[]>([]);
+  const [tab, setTab] = useState<"case" | "chat">("case");
 
   // Live summary (from the WebSocket) wins when it's newer; the timeline comes from the fetched detail.
   const c: Case = summary.updated_at > detail.updated_at ? { ...summary, events: detail.events, duplicate_links: detail.duplicate_links, merged_cases: detail.merged_cases, vitals: detail.vitals, guidance: detail.guidance, treatment_updates: detail.treatment_updates } : detail;
@@ -313,6 +319,20 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
         </button>
       </div>
 
+      {can(user, "chat.view") && (
+        <div className="tabs detail-tabs" role="tablist">
+          <button role="tab" aria-selected={tab === "case"} className={`tab ${tab === "case" ? "on" : ""}`} onClick={() => setTab("case")}>Case</button>
+          <button role="tab" aria-selected={tab === "chat"} className={`tab ${tab === "chat" ? "on" : ""}`} onClick={() => setTab("chat")}>
+            Chat{unread > 0 && tab !== "chat" && <span className="chat-badge">{unread}</span>}
+          </button>
+        </div>
+      )}
+
+      {tab === "chat" && can(user, "chat.view") && (
+        <ChatPanel user={user} caseId={c.id} lastChat={lastChat} canCall={can(user, "chat.call")} onError={onError} onVisible={onChatVisible} />
+      )}
+
+      {tab === "case" && (<>
       <section>
         <p className="desc-lg">{c.description || "No description"}</p>
         <div className="small">
@@ -668,6 +688,7 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
           )}
         </ol>
       </section>
+      </>)}
       {closing && (
         <CloseCaseDialog
           c={c} canFeedback={canFeedback} onCancel={() => setClosing(false)} onError={onError}

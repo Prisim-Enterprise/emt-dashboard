@@ -142,6 +142,16 @@ class SOSIn(BaseModel):
     patient: PatientIn | None = None
 
 
+class ChatIn(BaseModel):
+    text: str = Field(min_length=1, max_length=1000)
+
+
+class CallLogIn(BaseModel):
+    who: str = Field(min_length=1, max_length=120)
+    outcome: Literal["ANSWERED", "NO_ANSWER", "BUSY", "VOICEMAIL"]
+    note: str | None = Field(default=None, max_length=500)
+
+
 class TriageIn(BaseModel):
     priority: Priority
     note: str | None = None
@@ -478,6 +488,64 @@ async def guidance(case_id: int, body: GuidanceIn, user: User = Depends(require(
     return await push_case(svc.add_guidance(case_id, user.actor, body.text))
 
 
+def _chat_case(user: User, case_id: int, need: str = "r") -> dict:
+    """The case, if this user may use its chat thread (need "rw" to post). 403 otherwise."""
+    case = svc.get_case(case_id, include_events=False)
+    access = auth.chat_access(user, case)
+    if access is None or (need == "rw" and access != "rw"):
+        raise HTTPException(403, "You can't post in this chat" if access == "r" else "You are not part of this case's chat")
+    return case
+
+
+async def _push_chat(case: dict, message: dict) -> dict:
+    """Live delivery. Responder and hospital ids are those on the case right now, so a released bike or a hospital that
+    is no longer the destination stops receiving (see Hub.broadcast)."""
+    def on_case(rid: int | None) -> int | None:
+        return rid if rid and svc.get_responder(rid)["current_case_id"] == case["id"] else None
+    await hub.broadcast({
+        "type": "chat", "case_id": case["id"], "message": message,
+        "bike_id": on_case(case["bike_id"]), "ambulance_id": on_case(case["ambulance_id"]), "hospital_id": case["hospital_id"],
+    })
+    return message
+
+
+def _sender(user: User) -> dict:
+    return {"actor": user.actor, "name": user.display_name, "role": user.role.value}
+
+
+@app.get("/api/chat/unread")
+async def chat_unread(user: User = Depends(require("chat.view"))):
+    """Unread chat messages per case for the signed-in user: {"<case id>": count}."""
+    return {str(k): v for k, v in svc.chat_unread(user.actor).items()}
+
+
+@app.get("/api/cases/{case_id}/chat")
+async def chat_thread(case_id: int, user: User = Depends(require("chat.view", "chat.scoped"))):
+    case = _chat_case(user, case_id)
+    return {"messages": svc.chat_messages(case_id), "last_read_id": svc.chat_last_read(case_id, user.actor),
+            "can_post": auth.chat_access(user, case) == "rw" and (user.can("chat.post") or user.can("chat.scoped"))}
+
+
+@app.post("/api/cases/{case_id}/chat", status_code=201)
+async def chat_post(case_id: int, body: ChatIn, user: User = Depends(require("chat.post", "chat.scoped"))):
+    case = _chat_case(user, case_id, "rw")
+    return await _push_chat(case, svc.post_message(case_id, _sender(user), body.text))
+
+
+@app.post("/api/cases/{case_id}/chat/call", status_code=201)
+async def chat_call(case_id: int, body: CallLogIn, user: User = Depends(require("chat.call"))):
+    """Log a call made outside the system (who, outcome, short note). No call is placed from here."""
+    case = _chat_case(user, case_id, "rw")
+    return await _push_chat(case, svc.log_call(case_id, _sender(user), body.who, body.outcome, body.note))
+
+
+@app.post("/api/cases/{case_id}/chat/read")
+async def chat_read(case_id: int, user: User = Depends(require("chat.view", "chat.scoped"))):
+    """The signed-in user has opened the thread: everything up to now counts as read (their own marker only)."""
+    _chat_case(user, case_id)
+    return {"last_read_id": svc.mark_chat_read(case_id, user.actor)}
+
+
 @app.get("/api/cases/{case_id}/history")
 async def history(case_id: int, _: User = Depends(require("clinical.view"))):
     """Earlier cases from the same caller phone or patient phone."""
@@ -614,11 +682,13 @@ async def ws(websocket: WebSocket, token: str | None = Query(default=None)):
         return
     user, expires = found
     # Staff dashboards, and responder devices (which are sent only the case they are on).
-    if not (user.can("cases.view") or (user.role == Role.RESPONDER and user.can("cases.view_scoped"))) or user.must_change_password:
+    device_feed = user.role in (Role.RESPONDER, Role.HOSPITAL) and user.can("chat.scoped")  # their own case's chat (and case, for a responder)
+    if not (user.can("cases.view") or device_feed) or user.must_change_password:
         await websocket.accept()
         await websocket.close(code=WS_CLOSE_FORBIDDEN)
         return
-    await hub.connect(websocket, user.can, expires, user.role.value, user.responder_id if user.role == Role.RESPONDER else None)
+    await hub.connect(websocket, user.can, expires, user.role.value,
+                      user.responder_id if user.role == Role.RESPONDER else None, user.hospital_id if user.role == Role.HOSPITAL else None)
     try:
         while True:
             await websocket.receive_text()  # keep-alive; clients don't send commands here

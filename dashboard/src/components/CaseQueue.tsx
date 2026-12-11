@@ -15,9 +15,11 @@ interface Props {
   alertsByCase?: Map<number, AlertItem[]>;
   /** True for the doctor: cases without guidance are highlighted and can be filtered. */
   guidanceDesk?: boolean;
+  /** Unread chat messages per case id. */
+  unreadByCase?: Map<number, number>;
 }
 
-export function CaseQueue({ cases, areas, selectedId, onSelect, now, actionable, alertsByCase, guidanceDesk }: Props) {
+export function CaseQueue({ cases, areas, selectedId, onSelect, now, actionable, alertsByCase, guidanceDesk, unreadByCase }: Props) {
   const [onlyAction, setOnlyAction] = useState(false);
   const needsGuidance = (c: Case) => !!guidanceDesk && !(c.guidance_count ?? c.guidance?.length);
   const needsAction = (c: Case) => (actionable && c.needs_dispatcher) || needsGuidance(c);
@@ -63,6 +65,7 @@ export function CaseQueue({ cases, areas, selectedId, onSelect, now, actionable,
                   const crit = open.some((a) => a.severity === "CRITICAL");
                   return <span className={`alert-badge ${crit ? "crit" : ""}`} title={open.map((a) => a.message).join("\n")}>⚠ {open.length}</span>;
                 })()}
+                {!!unreadByCase?.get(c.id) && <span className="chat-badge" title="Unread chat messages">💬 {unreadByCase.get(c.id)}</span>}
                 {needsGuidance(c) && <span className="dup-badge" title="No doctor has given guidance on this case yet">No guidance</span>}
                 {!!c.duplicate_suggestions && <span className="dup-badge" title="Another open case is close by and recent. Open this case to compare.">Possible duplicate</span>}
                 <span className={`timer ${breached ? "bad" : ""}`} title="Time since SOS">

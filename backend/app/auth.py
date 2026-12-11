@@ -168,6 +168,20 @@ def clinical_view(user: User, case: dict) -> bool:
     return False
 
 
+def chat_access(user: User, case: dict) -> str | None:
+    """"rw" (read and post), "r" (read only) or None for this user and this case's chat thread.
+    Staff roles by permission; a responder only while assigned to the case; a hospital only while it is the destination."""
+    if user.can("chat.view"):
+        return "rw" if user.can("chat.post") and case["is_active"] else "r"
+    if not user.can("chat.scoped"):
+        return None
+    if user.role == Role.RESPONDER:
+        return "rw" if is_assigned(user, case) else None
+    if user.role == Role.HOSPITAL and case["hospital_id"] is not None and case["hospital_id"] == user.hospital_id:
+        return "rw" if case["is_active"] else "r"
+    return None
+
+
 def authorize_transition(user: User, case: dict, target: Status) -> None:
     """Raises 403 unless this user may move this case to `target`. The state machine still validates the move."""
     if user.can("cases.transition.any"):

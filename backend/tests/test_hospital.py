@@ -382,9 +382,9 @@ def test_health_details_never_appear_in_alerts_logs_or_broadcasts_to_unauthorise
     from app.realtime import MESSAGE_PERMISSION
     assert MESSAGE_PERMISSION["case"] == "cases.view"
     assert SECRET not in caplog.text
-    # ...and the device accounts that cannot view cases cannot open the live feed at all
+    # ...and the customer app cannot open the live feed at all
     monkeypatch.undo()
-    for user in ("hosp-2", "demo-app"):
+    for user in ("demo-app",):
         with c.websocket_connect(f"/ws?token={token(c, user)}") as ws:
             with pytest.raises(WebSocketDisconnect) as e:
                 ws.receive_text()

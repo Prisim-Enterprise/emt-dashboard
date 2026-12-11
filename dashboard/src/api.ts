@@ -1,5 +1,5 @@
 import { getToken, logout, markMustChangePassword } from "./auth";
-import type { AlertItem, Area, Case, HistoryItem, Hospital, HospitalOptions, NearbyCase, PatientInput, Priority, Responder, Stats, Status } from "./types";
+import type { AlertItem, Area, Case, ChatMessage, ChatThread, HistoryItem, Hospital, HospitalOptions, NearbyCase, PatientInput, Priority, Responder, Stats, Status } from "./types";
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly fields: Record<string, string> = {}) {
@@ -88,6 +88,11 @@ export const api = {
   patient: (id: number, b: PatientInput) => post<Case>(`/cases/${id}/patient`, b),
   guidance: (id: number, text: string) => post<Case>(`/cases/${id}/guidance`, { text }),
   treatment: (id: number, status: string, text?: string) => post<Case>(`/cases/${id}/treatment`, { status, text }),
+  chat: (id: number) => get<ChatThread>(`/cases/${id}/chat`),
+  chatPost: (id: number, text: string) => post<ChatMessage>(`/cases/${id}/chat`, { text }),
+  chatCall: (id: number, b: { who: string; outcome: string; note?: string }) => post<ChatMessage>(`/cases/${id}/chat/call`, b),
+  chatRead: (id: number) => post<{ last_read_id: number }>(`/cases/${id}/chat/read`),
+  chatUnread: () => get<Record<string, number>>("/chat/unread"),
   history: (id: number) => get<HistoryItem[]>(`/cases/${id}/history`),
   triage: (id: number, priority: Priority) => post<Case>(`/cases/${id}/triage`, { priority }),
   reassign: (id: number) => post<Case>(`/cases/${id}/reassign`),

@@ -155,6 +155,32 @@ CREATE TABLE IF NOT EXISTS case_guidance (
     at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_guidance_case ON case_guidance(case_id, at);
+-- The team chat thread of a case (one per case). Append-only: the triggers below refuse any edit or delete.
+-- sender_* come from the login; for a CALL row, call_with / call_outcome / text (the note) describe a call made outside the system.
+CREATE TABLE IF NOT EXISTS case_messages (
+    id INTEGER PRIMARY KEY,
+    case_id INTEGER NOT NULL REFERENCES cases(id),
+    kind TEXT NOT NULL CHECK (kind IN ('MESSAGE', 'CALL')),
+    sender_actor TEXT NOT NULL,
+    sender_name TEXT NOT NULL,
+    sender_role TEXT NOT NULL,
+    text TEXT NOT NULL,
+    call_with TEXT,
+    call_outcome TEXT CHECK (call_outcome IN ('ANSWERED', 'NO_ANSWER', 'BUSY', 'VOICEMAIL')),
+    at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_messages_case ON case_messages(case_id, id);
+CREATE TRIGGER IF NOT EXISTS case_messages_no_update BEFORE UPDATE ON case_messages
+BEGIN SELECT RAISE(ABORT, 'chat messages cannot be edited'); END;
+CREATE TRIGGER IF NOT EXISTS case_messages_no_delete BEFORE DELETE ON case_messages
+BEGIN SELECT RAISE(ABORT, 'chat messages cannot be deleted'); END;
+-- Per reader: the last message of a case's thread they have seen.
+CREATE TABLE IF NOT EXISTS chat_reads (
+    case_id INTEGER NOT NULL REFERENCES cases(id),
+    reader_actor TEXT NOT NULL,
+    last_read_id INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (case_id, reader_actor)
+);
 -- A pre-alert tells a hospital a patient is coming. Only one is live (SENT or ACCEPTED) per case; the rest are history.
 -- What the hospital needs to see (priority, specialty, assessment, ambulance, ETA) is read from the case when shown.
 CREATE TABLE IF NOT EXISTS hospital_prealerts (
@@ -402,7 +428,7 @@ def reset_db() -> None:
     # describes the demo rows being wiped, and their ids restart from 1 (dev only; production has no reset).
     c.execute("PRAGMA foreign_keys = OFF")
     c.executescript(
-        "DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
+        "DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS chat_reads; DROP TABLE IF EXISTS case_messages; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
         "DROP TABLE IF EXISTS cases; DROP TABLE IF EXISTS doctors; DROP TABLE IF EXISTS hospital_specialties;"
         "DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS specialties; DROP TABLE IF EXISTS ambulance_partners;"
         "DROP TABLE IF EXISTS wards; DROP TABLE IF EXISTS areas; DROP TABLE IF EXISTS divisions;"

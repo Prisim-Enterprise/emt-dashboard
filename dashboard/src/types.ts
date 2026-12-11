@@ -213,6 +213,12 @@ export interface Vitals {
   taken_at: string; recorded_at: string; actor: string;
 }
 
+export interface ChatMessage {
+  id: number; case_id: number; kind: "MESSAGE" | "CALL"; sender_actor: string; sender_name: string; sender_role: string;
+  text: string; call_with: string | null; call_outcome: "ANSWERED" | "NO_ANSWER" | "BUSY" | "VOICEMAIL" | null; at: string;
+}
+export interface ChatThread { messages: ChatMessage[]; last_read_id: number; can_post: boolean }
+
 export interface Guidance { id: number; actor: string; text: string; at: string }
 
 export interface PatientInput {
