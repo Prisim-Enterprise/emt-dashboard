@@ -319,7 +319,7 @@ def test_user_app_can_only_raise_an_app_sos():
     app_user = H(c, "demo-app")
     r = c.post("/api/cases", json=SOS, headers=app_user)
     assert r.status_code == 201
-    assert r.json()["source"] == "APP" and r.json()["events"][0]["actor"] == "user-app:demo-app"
+    assert c.get(f"/api/cases/{r.json()['id']}", headers=H(c, "asha")).json()["events"][0]["actor"] == "user-app:demo-app"  # the app itself gets only the customer fields
     assert c.post("/api/cases", json={**SOS, "source": "CALL"}, headers=app_user).status_code == 403
     assert c.post("/api/cases", json={**SOS, "priority": "CRITICAL"}, headers=app_user).status_code == 403
     cid = r.json()["id"]

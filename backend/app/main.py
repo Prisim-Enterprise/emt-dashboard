@@ -343,6 +343,8 @@ async def create_case(body: SOSIn, user: User = Depends(require("cases.create", 
     data["patient"] = body.patient.model_dump(exclude_unset=True) if body.patient else None
     created = await push_case(svc.create_case(data, user.actor))
     await escalation.tick()  # a critical SOS alerts at once, not at the next pass
+    if user.role == Role.USER_APP:  # the customer screen needs only a few fields (see services.customer_view)
+        return svc.customer_view(svc.get_case(created["id"], include_events=False))
     return created
 
 

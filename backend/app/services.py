@@ -1259,3 +1259,26 @@ def case_history(case_id: int) -> list[dict]:
         {k: r[k] for k in ("id", "code", "created_at", "priority", "status", "outcome")}
         for r in rows if phones & {_digits(r["caller_phone"]), _digits(r["patient_phone"])}
     ][:50]
+
+
+# ---------------------------------------------------------------- what the customer app may see
+
+
+
+def customer_view(case: dict) -> dict:
+    """The only case data the customer app gets: code, status, priority, created time and the assigned bike/ambulance
+    (code and ETA only). No caller or patient data, no responder phone, no other cases, no clinical or hospital detail."""
+    def vehicle(rid: int | None, kind: str) -> dict | None:
+        if not rid:
+            return None
+        r = _one("SELECT code, lat, lng FROM responders WHERE id = ?", (rid,))
+        if not r:
+            return None
+        arrived = case["status"] in ("BIKE_ON_SCENE", "AMBULANCE_REQUESTED", "AMBULANCE_ASSIGNED", "AMBULANCE_EN_ROUTE", "PATIENT_PICKED_UP", "AT_HOSPITAL", "HANDED_OVER") if kind == "BIKE" else case["status"] in ("PATIENT_PICKED_UP", "AT_HOSPITAL", "HANDED_OVER")
+        eta = None if arrived or not case["is_active"] else eta_minutes(haversine_km(case["lat"], case["lng"], r["lat"], r["lng"]), kind)
+        return {"code": r["code"], "eta_min": eta}
+
+    return {
+        "id": case["id"], "code": case["code"], "status": case["status"], "priority": case["priority"], "created_at": case["created_at"],
+        "bike": vehicle(case.get("bike_id"), "BIKE"), "ambulance": vehicle(case.get("ambulance_id"), "AMBULANCE"),
+    }

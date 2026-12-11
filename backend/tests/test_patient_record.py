@@ -325,3 +325,25 @@ def test_patient_details_vitals_and_guidance_never_appear_in_alerts_logs_or_rest
     # the same details, read as the auditor, are gone
     monkeypatch.undo()
     assert SECRET not in json.dumps(get(c, cid, "auditor")) and SECRET not in json.dumps(c.get("/api/cases", headers=H(c, "auditor")).json())
+
+
+# ---------------------------------------------------------------- the customer app sees only what its screen needs
+
+def test_the_sos_response_to_the_user_app_has_only_the_customer_screen_fields():
+    c = fresh_client()
+    app = H(c, "demo-app")
+    r = c.post("/api/cases", json={**SOS, "caller_name": "Ravi Kumar", "caller_phone": "9845011111", "patient": PATIENT}, headers=app)
+    assert r.status_code == 201
+    assert set(r.json()) == {"id", "code", "status", "priority", "created_at", "bike", "ambulance"}
+    assert r.json()["status"] == "NEW" and r.json()["bike"] is None and r.json()["ambulance"] is None
+    assert "Ravi" not in r.text and "9845011111" not in r.text and "Demo Patient" not in r.text and SECRET not in r.text
+    # the same fields once a bike is assigned: only code and ETA
+    case = case_in_state(c, "BIKE_EN_ROUTE")
+    view = __import__("app.services", fromlist=["x"]).customer_view(get(c, case["id"]))
+    assert set(view["bike"]) == {"code", "eta_min"} and view["ambulance"] is None
+    # an earlier case from the same phone is not leaked, and the app still cannot read case records
+    c.post("/api/cases", json={**SOS, "caller_phone": "9845011111"}, headers=app)
+    again = c.post("/api/cases", json={**SOS, "caller_phone": "9845011111"}, headers=app).json()
+    assert "duplicate" not in json.dumps(again) and "history" not in json.dumps(again)
+    assert c.get(f"/api/cases/{again['id']}", headers=app).status_code == 403
+    assert c.get("/api/cases", headers=app).status_code == 403

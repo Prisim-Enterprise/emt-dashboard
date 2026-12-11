@@ -209,15 +209,15 @@ class Sim:
         # App SOS comes from the user app; a phone call is typed in by the dispatcher (call-taker).
         by_call = random.random() < 0.25
         who = self.dispatch if by_call else self.user_app
-        case = who.post("/api/cases", lat=lat + random.uniform(-0.018, 0.018),
-                        lng=lng + random.uniform(-0.018, 0.018), description=text,
+        sent_lat, sent_lng = lat + random.uniform(-0.018, 0.018), lng + random.uniform(-0.018, 0.018)
+        case = who.post("/api/cases", lat=sent_lat, lng=sent_lng, description=text,
                         caller_name=random.choice(NAMES), caller_phone=f"9{random.randint(100000000, 999999999)}",
                         source="CALL" if by_call else "APP",
                         **({"patient": demo_patient()} if not by_call and random.random() < PATIENT_RATE else {}))
         if case:
             print(f"SOS  {case['code']} {area}: {text} ({'call' if by_call else 'app'})")
             if random.random() < self.dup_rate:
-                self.second_reports.append((time.time() + 60 / self.speed, case["lat"], case["lng"], text))
+                self.second_reports.append((time.time() + 60 / self.speed, sent_lat, sent_lng, text))
 
     def dispatcher(self, cases):
         for c in cases:
