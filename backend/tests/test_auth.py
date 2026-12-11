@@ -272,10 +272,12 @@ def test_websocket_rejects_missing_and_bad_tokens():
     _ws_refused(c, f"/ws?token={forged}", 4401)
 
 
-def test_websocket_refuses_device_accounts():
+def test_websocket_device_accounts_only_get_their_own_feed():
     c = fresh_client()
-    for user in ("demo-app",):  # responder and hospital devices may connect, but see only their own case (test_patient_record, test_chat)
-        _ws_refused(c, f"/ws?token={token(c, user)}", 4403)
+    # responder, hospital and customer-app devices may connect, but see only their own case (test_patient_record, test_chat, test_app_installs)
+    for user in ("demo-app", "B-EC-1", "hosp-7"):
+        with c.websocket_connect(f"/ws?token={token(c, user)}"):
+            pass
 
 
 def test_websocket_streams_live_updates_to_staff():

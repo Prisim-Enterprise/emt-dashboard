@@ -347,48 +347,27 @@ In the audit log, event notes follow the same masking as the case view for roles
 
 ## API contract for the other apps
 
-| Who may call | Call | Purpose |
-|---|---|---|
-| Anyone | `GET /api/health` | Liveness |
-| Anyone | `POST /api/auth/login` | `{username, password}` returns `{access_token, expires_at, user}`; 401 on bad credentials, 429 when locked |
-| Any signed-in account | `GET /api/me` | Current user, role, permissions |
-| Any signed-in account | `GET /api/meta` | Statuses, priorities, allowed transitions |
-| Admin, dispatch, operations, auditor | `GET /api/areas`, `GET /api/stats` | Areas with coverage; today's KPIs |
-| Admin, dispatch, operations, auditor, responder devices | `GET /api/hospitals` | Hospitals and free beds |
-| Admin, dispatch, operations, auditor; a responder device gets only itself | `GET /api/responders` | Fleet and live positions |
-| Admin, dispatch, operations, doctor, auditor; a responder device gets only its current case, a hospital device only cases routed to it | `GET /api/cases`, `GET /api/cases/{id}` | Case list and detail with events |
-| User app (app SOS, no priority); admin and dispatch (also `source: CALL` and a preset priority) | `POST /api/cases` | New SOS (lat, lng, description, caller) |
-| Admin, dispatch | `POST /api/cases/{id}/triage` | Set priority CRITICAL / HIGH / NORMAL |
-| Admin, dispatch | `GET /api/cases/{id}/candidates?type=BIKE` | Nearest available responders with ETA |
-| Admin, dispatch | `POST /api/cases/{id}/assign-bike` | Assign (omit `responder_id` for nearest) |
-| Admin, dispatch | `POST /api/cases/{id}/request-ambulance` | Transport needed (a bike asks for one with a transition) |
-| Admin, dispatch | `POST /api/cases/{id}/assign-ambulance` | Assign ambulance (+ hospital, auto if omitted) |
-| Admin, dispatch, operations | `POST /api/cases/{id}/assign-hospital` | Change destination hospital |
-| Admin, dispatch: any move. Operations: `HANDED_OVER` and `CLOSED` only. Responder device: only the case it is on, only its own vehicle's moves (see below). Hospital device: `HANDED_OVER` for cases routed to its hospital | `POST /api/cases/{id}/transition` | Accept, en route, on scene, picked up, at hospital, handed over, close |
-| A responder device for itself; admin | `POST /api/responders/{id}/location` | GPS ping (every few seconds while moving, ~20 s idle) |
-| Admin, dispatch; a responder device for itself | `POST /api/responders/{id}/status` | `AVAILABLE` / `OFFLINE` |
-| Admin, dispatch, operations, doctor | `GET /api/cases/{id}/history` | Earlier cases from the same phone |
-| Admin, dispatch, operations, doctor, auditor (read); a responder on the case; the destination hospital | `GET /api/cases/{id}/chat`, `POST /api/cases/{id}/chat/read` | Read the thread |
-| Admin, dispatch, operations, doctor; a responder on the case; the destination hospital | `POST /api/cases/{id}/chat` | Post a message |
-| Admin, dispatch, operations, doctor | `POST /api/cases/{id}/chat/call` | Log a call made outside the system |
-| Admin, dispatch, operations, doctor, auditor | `GET /api/chat/unread` | Unread counts per case |
-| Admin, dispatch; the responder on the case; the user app for its own case | `POST /api/cases/{id}/patient` | Patient details (all optional) |
-| The assigned bike or ambulance (and admin) | `POST /api/cases/{id}/vitals` | One vitals reading |
-| Doctor, admin | `POST /api/cases/{id}/guidance`, `POST /api/cases/{id}/treatment` | Medical guidance; treatment update after handover (the destination hospital may also post treatment) |
-| Staff roles (admin, dispatch, operations, doctor, auditor); a responder device (its own case and chat); a hospital device (chat of cases it is the destination of); the customer app is refused | `WS /ws?token=<jwt>` | Live push: `case`, `responder`, `stats`, `config`; each client only receives what its role may read, `case` messages masked without clinical view |
-| Admin, operations, auditor | `GET /api/reports/{name}` (`format=csv`) | Reports; a CSV download is audited |
-| Admin, auditor | `GET /api/audit-log` (`format=csv`) | Audit log |
-| Admin, and only with `EMT_ENV=dev` | `POST /api/dev/reset` | Wipe cases and re-seed (including demo accounts) |
+The contract for the customer app, the rider (bike) app and the ambulance app (sign-in and token refresh, every endpoint with request and
+response examples and error codes, the order of calls through the case lifecycle, location update frequency, live WebSocket messages and what each app can never see)
+is in [docs/API_CONTRACT.md](docs/API_CONTRACT.md). It is generated from the running API; do not edit it by hand:
 
-Responder-device moves (nothing else, and never cancel, handover or close):
-- Bike: `BIKE_ASSIGNED` to `BIKE_EN_ROUTE` or back to `TRIAGED` (decline); `BIKE_EN_ROUTE` to `BIKE_ON_SCENE`;
-  `BIKE_ON_SCENE` to `AMBULANCE_REQUESTED` or `CLOSED_NO_TRANSPORT`.
-- Ambulance: `AMBULANCE_ASSIGNED` to `AMBULANCE_EN_ROUTE` or back to `AMBULANCE_REQUESTED` (decline);
-  `AMBULANCE_EN_ROUTE` to `PATIENT_PICKED_UP`; `PATIENT_PICKED_UP` to `AT_HOSPITAL`.
+```powershell
+cd backend; ..\.venv\Scripts\python.exe -m tools.gen_api_contract
+```
 
-Errors: 401 not signed in or token invalid/expired; 403 signed in but not allowed (including a device touching a
-case or responder that is not its own); 429 account locked. The WebSocket closes with code 4401 (bad token) or
-4403 (role not allowed). The token travels in the URL for `/ws`, so keep access logs private.
+A test (`tests/test_api_contract.py`) fails if a route a device role may call is missing from the document. The role-to-permission table is
+[backend/app/permissions.py](backend/app/permissions.py). How each blueprint item maps to the dashboard and its tests: [docs/BLUEPRINT_CHECK.md](docs/BLUEPRINT_CHECK.md).
+
+## Customer app installs and SOS limits
+
+* Each install of the customer app registers once: `POST /api/app/register {registration_key}` (no username or password) and gets its own device token
+  (role `USER_APP`, valid 180 days, `POST /api/auth/refresh` renews it). The key is set by an admin on **Admin > App installs** (stored hashed; never shown again);
+  in dev it is `dev-registration-key` (`EMT_DEV_APP_KEY`). Ten wrong keys from one address in ten minutes lock registration for that address (429).
+* An install can create SOS, add patient details and feedback, and read only the cases it created (customer fields only). Over `/ws` it receives only its own cases, in the same customer fields.
+* **Admin > App installs** lists installs (registered, last seen, SOS count) and blocks or unblocks one. A blocked install gets 403 on every call and its live feed is closed. Nothing about the person or phone is stored; only what each SOS carries.
+* SOS limits are rules on **Admin > Rules and alerts**: at most **1** open SOS per install (a second one is added to the open case as an additional caller and the response says `attached: true`), and at most **5** SOS per hour per install.
+  Beyond the hourly limit the SOS is still created (an emergency is never dropped), the case is flagged, and an `SOS_RATE_EXCEEDED` alert goes to Dispatch.
+* The shared `demo-app` account stays for dev only.
 
 ## Notes for this PC
 
@@ -409,6 +388,8 @@ The production server won't have these limits; PostgreSQL + PostGIS replaces SQL
 - Duplicate SOS radius 200 m and window 10 min (rules, editable); POSSIBLE_DUPLICATE goes to Dispatch.
 - Shift hours 06:00-14:00, 14:00-22:00, 22:00-06:00 (editable setting) and reporting SLA against today's targets (not the targets in force when the case happened) are my choices; the 90th percentile uses nearest rank.
 - ETAs are straight-line estimates; production needs road routing (Google / Ola Maps).
+- Customer-app limits: 1 open SOS and 5 SOS per hour per install (rules, 0 = no limit); `SOS_RATE_EXCEEDED` goes to Dispatch; install token valid 180 days; 10 wrong registration keys per address per 10 minutes. All my defaults.
+- Location update frequency the apps should keep (every 5 s en route, every 15 s otherwise; the dashboard marks a position stale after 60 s) is my recommendation, not confirmed.
 - Hospitals and fleet in the seed data are demo values.
 - Masking for the Auditor (first letter of names, last two digits of phones), the vitals ranges accepted, and the Doctor posting treatment only after handover are my choices, not confirmed.
 

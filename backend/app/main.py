@@ -143,6 +143,10 @@ class SOSIn(BaseModel):
     patient: PatientIn | None = None
 
 
+class RegisterIn(BaseModel):
+    registration_key: str = Field(min_length=1, max_length=200)
+
+
 class ChatIn(BaseModel):
     text: str = Field(min_length=1, max_length=1000)
 
@@ -247,6 +251,18 @@ async def login(body: LoginIn, request: Request):
     return await auth.login(body.username.strip(), body.password, ip)
 
 
+@app.post("/api/app/register", status_code=201)
+async def register_app_install(body: RegisterIn, request: Request):
+    """A customer-app install registers once (no username or password) and gets its own device token. No token needed."""
+    return await auth.register_install(body.registration_key, request.client.host if request.client else None)
+
+
+@app.post("/api/auth/refresh")
+async def refresh(user: User = Depends(current_user)):
+    """Swap a still-valid token for a fresh one (the app calls this before expires_at)."""
+    return auth.refresh_token(user)
+
+
 @app.get("/api/me")
 async def me(user: User = Depends(current_user_any)):
     return user.public()  # works even while a temporary password is still to be changed
@@ -313,8 +329,10 @@ async def stats(_: User = Depends(require("ops.view"))):
 @app.get("/api/cases")
 async def cases(
     scope: Literal["active", "all"] = "active",
-    user: User = Depends(require("cases.view", "cases.view_scoped")),
+    user: User = Depends(require("cases.view", "cases.view_scoped", "cases.view_own")),
 ):
+    if user.role == Role.USER_APP:  # the customer app lists only the cases its install raised, customer fields only
+        return svc.own_cases(user.actor, scope)
     if user.can("cases.view"):
         listed = svc.list_cases(scope)
         return listed if user.can("clinical.view") else [privacy.redact_case(c) for c in listed]  # the Auditor sees masked cases
@@ -331,10 +349,12 @@ async def nearby_cases(lat: float = Query(**LAT), lng: float = Query(**LNG), _: 
 
 
 @app.get("/api/cases/{case_id}")
-async def case(case_id: int, user: User = Depends(require("cases.view", "cases.view_scoped"))):
+async def case(case_id: int, user: User = Depends(require("cases.view", "cases.view_scoped", "cases.view_own"))):
     found = svc.get_case(case_id)
     if not auth.can_view_case(user, found):
         raise HTTPException(403, "Your role is not allowed to see this case")
+    if user.role == Role.USER_APP:
+        return svc.customer_view(found)
     return found if auth.clinical_view(user, found) else privacy.redact_case(found)
 
 
@@ -352,11 +372,28 @@ async def create_case(body: SOSIn, user: User = Depends(require("cases.create", 
         raise HTTPException(403, "Your role may only create app SOS cases, without a priority")
     data = body.model_dump()
     data["patient"] = body.patient.model_dump(exclude_unset=True) if body.patient else None
+    if user.role == Role.USER_APP and svc.is_install(user.id):
+        return await _app_install_sos(data, user)
     created = await push_case(svc.create_case(data, user.actor))
     await escalation.tick()  # a critical SOS alerts at once, not at the next pass
-    if user.role == Role.USER_APP:  # the customer screen needs only a few fields (see services.customer_view)
+    if user.role == Role.USER_APP:  # the shared dev account: the customer screen needs only a few fields (see services.customer_view)
         return svc.customer_view(svc.get_case(created["id"], include_events=False))
     return created
+
+
+async def _app_install_sos(data: dict, user: User):
+    """An SOS from a registered install: one open SOS at a time (a further one joins it), a per-hour limit that flags, never drops."""
+    result = svc.app_sos(data, user.id, user.actor)
+    case = await push_case(result["case"])
+    if result["flag"]:
+        await escalation.publish(escalation.Changes(alerts=[("created", result["flag"])]))
+    if not result["attached"]:
+        await escalation.tick()  # a critical SOS alerts at once, not at the next pass
+    out = {**svc.customer_view(svc.get_case(case["id"], include_events=False)), "attached": result["attached"]}
+    if result["attached"]:
+        out["message"] = "You already have an open emergency. Your message was added to it."
+        return JSONResponse(out, status_code=200)
+    return out
 
 
 @app.post("/api/cases/{case_id}/triage")
@@ -652,6 +689,7 @@ async def dev_reset(_: User = Depends(require("dev.reset"))):
     if not config.is_dev():
         raise HTTPException(404, "Not found")
     reset_db()
+    auth.reset_registration_throttle()
     await hub.broadcast({"type": "reset"})
     return {"ok": True}
 
@@ -673,7 +711,9 @@ async def dev_run_escalation(body: EscalationRunIn, _: User = Depends(require("d
 
 @app.websocket("/ws")
 async def ws(websocket: WebSocket, token: str | None = Query(default=None)):
-    """Live feed for staff dashboards. Connect with /ws?token=<jwt>. Device accounts are refused."""
+    """Live feed. Connect with /ws?token=<jwt>. Staff dashboards get what their role may read; a responder device only
+    the case it is on (and its chat); a hospital device only the chat of its cases; a customer-app install only its own
+    cases, with the customer-screen fields."""
     # Accept first, then close with our own code: closing before accept becomes a bare HTTP 403 during the
     # handshake, and a browser can't read a close code from that. Nothing is sent before the close.
     found = auth.user_from_token(token)
@@ -682,14 +722,15 @@ async def ws(websocket: WebSocket, token: str | None = Query(default=None)):
         await websocket.close(code=WS_CLOSE_UNAUTHORIZED)
         return
     user, expires = found
-    # Staff dashboards, and responder devices (which are sent only the case they are on).
     device_feed = user.role in (Role.RESPONDER, Role.HOSPITAL) and user.can("chat.scoped")  # their own case's chat (and case, for a responder)
-    if not (user.can("cases.view") or device_feed) or user.must_change_password:
+    customer_feed = user.role == Role.USER_APP and user.can("cases.view_own")
+    if not (user.can("cases.view") or device_feed or customer_feed) or user.must_change_password or user.blocked:
         await websocket.accept()
         await websocket.close(code=WS_CLOSE_FORBIDDEN)
         return
     await hub.connect(websocket, user.can, expires, user.role.value,
-                      user.responder_id if user.role == Role.RESPONDER else None, user.hospital_id if user.role == Role.HOSPITAL else None)
+                      user.responder_id if user.role == Role.RESPONDER else None, user.hospital_id if user.role == Role.HOSPITAL else None,
+                      user.actor if customer_feed else None, user.id)
     try:
         while True:
             await websocket.receive_text()  # keep-alive; clients don't send commands here

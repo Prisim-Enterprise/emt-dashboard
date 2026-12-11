@@ -2,6 +2,7 @@
 
 import json
 import re
+import secrets
 import sqlite3
 from functools import lru_cache
 from datetime import datetime, timedelta, timezone
@@ -844,8 +845,8 @@ def acknowledge_alert(alert_id: int, actor: str) -> tuple[dict, bool]:
 # ---------------------------------------------------------------- users and the login log
 
 _USER_SELECT = (
-    "SELECT u.*, r.code AS responder_code, r.type AS responder_type FROM users u "
-    "LEFT JOIN responders r ON r.id = u.responder_id"
+    "SELECT u.*, r.code AS responder_code, r.type AS responder_type, i.blocked_at AS install_blocked_at FROM users u "
+    "LEFT JOIN responders r ON r.id = u.responder_id LEFT JOIN app_installs i ON i.user_id = u.id"
 )
 
 
@@ -1289,6 +1290,88 @@ def case_history(case_id: int) -> list[dict]:
         for r in rows if phones & {_digits(r["caller_phone"]), _digits(r["patient_phone"])}
     ][:50]
 
+
+
+# ---------------------------------------------------------------- customer-app installs and SOS limits
+
+def registration_key_hash() -> str | None:
+    row = _one("SELECT value FROM app_config WHERE key = 'registration_key_hash'")
+    return row["value"] if row else None
+
+
+def create_install(at: str) -> dict:
+    """A new customer-app install: a USER_APP account with no password (its hash can never verify) plus its install row."""
+    with _tx():
+        for _ in range(5):
+            username = f"install-{secrets.token_hex(4)}"
+            if not _one("SELECT 1 AS x FROM users WHERE username = ?", (username,)):
+                break
+        cur = conn().execute(
+            "INSERT INTO users (username, display_name, password_hash, role, created_at) VALUES (?, 'App install', '!', 'USER_APP', ?)",
+            (username, at),
+        )
+        conn().execute("INSERT INTO app_installs (user_id, created_at) VALUES (?, ?)", (cur.lastrowid, at))
+    return get_user(cur.lastrowid)
+
+
+def is_install(user_id: int) -> bool:
+    return _one("SELECT 1 AS x FROM app_installs WHERE user_id = ?", (user_id,)) is not None
+
+
+def touch_install(user_id: int) -> None:
+    """Remember when an install was last seen, at most once a minute (this runs on every request it makes)."""
+    ts = now_iso()
+    row = _one("SELECT last_seen_at FROM app_installs WHERE user_id = ?", (user_id,))
+    if row and (row["last_seen_at"] is None or parse_iso(ts) - parse_iso(row["last_seen_at"]) >= timedelta(seconds=60)):
+        conn().execute("UPDATE app_installs SET last_seen_at = ? WHERE user_id = ?", (ts, user_id))
+
+
+def own_cases(actor: str, scope: str = "active", limit: int = 50) -> list[dict]:
+    """Cases an install raised, newest first, as the customer screen sees them."""
+    clause = f" AND c.status NOT IN ({','.join('?' * len(TERMINAL))})" if scope == "active" else ""
+    args = [actor, *([s.value for s in TERMINAL] if scope == "active" else []), limit]
+    rows = _all(_CASE_SELECT + " WHERE c.created_by = ?" + clause + " ORDER BY c.created_at DESC, c.id DESC LIMIT ?", tuple(args))
+    return [customer_view(_decorate(r, [], False)) for r in rows]
+
+
+def _sos_in_last_hour(install_id: int, now: str) -> int:
+    since = (parse_iso(now) - timedelta(hours=1)).isoformat(timespec="milliseconds")
+    return _one("SELECT COUNT(*) AS n FROM install_sos WHERE install_id = ? AND at > ?", (install_id, since))["n"]
+
+
+def app_sos(data: dict, user_id: int, actor: str) -> dict:
+    """One SOS from a customer-app install, with the abuse limits applied. An emergency is never dropped:
+    - with an open SOS of its own (up to `max_open_sos_per_install`), the new one is attached to it as an additional caller;
+    - beyond `max_sos_per_hour_per_install` it is still created or attached, but flagged and an alert is raised.
+    Returns {"case": full case, "attached": bool, "flag": alert or None}."""
+    ts = now_iso()
+    max_open = int(dispatch_setting("max_open_sos_per_install", config.MAX_OPEN_SOS_PER_INSTALL))
+    per_hour = int(dispatch_setting("max_sos_per_hour_per_install", config.MAX_SOS_PER_HOUR_PER_INSTALL))
+    open_cases = _all(_CASE_SELECT + f" WHERE c.created_by = ? AND c.status NOT IN ({','.join('?' * len(TERMINAL))}) ORDER BY c.created_at DESC, c.id DESC",
+                      (actor, *[t.value for t in TERMINAL]))
+    attached = max_open > 0 and len(open_cases) >= max_open
+    if attached:
+        case_id = open_cases[0]["id"]
+        with _tx():
+            line = _caller_line({"caller_name": data.get("caller_name"), "caller_phone": data.get("caller_phone"), "description": data.get("description", "")})
+            _event(case_id, open_cases[0]["status"], open_cases[0]["status"], actor, line + " (second SOS from the same app)", ts, "ADDITIONAL_CALLER")
+            conn().execute("UPDATE cases SET updated_at = ? WHERE id = ?", (ts, case_id))
+    else:
+        case_id = create_case(data, actor)["id"]
+    with _tx():
+        conn().execute("INSERT INTO install_sos (install_id, at, case_id, attached) VALUES (?, ?, ?, ?)", (user_id, ts, case_id, int(attached)))
+        conn().execute("UPDATE app_installs SET sos_count = sos_count + 1 WHERE user_id = ?", (user_id,))
+    flag = None
+    n = _sos_in_last_hour(user_id, ts)
+    if per_hour > 0 and n > per_hour:
+        note = f"Flagged: this app install has sent {n} SOS in the last hour (limit {per_hour})"
+        with _tx():
+            case = get_case(case_id, include_events=False)
+            _event(case_id, case["status"], case["status"], actor, note, ts, "SOS_RATE_EXCEEDED")
+            setting = alert_setting("SOS_RATE_EXCEEDED")
+            if setting and setting["enabled"] and setting["roles"]:
+                flag = create_alert("SOS_RATE_EXCEEDED", case_id, n, "WARNING", f"{case['code']}: {note}", setting["roles"], ts)
+    return {"case": get_case(case_id), "attached": attached, "flag": flag}
 
 # ---------------------------------------------------------------- what the customer app may see
 

@@ -589,7 +589,8 @@ def public_user(row: dict) -> dict:
 
 
 def list_users() -> list[dict]:
-    return [public_user(r) for r in _all("SELECT * FROM users ORDER BY username")]
+    # App installs are accounts too, but they have their own page (Admin > App installs), not the staff list.
+    return [public_user(r) for r in _all("SELECT * FROM users WHERE id NOT IN (SELECT user_id FROM app_installs) ORDER BY username")]
 
 
 def _user(user_id: int) -> dict:
@@ -659,3 +660,52 @@ def reset_user_password(user_id: int, password_hash: str, actor: str) -> dict:
         after = public_user(_user(user_id))
         audit(actor, "user", user_id, "reset_password", before, after)
     return after
+
+
+# ---------------------------------------------------------------- customer-app installs
+
+def app_registration_status() -> dict:
+    row = _one("SELECT value FROM app_config WHERE key = 'registration_key_hash'")
+    return {"registration_key_set": row is not None}
+
+
+def set_registration_key(key_hash: str, actor: str) -> dict:
+    """Store the (hashed) registration key. The audit row says it was set or replaced, never what it is."""
+    with _tx():
+        had = _one("SELECT 1 AS x FROM app_config WHERE key = 'registration_key_hash'") is not None
+        conn().execute(
+            "INSERT INTO app_config (key, value) VALUES ('registration_key_hash', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key_hash,),
+        )
+        audit(actor, "app_registration_key", None, "update" if had else "create", {"set": had}, {"set": True})
+    return app_registration_status()
+
+
+def list_installs() -> list[dict]:
+    rows = _all(
+        "SELECT i.user_id AS id, u.username AS name, i.created_at, i.last_seen_at, i.sos_count, i.blocked_at, i.blocked_by "
+        "FROM app_installs i JOIN users u ON u.id = i.user_id ORDER BY i.created_at DESC, i.user_id DESC"
+    )
+    for r in rows:
+        r["blocked"] = r["blocked_at"] is not None
+    return rows
+
+
+def _install(install_id: int) -> dict:
+    row = _one("SELECT i.user_id AS id, u.username AS name, i.blocked_at FROM app_installs i JOIN users u ON u.id = i.user_id WHERE i.user_id = ?", (install_id,))
+    if not row:
+        raise NotFound(f"Install {install_id} not found")
+    return row
+
+
+def set_install_blocked(install_id: int, blocked: bool, actor: str) -> dict:
+    row = _install(install_id)
+    if (row["blocked_at"] is not None) == blocked:
+        return next(i for i in list_installs() if i["id"] == install_id)  # already in that state: nothing to change or audit
+    with _tx():
+        conn().execute(
+            "UPDATE app_installs SET blocked_at = ?, blocked_by = ? WHERE user_id = ?",
+            (now_iso() if blocked else None, actor if blocked else None, install_id),
+        )
+        audit(actor, "app_install", install_id, "block" if blocked else "unblock", {"blocked": not blocked}, {"blocked": blocked})
+    return next(i for i in list_installs() if i["id"] == install_id)

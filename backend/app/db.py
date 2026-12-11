@@ -368,6 +368,29 @@ CREATE TABLE IF NOT EXISTS auth_events (
     ip TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_auth_events_at ON auth_events(at);
+-- One customer-app install = one USER_APP account (no password) plus this row. Nothing about the phone is stored.
+CREATE TABLE IF NOT EXISTS app_installs (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id),
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT,
+    sos_count INTEGER NOT NULL DEFAULT 0,
+    blocked_at TEXT,
+    blocked_by TEXT
+);
+-- Every SOS an install sent (a new case, or attached to its open case), for the per-hour limit.
+CREATE TABLE IF NOT EXISTS install_sos (
+    id INTEGER PRIMARY KEY,
+    install_id INTEGER NOT NULL REFERENCES app_installs(user_id),
+    at TEXT NOT NULL,
+    case_id INTEGER NOT NULL,
+    attached INTEGER NOT NULL DEFAULT 0 CHECK (attached IN (0, 1))
+);
+CREATE INDEX IF NOT EXISTS ix_install_sos ON install_sos(install_id, at);
+-- Small key/value store for app settings that are not numbers (the registration key, stored as a hash only).
+CREATE TABLE IF NOT EXISTS app_config (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 # Demo master data. Areas are real Bengaluru localities with approximate centres;
@@ -467,7 +490,7 @@ def reset_db() -> None:
     # describes the demo rows being wiped, and their ids restart from 1 (dev only; production has no reset).
     c.execute("PRAGMA foreign_keys = OFF")
     c.executescript(
-        "DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS responder_assignments; DROP TABLE IF EXISTS coverage_gaps; DROP TABLE IF EXISTS chat_reads; DROP TABLE IF EXISTS case_messages; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
+        "DROP TABLE IF EXISTS install_sos; DROP TABLE IF EXISTS app_installs; DROP TABLE IF EXISTS app_config; DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS responder_assignments; DROP TABLE IF EXISTS coverage_gaps; DROP TABLE IF EXISTS chat_reads; DROP TABLE IF EXISTS case_messages; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
         "DROP TABLE IF EXISTS cases; DROP TABLE IF EXISTS doctors; DROP TABLE IF EXISTS hospital_specialties;"
         "DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS specialties; DROP TABLE IF EXISTS ambulance_partners;"
         "DROP TABLE IF EXISTS wards; DROP TABLE IF EXISTS areas; DROP TABLE IF EXISTS divisions;"
@@ -569,6 +592,7 @@ ALERT_DEFAULTS = {
     "POSSIBLE_DUPLICATE": ["DISPATCH"],
     "HOSPITAL_DECLINED": ["DISPATCH"],
     "HOSPITAL_NO_RESPONSE": ["DISPATCH"],
+    "SOS_RATE_EXCEEDED": ["DISPATCH"],  # one app install sent more SOS in an hour than the rule allows (placeholder)
 }
 # Escalation placeholders: an alert nobody acknowledges within this many minutes is also sent to these roles.
 ESCALATE_AFTER_MIN = 2
@@ -593,6 +617,8 @@ def seed_rules(c: sqlite3.Connection) -> None:
         ("duplicate_window_min", 10),  # ...if the two SOS arrived within this many minutes (placeholders)
         ("hospital_response_timeout_min", 3),  # a pre-alert nobody answered for this long raises HOSPITAL_NO_RESPONSE (placeholder)
         ("bed_stale_min", 120),                # bed counts older than this are shown as stale (placeholder)
+        ("max_open_sos_per_install", config.MAX_OPEN_SOS_PER_INSTALL),      # 0 = no limit; a further SOS is attached to the open case (placeholder)
+        ("max_sos_per_hour_per_install", config.MAX_SOS_PER_HOUR_PER_INSTALL),  # beyond this the SOS is still created, but flagged (placeholder)
         ("shift1_start_hour", 6), ("shift2_start_hour", 14), ("shift3_start_hour", 22),  # report shifts, IST hours (placeholder: 06-14, 14-22, 22-06)
     ):
         c.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (key, value))
@@ -680,4 +706,5 @@ def _seed_users(c: sqlite3.Connection) -> None:
     c.execute("BEGIN")
     for username, display, role, rid, hid in rows:
         c.execute(sql, (username, display, hash_password(config.DEV_PASSWORD), role.value, rid, hid, ts))
+    c.execute("INSERT OR IGNORE INTO app_config (key, value) VALUES ('registration_key_hash', ?)", (hash_password(config.DEV_APP_KEY),))  # dev only
     c.execute("COMMIT")

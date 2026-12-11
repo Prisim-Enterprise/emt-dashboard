@@ -338,7 +338,9 @@ def test_the_user_app_can_rate_only_a_case_it_raised_and_gets_no_case_data_back(
     assert r.status_code == 200 and set(r.json()) == {"ok", "rating", "feedback_at"}
     stored = get(c, mine["id"])
     assert stored["feedback_by"] == "user:demo-app" or stored["feedback_by"].endswith("demo-app")
-    assert c.get(f"/api/cases/{mine['id']}", headers=app).status_code == 403                     # the app still cannot read cases
+    own = c.get(f"/api/cases/{mine['id']}", headers=app)                                         # the app reads its own case, customer fields only
+    assert own.status_code == 200 and set(own.json()) == {"id", "code", "status", "priority", "created_at", "bike", "ambulance"}
+    assert c.get(f"/api/cases/{theirs['id']}", headers=app).status_code == 403
 
 
 # ---------------------------------------------------------------- health data stays where it belongs
@@ -382,10 +384,4 @@ def test_health_details_never_appear_in_alerts_logs_or_broadcasts_to_unauthorise
     from app.realtime import MESSAGE_PERMISSION
     assert MESSAGE_PERMISSION["case"] == "cases.view"
     assert SECRET not in caplog.text
-    # ...and the customer app cannot open the live feed at all
-    monkeypatch.undo()
-    for user in ("demo-app",):
-        with c.websocket_connect(f"/ws?token={token(c, user)}") as ws:
-            with pytest.raises(WebSocketDisconnect) as e:
-                ws.receive_text()
-        assert e.value.code == 4403
+    # (the customer app's live feed carries only its own cases, in customer fields: see test_app_installs.py)

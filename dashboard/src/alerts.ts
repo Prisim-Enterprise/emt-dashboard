@@ -9,6 +9,7 @@ export const ALERT_LABEL: Record<string, string> = {
   SLA_ON_SCENE_BREACH: "SLA: not on scene in time",
   POSSIBLE_DUPLICATE: "Possible duplicate SOS",
   HOSPITAL_DECLINED: "Hospital declined the pre-alert",
+  SOS_RATE_EXCEEDED: "Too many SOS from one app install",
   HOSPITAL_NO_RESPONSE: "Hospital has not answered the pre-alert",
 };
 

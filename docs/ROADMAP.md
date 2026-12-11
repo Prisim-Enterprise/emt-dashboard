@@ -54,7 +54,7 @@ Build in milestone order; each numbered item is roughly one feature branch.
 
 8. **Reports and analytics** ✅ (backend and dashboard done on `feature/reports`, pending the owner's manual test). Turnaround per stage, SLA compliance by priority/area/shift with a breach list, volume, resource use and coverage gaps, hospitals, outcomes and feedback; filters (dates, division, area, priority); CSV export, which is audited.
 9. **Audit log viewer** ✅ (done on `feature/reports`, pending the owner's manual test). One searchable, paged, read-only page over case events, config changes, sign-ins and failed sign-ins, alert escalations and acknowledgements, report exports; CSV export (audited).
-10. **API contract document** ⬜. One document for the three apps that send data to the dashboard (customer app, rider/bike app, ambulance app):
+10. **API contract document** ✅ (done on `feature/app-contract`, pending the owner's manual test; see [API_CONTRACT.md](API_CONTRACT.md) and [BLUEPRINT_CHECK.md](BLUEPRINT_CHECK.md)). Customer-app installs with their own tokens, an admin Installs page with block, SOS abuse limits and a live customer feed were added with it. One document for the three apps that send data to the dashboard (customer app, rider/bike app, ambulance app):
     endpoints, request and response fields, login, the case lifecycle each app drives, and example calls. Generated from the running API where possible.
 
 ## Out of scope for the dashboard
@@ -82,5 +82,6 @@ Build in milestone order; each numbered item is roughly one feature branch.
   referred, refused care, deceased, other) and the five treatment statuses are my reading of the blueprint: operations should confirm them. Still open:
   whether a hospital may decline after accepting, whether a decline should auto-send the next hospital (now: suggested, dispatcher confirms), who may
   see treatment details beyond the roles that view cases (masking by role is item 6), and how long feedback may be given after closing (now: any time).
+- Customer app and abuse limits. **Placeholders in use** (limits editable on the Rules page): **1** open SOS per install, **5** SOS per hour per install, `SOS_RATE_EXCEEDED` to **Dispatch**, install token valid **180 days**, registration locked for an address after **10** wrong keys in **10 min**; location updates every **5 s** en route and **15 s** otherwise (recommendation). Still open: whether a blocked install should also be told why, how the registration key is distributed and rotated, and whether the phone number should be verified.
 - Source of hospital bed data; which hospitals are partners.
 - Ward data source (Greater Bengaluru Authority ward boundaries).

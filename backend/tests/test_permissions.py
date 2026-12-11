@@ -8,6 +8,7 @@ import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
+from app import config
 from app.auth import FIELD_MOVES
 from app.main import app
 from app.permissions import PERMISSIONS, Role
@@ -44,7 +45,7 @@ ROWS = [
     Row("GET /responders", "NEW", "GET", lambda x: "/api/responders", None,
         {R.ADMIN, R.DISPATCH, R.OPERATIONS, R.AUDITOR, R.RESPONDER}),
     Row("GET /stats", "NEW", "GET", lambda x: "/api/stats", None, {R.ADMIN, R.DISPATCH, R.OPERATIONS, R.AUDITOR}),
-    Row("GET /cases", "NEW", "GET", lambda x: "/api/cases", None, EVERYONE - {R.USER_APP}),
+    Row("GET /cases", "NEW", "GET", lambda x: "/api/cases", None, EVERYONE),
     Row("GET /cases/{id}", "NEW", "GET", lambda x: f"/api/cases/{x['case']}", None, STAFF_READERS),
     Row("GET candidates", "NEW", "GET", lambda x: f"/api/cases/{x['case']}/candidates?type=BIKE", None,
         {R.ADMIN, R.DISPATCH}),
@@ -82,6 +83,12 @@ ROWS = [
     Row("GET reports/outcomes", "NEW", "GET", lambda x: "/api/reports/outcomes", None, {R.ADMIN, R.OPERATIONS, R.AUDITOR}),
     Row("GET audit-log", "NEW", "GET", lambda x: "/api/audit-log", None, {R.ADMIN, R.AUDITOR}),
     Row("GET audit-log csv", "NEW", "GET", lambda x: "/api/audit-log?format=csv", None, {R.ADMIN, R.AUDITOR}),
+    Row("POST auth/refresh", "NEW", "POST", lambda x: "/api/auth/refresh", None, EVERYONE),
+    Row("GET admin/app", "NEW", "GET", lambda x: "/api/admin/app", None, {R.ADMIN}),
+    Row("PUT admin/app/registration-key", "NEW", "PUT", lambda x: "/api/admin/app/registration-key", {"key": "a-new-registration-key"}, {R.ADMIN}),
+    Row("GET admin/installs", "NEW", "GET", lambda x: "/api/admin/installs", None, {R.ADMIN}),
+    Row("POST admin/installs/{id}/block", "NEW", "POST", lambda x: f"/api/admin/installs/{x['install']}/block", None, {R.ADMIN}),
+    Row("POST admin/installs/{id}/unblock", "NEW", "POST", lambda x: f"/api/admin/installs/{x['install']}/unblock", None, {R.ADMIN}),
     Row("POST hospitals/{id}/beds", "NEW", "POST", lambda x: "/api/hospitals/1/beds", {"beds_available": 3}, {R.ADMIN}),
     Row("POST feedback", "CLOSED", "POST", lambda x: f"/api/cases/{x['case']}/feedback", {"rating": 5}, {R.ADMIN, R.DISPATCH}),
     Row("POST callers", "NEW", "POST", lambda x: f"/api/cases/{x['case']}/callers", {"description": "again"}, {R.ADMIN, R.DISPATCH}),
@@ -154,7 +161,8 @@ def _prepare(c, setup):
     case = case_in_state(c, setup)["id"]
     c.post("/api/cases", json={**SOS, "source": "CALL", "priority": "CRITICAL"}, headers=H(c, USERS[R.DISPATCH]))  # raises an alert
     alert = c.get("/api/alerts", headers=H(c, USERS[R.DISPATCH])).json()[0]["id"]
-    return {"case": case, "jay2": responder_ids(c)["B-JAY-2"], "alert": alert}
+    install = c.post("/api/app/register", json={"registration_key": config.DEV_APP_KEY}).json()["install_id"]
+    return {"case": case, "jay2": responder_ids(c)["B-JAY-2"], "alert": alert, "install": install}
 
 
 @pytest.mark.parametrize("row", ROWS, ids=[r.name for r in ROWS])
@@ -182,7 +190,7 @@ def test_admin_holds_every_permission_other_roles_never_do():
 
 # ---------------------------------------------------------------- every route is guarded
 
-PUBLIC = {("GET", "/api/health"), ("POST", "/api/auth/login")}
+PUBLIC = {("GET", "/api/health"), ("POST", "/api/auth/login"), ("POST", "/api/app/register")}
 
 
 def test_every_api_route_requires_a_token():
@@ -334,8 +342,8 @@ def test_user_app_can_only_raise_an_app_sos():
     assert c.post("/api/cases", json={**SOS, "source": "CALL"}, headers=app_user).status_code == 403
     assert c.post("/api/cases", json={**SOS, "priority": "CRITICAL"}, headers=app_user).status_code == 403
     cid = r.json()["id"]
-    assert c.get("/api/cases", headers=app_user).status_code == 403
-    assert c.get(f"/api/cases/{cid}", headers=app_user).status_code == 403
+    assert [x["id"] for x in c.get("/api/cases", headers=app_user).json()] == [cid]  # only its own, customer fields
+    assert set(c.get(f"/api/cases/{cid}", headers=app_user).json()) == {"id", "code", "status", "priority", "created_at", "bike", "ambulance"}
     assert c.post(f"/api/cases/{cid}/triage", json={"priority": "HIGH"}, headers=app_user).status_code == 403
     assert c.post(f"/api/cases/{cid}/transition", json=to("CANCELLED"), headers=app_user).status_code == 403
 
