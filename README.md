@@ -299,6 +299,25 @@ specialty, and the auto-dispatcher closes with an outcome and sometimes records 
   the case it is on, in full (it treats the patient); it sees nothing else. Alerts carry codes and names only, and nothing clinical is logged (tested).
 * **Simulator**: about half the app SOS calls carry demo patient details ("Demo Patient NN"), the bike posts a reading on scene and the ambulance one in transit.
 
+## Team chat
+
+One thread per case (`case_messages`), text only, shown with sender name, role and time. Stored in the database and never edited or deleted: there is no endpoint for it and
+database triggers refuse `UPDATE` and `DELETE`. The sender is always taken from the login.
+
+* `GET /api/cases/{id}/chat` → `{messages, last_read_id, can_post}`; `POST /api/cases/{id}/chat {text}` (1 to 1000 characters, open cases only);
+  `POST /api/cases/{id}/chat/call {who, outcome: ANSWERED | NO_ANSWER | BUSY | VOICEMAIL, note}` logs a call made outside the system as a note in the thread (nothing is dialled);
+  `POST /api/cases/{id}/chat/read` marks the thread read for the caller; `GET /api/chat/unread` → `{case id: count}` for the caller.
+* **Who**: Dispatch, Operations, Doctor and Admin read and post (and log calls) on any case; the Auditor reads only; a bike or ambulance only for the case it is on; a hospital only while
+  it is the destination (it loses access when the destination changes, and sees the earlier messages if it becomes the destination); the customer app has none.
+  Closed cases can be read, not posted to.
+* **Live**: a `chat` message `{case_id, message, bike_id, ambulance_id, hospital_id}` on `/ws` goes to staff with `chat.view`, to the responder on the case and to the destination hospital, nobody else.
+  Hospital devices may now open `/ws` but receive only `chat` for their own case.
+* **Unread** is per user: your own messages never count, and sending or opening the thread moves your marker.
+* **Privacy**: chat text is case data. It is not in alert messages, case records, `GET /api/cases`, or logs (tested). The Auditor sees the thread as typed; the system adds no
+  patient names or phone numbers to it, and the case header the Auditor sees is masked as before.
+* **Dashboard**: a Chat tab in the case detail (thread, message box, Log a call), an unread badge on the case cards and on the tab; opening the thread marks it read.
+* **Simulator**: the bike sometimes tells dispatch "On scene, patient conscious"; a hospital sometimes answers a pre-alert in chat.
+
 ## API contract for the other apps
 
 | Who may call | Call | Purpose |
@@ -322,10 +341,14 @@ specialty, and the auto-dispatcher closes with an outcome and sometimes records 
 | A responder device for itself; admin | `POST /api/responders/{id}/location` | GPS ping (every few seconds while moving, ~20 s idle) |
 | Admin, dispatch; a responder device for itself | `POST /api/responders/{id}/status` | `AVAILABLE` / `OFFLINE` |
 | Admin, dispatch, operations, doctor | `GET /api/cases/{id}/history` | Earlier cases from the same phone |
+| Admin, dispatch, operations, doctor, auditor (read); a responder on the case; the destination hospital | `GET /api/cases/{id}/chat`, `POST /api/cases/{id}/chat/read` | Read the thread |
+| Admin, dispatch, operations, doctor; a responder on the case; the destination hospital | `POST /api/cases/{id}/chat` | Post a message |
+| Admin, dispatch, operations, doctor | `POST /api/cases/{id}/chat/call` | Log a call made outside the system |
+| Admin, dispatch, operations, doctor, auditor | `GET /api/chat/unread` | Unread counts per case |
 | Admin, dispatch; the responder on the case; the user app for its own case | `POST /api/cases/{id}/patient` | Patient details (all optional) |
 | The assigned bike or ambulance (and admin) | `POST /api/cases/{id}/vitals` | One vitals reading |
 | Doctor, admin | `POST /api/cases/{id}/guidance`, `POST /api/cases/{id}/treatment` | Medical guidance; treatment update after handover (the destination hospital may also post treatment) |
-| Staff roles (admin, dispatch, operations, doctor, auditor); a responder device (only its own case); other device accounts are refused | `WS /ws?token=<jwt>` | Live push: `case`, `responder`, `stats`, `config`; each client only receives what its role may read, `case` messages masked without clinical view |
+| Staff roles (admin, dispatch, operations, doctor, auditor); a responder device (its own case and chat); a hospital device (chat of cases it is the destination of); the customer app is refused | `WS /ws?token=<jwt>` | Live push: `case`, `responder`, `stats`, `config`; each client only receives what its role may read, `case` messages masked without clinical view |
 | Admin, and only with `EMT_ENV=dev` | `POST /api/dev/reset` | Wipe cases and re-seed (including demo accounts) |
 
 Responder-device moves (nothing else, and never cancel, handover or close):

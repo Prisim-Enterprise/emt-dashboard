@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { can, getToken, logout } from "./auth";
-import type { AlertItem, Area, Case, Hospital, Me, Responder, Stats } from "./types";
+import type { AlertItem, Area, Case, ChatMessage, Hospital, Me, Responder, Stats } from "./types";
 
 type Msg =
   | { type: "case"; case: Case }
@@ -10,6 +10,7 @@ type Msg =
   | { type: "alert"; event: "created" | "updated" | "resolved"; alert: AlertItem }
   | { type: "config"; entity: string; action: string; id: number | string | null }
   | { type: "hospital"; hospital: Hospital }
+  | { type: "chat"; case_id: number; message: ChatMessage }
   | { type: "reset" };
 
 export interface Live {
@@ -28,6 +29,12 @@ export interface Live {
   lastCaseUpdate: Case | null;
   /** Bumps every time an admin changes master data or rules; screens that show it refetch when it changes. */
   configVersion: number;
+  /** Unread chat messages per case id (only cases with some). */
+  unread: Map<number, number>;
+  /** The newest chat message pushed live. */
+  lastChat: ChatMessage | null;
+  /** Say that a case's chat thread is on screen (or not): messages arriving for it are then not counted as unread. */
+  setChatVisible: (caseId: number, visible: boolean) => void;
 }
 
 const byId = <T extends { id: number }>(xs: T[]) => new Map(xs.map((x) => [x.id, x]));
@@ -57,6 +64,10 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
   const [liveError, setLiveError] = useState<string | null>(null);
   const [lastCaseUpdate, setLastCaseUpdate] = useState<Case | null>(null);
   const [configVersion, setConfigVersion] = useState(0);
+  const [unread, setUnread] = useState(new Map<number, number>());
+  const [lastChat, setLastChat] = useState<ChatMessage | null>(null);
+  const visibleChat = useRef<number | null>(null);
+  const userActor = user.actor;
   const areasTimer = useRef<number | undefined>(undefined);
   const configTimer = useRef<number | undefined>(undefined);
 
@@ -64,23 +75,26 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
   const seeOps = can(user, "ops.view"); // fleet, areas, KPIs
   const seeHospitals = can(user, "hospitals.view");
   const seeAlerts = can(user, "alerts.view");
+  const seeChat = can(user, "chat.view");
 
   const loadAll = useCallback(async () => {
-    const [c, r, h, a, s, al] = await Promise.all([
+    const [c, r, h, a, s, al, un] = await Promise.all([
       seeCases ? api.cases() : [],
       seeOps ? api.responders() : [],
       seeHospitals ? api.hospitals() : [],
       seeOps ? api.areas() : [],
       seeOps ? api.stats() : null,
       seeAlerts ? api.alerts() : [],
+      seeChat ? api.chatUnread() : ({} as Record<string, number>),
     ]);
+    setUnread(new Map(Object.entries(un).map(([k, v]) => [Number(k), v])));
     setCases(byId(c));
     setResponders(byId(r));
     setHospitals(h);
     setAreas(a);
     setStats(s);
     setAlerts(byId(al));
-  }, [seeCases, seeOps, seeHospitals, seeAlerts]);
+  }, [seeCases, seeOps, seeHospitals, seeAlerts, seeChat]);
 
   useEffect(() => {
     let ws: WebSocket | null = null;
@@ -132,6 +146,12 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
             return next;
           });
           onAlertRef.current?.(msg.event, msg.alert, previous);
+        } else if (msg.type === "chat") {
+          setLastChat(msg.message);
+          // Someone else's message counts as unread unless that thread is open on screen right now.
+          if (msg.message.sender_actor !== userActor && visibleChat.current !== msg.case_id) {
+            setUnread((prev) => new Map(prev).set(msg.case_id, (prev.get(msg.case_id) ?? 0) + 1));
+          }
         } else if (msg.type === "hospital") {
           // A hospital updated its own bed count.
           setHospitals((prev) => prev.map((h) => (h.id === msg.hospital.id ? { ...h, ...msg.hospital } : h)));
@@ -167,7 +187,7 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
       window.clearTimeout(configTimer.current);
       ws?.close();
     };
-  }, [loadAll, seeOps, seeHospitals]);
+  }, [loadAll, seeOps, seeHospitals, userActor]);
 
   const applyAlert = useCallback((a: AlertItem) => {
     setAlerts((prev) => {
@@ -178,7 +198,21 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
     });
   }, []);
 
-  return { cases, responders, hospitals, areas, stats, alerts, applyAlert, connected, liveError, lastCaseUpdate, configVersion };
+  const setChatVisible = useCallback((caseId: number, visible: boolean) => {
+    if (visible) {
+      visibleChat.current = caseId;
+      setUnread((prev) => {
+        if (!prev.has(caseId)) return prev;
+        const next = new Map(prev);
+        next.delete(caseId); // the thread is open and is marked read on the server
+        return next;
+      });
+    } else if (visibleChat.current === caseId) {
+      visibleChat.current = null;
+    }
+  }, []);
+
+  return { cases, responders, hospitals, areas, stats, alerts, applyAlert, connected, liveError, lastCaseUpdate, configVersion, unread, lastChat, setChatVisible };
 }
 
 /** Re-renders every second so timers and SLA countdowns stay live. */

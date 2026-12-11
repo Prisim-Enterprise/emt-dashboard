@@ -1282,3 +1282,79 @@ def customer_view(case: dict) -> dict:
         "id": case["id"], "code": case["code"], "status": case["status"], "priority": case["priority"], "created_at": case["created_at"],
         "bike": vehicle(case.get("bike_id"), "BIKE"), "ambulance": vehicle(case.get("ambulance_id"), "AMBULANCE"),
     }
+
+
+# ---------------------------------------------------------------- team chat (one append-only thread per case)
+
+CALL_OUTCOMES = ("ANSWERED", "NO_ANSWER", "BUSY", "VOICEMAIL")
+_MESSAGE_COLUMNS = "id, case_id, kind, sender_actor, sender_name, sender_role, text, call_with, call_outcome, at"
+
+
+def chat_messages(case_id: int) -> list[dict]:
+    get_case(case_id, include_events=False)  # 404 for an unknown case
+    return _all(f"SELECT {_MESSAGE_COLUMNS} FROM case_messages WHERE case_id = ? ORDER BY id", (case_id,))
+
+
+def _add_message(case_id: int, kind: str, sender: dict, text: str, call_with: str | None = None, call_outcome: str | None = None) -> dict:
+    ts = now_iso()
+    with _tx():
+        cur = conn().execute(
+            "INSERT INTO case_messages (case_id, kind, sender_actor, sender_name, sender_role, text, call_with, call_outcome, at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (case_id, kind, sender["actor"], sender["name"], sender["role"], text, call_with, call_outcome, ts),
+        )
+        # The sender has obviously seen the thread up to their own message.
+        mark_chat_read(case_id, sender["actor"], cur.lastrowid)
+    return _one(f"SELECT {_MESSAGE_COLUMNS} FROM case_messages WHERE id = ?", (cur.lastrowid,))
+
+
+def post_message(case_id: int, sender: dict, text: str) -> dict:
+    case = get_case(case_id, include_events=False)
+    if not case["is_active"]:
+        raise BadRequest("Case is closed")
+    text = (text or "").strip()
+    if not text:
+        raise BadRequest("Write a message")
+    return _add_message(case_id, "MESSAGE", sender, text)
+
+
+def log_call(case_id: int, sender: dict, who: str, outcome: str, note: str | None) -> dict:
+    """A call made outside the system, recorded as a note in the thread: who was called, how it went, and a short note."""
+    case = get_case(case_id, include_events=False)
+    if not case["is_active"]:
+        raise BadRequest("Case is closed")
+    who = (who or "").strip()
+    if not who:
+        raise BadRequest("Say who was called")
+    if outcome not in CALL_OUTCOMES:
+        raise BadRequest(f"outcome must be one of: {', '.join(CALL_OUTCOMES)}")
+    return _add_message(case_id, "CALL", sender, (note or "").strip(), call_with=who, call_outcome=outcome)
+
+
+def mark_chat_read(case_id: int, reader_actor: str, up_to: int | None = None) -> int:
+    """Move this reader's marker forward (never back) to `up_to` (default: the newest message). Returns the marker."""
+    if up_to is None:
+        row = _one("SELECT MAX(id) AS m FROM case_messages WHERE case_id = ?", (case_id,))
+        up_to = (row or {}).get("m") or 0
+    conn().execute(
+        "INSERT INTO chat_reads (case_id, reader_actor, last_read_id) VALUES (?, ?, ?) "
+        "ON CONFLICT(case_id, reader_actor) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)",
+        (case_id, reader_actor, up_to),
+    )
+    return chat_last_read(case_id, reader_actor)
+
+
+def chat_last_read(case_id: int, reader_actor: str) -> int:
+    row = _one("SELECT last_read_id FROM chat_reads WHERE case_id = ? AND reader_actor = ?", (case_id, reader_actor))
+    return row["last_read_id"] if row else 0
+
+
+def chat_unread(reader_actor: str) -> dict[int, int]:
+    """Messages from other people that this reader has not seen, per case (cases with none are left out)."""
+    rows = _all(
+        "SELECT m.case_id AS case_id, COUNT(*) AS n FROM case_messages m "
+        "LEFT JOIN chat_reads r ON r.case_id = m.case_id AND r.reader_actor = ? "
+        "WHERE m.id > COALESCE(r.last_read_id, 0) AND m.sender_actor != ? GROUP BY m.case_id",
+        (reader_actor, reader_actor),
+    )
+    return {r["case_id"]: r["n"] for r in rows}
