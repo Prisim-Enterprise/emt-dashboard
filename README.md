@@ -358,6 +358,18 @@ cd backend; ..\.venv\Scripts\python.exe -m tools.gen_api_contract
 A test (`tests/test_api_contract.py`) fails if a route a device role may call is missing from the document. The role-to-permission table is
 [backend/app/permissions.py](backend/app/permissions.py). How each blueprint item maps to the dashboard and its tests: [docs/BLUEPRINT_CHECK.md](docs/BLUEPRINT_CHECK.md).
 
+## Automatic prioritisation
+
+* An SOS (customer app, or the dashboard's New phone call dialog) may carry an optional `emergency_type`: `NOT_BREATHING`, `BREATHING_DIFFICULTY`, `UNCONSCIOUS`, `CHEST_PAIN`,
+  `SEVERE_BLEEDING`, `ROAD_ACCIDENT`, `STROKE_SIGNS`, `SEIZURE`, `BURNS`, `PREGNANCY`, `FALL_INJURY`, `OTHER` (list and labels: `backend/app/emergency.py`, also in `GET /api/meta`).
+* The suggested priority per type is a rule table (**Admin > Rules and alerts**, `PUT /api/admin/rules/priority/{type}`, written through `master.py` with a `config_audit` row).
+  Defaults: not breathing, unconscious, chest pain, severe bleeding, stroke signs = CRITICAL; breathing difficulty, road accident, seizure, burns, pregnancy = HIGH; fall / injury, other = NORMAL.
+  A change applies to the next case only.
+* When a case is created with a type (and no preset priority), the case, its first event and an `AUTO_PRIORITY` event by `system:priority-rules` ("Auto: CRITICAL (chest pain). Rule: Chest pain = CRITICAL")
+  are written in one transaction. The case stays `NEW` until a dispatcher triages. The critical alert fires at once for auto-critical cases. No type: the case waits for manual triage, as before.
+* The dispatcher sees "Auto: CRITICAL (chest pain)" on the case and confirms it (`PRIORITY_CONFIRMED`) or changes it (`PRIORITY_OVERRIDE`, with their own name as actor), both through the normal triage call.
+* The type is health information: hidden from the Auditor and never sent to the customer app. **Reports > Volume > Prioritisation** counts cases prioritised automatically, confirmed, changed by dispatch, and handled by hand.
+
 ## Customer app installs and SOS limits
 
 * Each install of the customer app registers once: `POST /api/app/register {registration_key}` (no username or password) and gets its own device token
@@ -388,6 +400,7 @@ The production server won't have these limits; PostgreSQL + PostGIS replaces SQL
 - Duplicate SOS radius 200 m and window 10 min (rules, editable); POSSIBLE_DUPLICATE goes to Dispatch.
 - Shift hours 06:00-14:00, 14:00-22:00, 22:00-06:00 (editable setting) and reporting SLA against today's targets (not the targets in force when the case happened) are my choices; the 90th percentile uses nearest rank.
 - ETAs are straight-line estimates; production needs road routing (Google / Ola Maps).
+- Emergency type to priority rules (the defaults above) and the rule that a priority sent by the call-taker beats the suggestion are my choices, not confirmed.
 - Customer-app limits: 1 open SOS and 5 SOS per hour per install (rules, 0 = no limit); `SOS_RATE_EXCEEDED` goes to Dispatch; install token valid 180 days; 10 wrong registration keys per address per 10 minutes. All my defaults.
 - Location update frequency the apps should keep (every 5 s en route, every 15 s otherwise; the dashboard marks a position stale after 60 s) is my recommendation, not confirmed.
 - Hospitals and fleet in the seed data are demo values.

@@ -172,7 +172,7 @@ def _cases(f: Filters, extra: str = "") -> list[dict]:
     where, a = _where(f)
     return _all(
         "SELECT c.id, c.code, c.status, c.priority, c.created_at, c.closed_at, c.area_id, c.hospital_id, c.outcome, "
-        "c.feedback_rating, c.feedback_comment, c.feedback_at, ar.name AS area "
+        "c.feedback_rating, c.feedback_comment, c.feedback_at, c.emergency_type, c.auto_priority, ar.name AS area "
         "FROM cases c LEFT JOIN areas ar ON ar.id = c.area_id "
         f"WHERE {where}" + (f" AND {extra}" if extra else "") + " ORDER BY c.created_at, c.id",
         tuple(a),
@@ -324,6 +324,32 @@ def _volume_row(key: str, label: str, bucket: dict) -> dict:
             "duplicate": bucket["DUPLICATE"], "open": bucket["open"]}
 
 
+def _prioritisation_table(f: Filters) -> dict:
+    """How many cases the rules prioritised and how often dispatch changed the suggestion. Counts only; no emergency types."""
+    cases = _cases(f)
+    where, a = _where(f)
+    by_kind: dict[str, set[int]] = {"PRIORITY_OVERRIDE": set(), "PRIORITY_CONFIRMED": set()}
+    for r in _all(
+        "SELECT DISTINCT e.case_id, e.kind FROM case_events e JOIN cases c ON c.id = e.case_id "
+        f"WHERE {where} AND e.kind IN ('PRIORITY_OVERRIDE', 'PRIORITY_CONFIRMED')", tuple(a),
+    ):
+        by_kind[r["kind"]].add(r["case_id"])
+    auto = [c for c in cases if c["auto_priority"]]
+    changed = [c for c in auto if c["id"] in by_kind["PRIORITY_OVERRIDE"]]
+    confirmed = [c for c in auto if c["id"] not in by_kind["PRIORITY_OVERRIDE"] and c["id"] in by_kind["PRIORITY_CONFIRMED"]]
+    pending = len(auto) - len(changed) - len(confirmed)
+    n = len(cases)
+    row = lambda label, count, base: {"measure": label, "cases": count, "share_pct": _pct(count, base)}  # noqa: E731
+    return _table("prioritisation", "Prioritisation: automatic and manual", [("measure", "Measure"), ("cases", "Cases"), ("share_pct", "Share %")], [
+        row("Cases created (share of all cases)", n, n),
+        row("Prioritised automatically (of all cases)", len(auto), n),
+        row("Confirmed by dispatch, unchanged (of auto)", len(confirmed), len(auto)),
+        row("Changed by dispatch (of auto)", len(changed), len(auto)),
+        row("Not yet reviewed by dispatch (of auto)", pending, len(auto)),
+        row("No emergency type, triaged by hand (of all cases)", sum(1 for c in cases if not c["auto_priority"]), n),
+    ])
+
+
 def volume_report(f: Filters) -> dict:
     empty = lambda: {"total": 0, "CRITICAL": 0, "HIGH": 0, "NORMAL": 0, "CLOSED": 0, "CLOSED_NO_TRANSPORT": 0, "CANCELLED": 0, "DUPLICATE": 0, "open": 0}  # noqa: E731
     days = {(f.date_from + timedelta(days=i)).isoformat(): empty() for i in range((f.date_to - f.date_from).days + 1)}
@@ -338,6 +364,7 @@ def volume_report(f: Filters) -> dict:
                           ("closed_no_transport", "Closed, no transport"), ("cancelled", "Cancelled"), ("duplicate", "Duplicate"), ("open", "Still open")]
     return _report("volume", "Case volume", f, [
         _table("totals", "Total", cols(("period", "Period")), [_volume_row(f"{f.date_from} to {f.date_to}", "period", total)]),
+        _prioritisation_table(f),
         _table("by_day", "Cases per day (IST)", cols(("date", "Date")), [_volume_row(d, "date", b) for d, b in days.items()]),
         _table("by_area", "Cases per area", cols(("area", "Area")), [_volume_row(a, "area", b) for a, b in sorted(areas.items())]),
     ], ["Cases created in the period. The status columns are each case's current status; 'Still open' is everything not yet finished."])

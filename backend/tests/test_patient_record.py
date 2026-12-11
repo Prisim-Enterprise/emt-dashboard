@@ -302,7 +302,7 @@ def test_patient_details_vitals_and_guidance_never_appear_in_alerts_logs_or_rest
     caplog.set_level(logging.DEBUG)
     sent = []
 
-    async def record(message, roles=None):
+    async def record(message, roles=None, **_):
         sent.append((message, roles))
 
     c = fresh_client()

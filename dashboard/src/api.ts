@@ -107,7 +107,7 @@ export const api = {
 
   createCase: (b: {
     lat: number; lng: number; description: string; caller_name?: string; caller_phone?: string;
-    source: "CALL" | "APP"; priority?: Priority;
+    source: "CALL" | "APP"; priority?: Priority; emergency_type?: string;
   }) => post<Case>("/cases", b),
   nearby: (lat: number, lng: number) => get<NearbyCase[]>(`/cases/nearby?lat=${lat}&lng=${lng}`),
   merge: (id: number, into_case_id: number, raise_priority = false) =>

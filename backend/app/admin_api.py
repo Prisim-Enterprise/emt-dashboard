@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from . import master, config
 from . import services as svc
 from .auth import User, require
+from .emergency import EmergencyType
 from .realtime import WS_CLOSE_FORBIDDEN, hub
 from .security import hash_password
 
@@ -164,6 +165,10 @@ class SlaRuleIn(BaseModel):
     on_scene_min: float = Field(gt=0, le=1440)  # SOS received -> first responder on scene
 
 
+class PriorityRuleIn(BaseModel):
+    priority: Literal["CRITICAL", "HIGH", "NORMAL"]
+
+
 class DispatchSettingsIn(BaseModel):
     accept_timeout_sec: int | None = Field(default=None, ge=5, le=3600)
     min_bikes_per_area: int | None = Field(default=None, ge=0, le=50)
@@ -303,6 +308,14 @@ _crud(
 async def put_sla(priority: Literal["CRITICAL", "HIGH", "NORMAL"], body: SlaRuleIn, user: User = Depends(require("rules.manage"))):
     row = master.set_sla_rule(priority, body.assign_min, body.on_scene_min, user.actor)
     await changed("sla_rule", "update", priority)
+    return row
+
+
+@router.put("/api/admin/rules/priority/{emergency_type}")
+async def put_priority_rule(emergency_type: EmergencyType, body: PriorityRuleIn, user: User = Depends(require("rules.manage"))):
+    """The priority the next case of this emergency type starts with. Cases already created keep theirs."""
+    row = master.set_priority_rule(emergency_type.value, body.priority, user.actor)
+    await changed("priority_rule", "update", emergency_type.value)
     return row
 
 

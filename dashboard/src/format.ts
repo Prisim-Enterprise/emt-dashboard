@@ -1,5 +1,12 @@
 import type { Priority, Status } from "./types";
 
+/** Display copy of backend/app/emergency.py (the API also serves the list in GET /api/meta). */
+export const EMERGENCY_LABEL: Record<string, string> = {
+  NOT_BREATHING: "Not breathing", BREATHING_DIFFICULTY: "Breathing difficulty", UNCONSCIOUS: "Unconscious", CHEST_PAIN: "Chest pain",
+  SEVERE_BLEEDING: "Severe bleeding", ROAD_ACCIDENT: "Road accident", STROKE_SIGNS: "Stroke signs", SEIZURE: "Seizure", BURNS: "Burns",
+  PREGNANCY: "Pregnancy / childbirth", FALL_INJURY: "Fall / injury", OTHER: "Other",
+};
+
 export const STATUS_LABEL: Record<Status, string> = {
   NEW: "New SOS",
   TRIAGED: "Triaged",

@@ -52,3 +52,12 @@ def test_every_app_section_documents_the_required_topics():
         if prefix != "3.":  # the ambulance app points at the rider app's feed description
             assert "WebSocket" in text or "/ws" in text
     assert "409" in section("2.") and "429" in DOC and "422" in DOC and "404" in DOC and "400" in DOC
+
+
+def test_every_emergency_type_and_its_default_priority_is_in_the_document():
+    from app.emergency import DEFAULT_PRIORITY
+
+    assert "emergency_type" in section("0.") and "emergency_type" in section("1.")
+    for code, priority in DEFAULT_PRIORITY.items():
+        assert f"| `{code}` |" in DOC and priority in DOC
+    assert "Known gap" not in DOC

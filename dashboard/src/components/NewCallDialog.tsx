@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api } from "../api";
-import { STATUS_LABEL } from "../format";
+import { EMERGENCY_LABEL, STATUS_LABEL } from "../format";
 import type { Case, NearbyCase, Priority } from "../types";
 
 interface Props {
@@ -19,6 +19,7 @@ export function NewCallDialog({ point, canTriage, onCancel, onCreated, onAttache
   const [phone, setPhone] = useState("");
   const [description, setDescription] = useState("");
   const [priority, setPriority] = useState<Priority | "">("");
+  const [emergency, setEmergency] = useState("");
   const [busy, setBusy] = useState(false);
   // "Same incident?": open cases near the placed point. null = still looking; the form is usable meanwhile.
   const [nearby, setNearby] = useState<NearbyCase[] | null>(null);
@@ -49,6 +50,7 @@ export function NewCallDialog({ point, canTriage, onCancel, onCreated, onAttache
         caller_name: name || undefined,
         caller_phone: phone || undefined,
         source: "CALL",
+        emergency_type: emergency || undefined,
       });
       if (priority && canTriage) c = await api.triage(c.id, priority);
       onCreated(c);
@@ -95,9 +97,16 @@ export function NewCallDialog({ point, canTriage, onCancel, onCreated, onAttache
             <input value={phone} inputMode="tel" maxLength={20} onChange={(e) => setPhone(e.target.value)} />
           </label>
         </div>
+        <label>
+          Emergency type (optional: sets the starting priority)
+          <select value={emergency} onChange={(e) => setEmergency(e.target.value)}>
+            <option value="">Not known</option>
+            {Object.entries(EMERGENCY_LABEL).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+          </select>
+        </label>
         {canTriage && (
           <label>
-            Priority (optional, can triage later)
+            Priority (optional, overrides the suggestion)
             <select value={priority} onChange={(e) => setPriority(e.target.value as Priority | "")}>
               <option value="">Not yet</option>
               <option value="CRITICAL">Critical</option>

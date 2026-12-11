@@ -24,7 +24,7 @@ Outcomes and benefits listed in the blueprint (faster response, less manual work
 | Step | Where | Test | Status |
 |---|---|---|---|
 | 1. SOS raised (customer app or phone call) | Customer app via `POST /api/cases`; dashboard New call dialog | `test_app_installs.py` (registration, own cases); `test_flow.py::test_full_flow_with_ambulance`; `test_end_to_end.py` | Done |
-| 2. Case created and prioritised | New case in the queue, Triage action | `test_flow.py::test_full_flow_with_ambulance`; `test_rules.py::test_sla_block_and_stats_use_the_rule_for_each_cases_priority` | Partly: priority is set by the dispatcher (or sent with the call); no automatic priority from the description (see "What is not covered") |
+| 2. Case created and prioritised | New case in the queue, Triage action | `test_flow.py::test_full_flow_with_ambulance`; `test_auto_priority.py` (all); `test_rules.py::test_sla_block_and_stats_use_the_rule_for_each_cases_priority` | Done: an SOS with an emergency type is prioritised by the rule table at creation; without one it waits for the dispatcher |
 | 3. Nearest bike assigned (target 2 to 5 minutes) | Assign bike with ranked candidates and ETA; SLA timers and breach alerts | `test_escalation.py::test_sla_breach_alerts_are_created_once_and_resolve_when_the_condition_clears`; `test_escalation.py::test_timeout_withdraws_the_assignment_and_reassigns_to_someone_who_has_not_been_tried` | Done (the SLA numbers are placeholders until operations confirms them) |
 | 4. On-site assessment by the bike responder | Case detail: patient, vitals, assessment, needed specialty | `test_patient_record.py::test_vitals_come_only_from_the_assigned_responder_and_show_newest_first_with_the_recorder`; `test_hospital.py::test_the_bike_on_its_own_case_may_set_clinical_details_but_no_one_else_in_the_field` | Done |
 | 5. Ambulance dispatched if needed | Request and assign ambulance, decline and reassign | `test_flow.py::test_full_flow_with_ambulance`; `test_flow.py::test_critical_direct_ambulance_and_out_of_city_rejected`; `test_escalation.py::test_ambulance_timeout_goes_back_to_ambulance_requested_and_reassigns` | Done |
@@ -36,8 +36,8 @@ Outcomes and benefits listed in the blueprint (faster response, less manual work
 | Item | Where | Test | Status |
 |---|---|---|---|
 | Receive and log the SOS | Queue; every SOS is a `case_events` row with its actor | `test_end_to_end.py` (audit log has the install as actor) | Done |
-| Prioritisation: auto or manual, Critical / High / Normal | Triage action; priority sent with a call | `test_flow.py::test_full_flow_with_ambulance` | Partly: manual only (see "What is not covered") |
-| Check the nearest resources | Candidate lists ranked by stale GPS then ETA | `test_escalation.py::test_each_timeout_excludes_everyone_already_tried`; `test_hospital.py::test_ranking_prefers_beds_then_specialty_then_eta_and_reports_a_gap` | Partly: ETA is straight-line distance at an assumed speed, not road routing |
+| Prioritisation: auto or manual, Critical / High / Normal | Case header "Auto: CRITICAL (chest pain)" with Confirm or change buttons; Rules page table of priority per emergency type; emergency type in the phone-call dialog; Reports > Volume "Prioritisation" table | `test_auto_priority.py` (each mapped type, no type, same-transaction event, dispatcher confirm and override with actor, audited rule change applied to the next case, critical alert, report counts) | Done |
+| Check the nearest resources | Candidate lists ranked by stale GPS then ETA | `test_escalation.py::test_each_timeout_excludes_everyone_already_tried`; `test_hospital.py::test_ranking_prefers_beds_then_specialty_then_eta_and_reports_a_gap` | Done; ETAs are straight-line estimates, because road routing is out of scope (agreed) |
 | Assign and dispatch with alerts | Assign actions; accept timeout; alerts to dispatch | `test_escalation.py::test_a_critical_sos_alerts_the_configured_roles_at_once`; `test_escalation.py::test_no_responder_available_alert_raises_once_and_resolves_when_one_appears` | Done |
 | Live tracking: GPS and status | Map markers, status colours, stale GPS marking | `test_end_to_end.py` (location update by the bike); `test_hospital.py::test_the_hospital_updates_its_beds_and_old_counts_show_as_stale`; Manual (map) | Done (positions come from the apps; the simulator stands in today) |
 | Hospital coordination: pre-alert and bed availability | Hospital panel, bed counts on the map | `test_hospital.py::test_assigning_an_ambulance_sends_a_prealert_with_what_the_hospital_needs`; `test_hospital.py::test_changing_hospital_cancels_the_old_prealert_and_sends_a_new_one` | Done |
@@ -73,19 +73,19 @@ Outcomes and benefits listed in the blueprint (faster response, less manual work
 | Item | Where | Test | Status |
 |---|---|---|---|
 | Real-time case and assignment alerts | Alert bell with sound, live case updates | `test_escalation.py::test_alert_messages_reach_only_clients_whose_role_is_a_recipient`; `test_auth.py::test_hub_delivers_each_message_only_to_roles_allowed_to_read_it` | Done |
-| Updates from bike responders and ambulances | Status changes and locations arrive over the API and are pushed live | `test_end_to_end.py`; `test_permissions.py::test_ambulance_crew_and_bike_each_keep_to_their_own_phase` | Done |
+| Updates from bike responders and ambulances | Status changes and locations arrive over the API and are pushed live | `test_end_to_end.py`; `test_permissions.py::test_ambulance_crew_and_bike_each_keep_to_their_own_phase`; `test_live_view.py::test_a_bike_released_at_pickup_and_an_ambulance_released_at_handover_stop_receiving_and_lose_the_chat` | Done |
 | Hospital and doctor notifications | Pre-alert to the hospital; guidance to the responder | `test_hospital.py::test_assigning_an_ambulance_sends_a_prealert_with_what_the_hospital_needs`; `test_patient_record.py::test_guidance_reaches_the_assigned_responder_live_but_not_another_responder` | Done |
 | SLA breach and escalation alerts | Alert bell, case alert history | `test_escalation.py::test_sla_breach_alerts_are_created_once_and_resolve_when_the_condition_clears`; `test_escalation.py::test_an_unacknowledged_alert_escalates_after_the_delay_and_adds_roles` | Done |
 | Abuse alert for the customer app | Alert type `SOS_RATE_EXCEEDED` to dispatch | `test_app_installs.py` (the hourly limit raises the alert) | Done |
-| Internal team chat and call | Chat panel per case, call notes, unread counts | `test_chat.py` (all) | Partly: chat is built; a call is a note of a call made outside the system, nothing is dialled |
-| Push notifications and SMS to people | Not built | none | **Not covered**: out of scope for the dashboard (ROADMAP "Out of scope"); the apps use the live feed |
+| Internal team chat and call | Chat panel per case, call notes, unread counts | `test_chat.py` (all) | Done: chat and call notes; dialling a call (click-to-call) is out of scope with SMS and push (agreed) |
+| Push notifications and SMS to people | Not built | none | **Out of scope (agreed)**: ROADMAP "Out of scope"; the apps use the live feed |
 
 ## Real-time view
 
 | Item | Where | Test | Status |
 |---|---|---|---|
 | Bengaluru map with ambulances, case locations, hospitals | Operations view map | Manual (map); `test_geo.py` covers the ward and area lookup it relies on | Done (the map itself is checked in the browser only) |
-| Counters: Active, On scene, In transit, At hospital | Top bar KPI | `test_duplicates.py` and `test_flow.py` check the `active` and `closed_today` counters of `GET /api/stats`; the other buckets are Manual | Partly: the buckets are not asserted by a test |
+| Counters: Active, On scene, In transit, At hospital | Top bar KPI | `test_live_view.py` (every counter against the state machine's `BUCKETS` through each stage; merged, cancelled, closed and closed-without-transport cases leave; the live `stats` message); the screen itself is Manual | Done |
 
 ## Key features
 
@@ -102,11 +102,8 @@ Outcomes and benefits listed in the blueprint (faster response, less manual work
 
 ## What is not covered, and why
 
-1. **Automatic prioritisation.** Priority is chosen by the dispatcher at triage, or sent with a phone call. There is no rule that sets it from the
-   description or the vitals. Doing this safely needs a clinical triage rule set from operations.
-2. **Road routing and traffic.** ETAs use straight-line distance at a placeholder speed per vehicle type. A routing service needs a decision on the provider.
-3. **SMS, push and click-to-call.** Not built (out of scope for the dashboard); every app uses the live feed or the HTTP API.
-4. **Counter buckets (On scene, In transit, At hospital).** Built and visible, but no test asserts them; only `active` and `closed_today` are asserted.
-5. **Browser UI.** The dashboard has a type-checked build but no automated browser tests; screens are checked by hand (manual checklist).
-6. **Placeholders, not gaps:** SLA targets, fleet sizes, the SOS limits (one open SOS and five per hour per install), the install token lifetime (180 days),
+1. **Road routing and traffic.** ETAs use straight-line distance at a placeholder speed per vehicle type. Out of scope (agreed); a routing service needs a decision on the provider.
+2. **SMS, push and click-to-call.** Out of scope (agreed). Every app uses the live feed or the HTTP API; a logged call is a note in the case chat.
+3. **Browser UI.** The dashboard has a type-checked build but no automated browser tests; screens are checked by hand (manual checklist in the README and in each feature's report).
+4. **Placeholders, not gaps:** SLA targets, fleet sizes, the emergency-type to priority rules, the SOS limits (one open SOS and five per hour per install), the install token lifetime (180 days),
    and the recommended location frequency are placeholders until operations confirms them (README "Placeholders to confirm with operations").

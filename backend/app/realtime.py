@@ -60,8 +60,11 @@ class Hub:
     def disconnect(self, ws: WebSocket) -> None:
         self.clients.pop(ws, None)
 
-    async def broadcast(self, message: dict, roles: list[str] | None = None) -> None:
-        """Send to every client allowed to read this kind of message; with `roles`, only to clients of those roles."""
+    async def broadcast(self, message: dict, roles: list[str] | None = None, on_case: set[int] | None = None) -> None:
+        """Send to every client allowed to read this kind of message; with `roles`, only to clients of those roles.
+        For a "case" message, `on_case` is the set of responder ids that are on the case right now. A responder device gets the
+        message only if it is in that set, so one released (the bike at pickup, the ambulance at handover) stops receiving at once,
+        although the case still names it as its bike or ambulance. Without `on_case` the case's own bike and ambulance ids are used."""
         data = json.dumps(message, default=str)
         masked: str | None = None  # the "case" message as seen by a role without clinical-view, built once if needed
         needed = MESSAGE_PERMISSION.get(message.get("type"), "*")
@@ -86,7 +89,8 @@ class Hub:
             elif responder_id is not None:  # a responder device: only its own case, in full (it treats the patient), and its chat
                 if kind == "case":
                     case = message.get("case") or {}
-                    if responder_id not in (case.get("bike_id"), case.get("ambulance_id")):
+                    allowed = on_case if on_case is not None else {case.get("bike_id"), case.get("ambulance_id")}
+                    if responder_id not in allowed:
                         continue
                 elif kind != "chat" or responder_id not in (message.get("bike_id"), message.get("ambulance_id")):
                     continue
