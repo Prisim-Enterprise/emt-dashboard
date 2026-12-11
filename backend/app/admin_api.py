@@ -171,6 +171,9 @@ class DispatchSettingsIn(BaseModel):
     duplicate_window_min: int | None = Field(default=None, ge=1, le=240)  # ...if they arrived within this many minutes
     hospital_response_timeout_min: int | None = Field(default=None, ge=1, le=120)  # an unanswered pre-alert raises an alert after this
     bed_stale_min: int | None = Field(default=None, ge=5, le=10080)  # a bed count older than this is shown as stale
+    shift1_start_hour: float | None = Field(default=None, ge=0, lt=24)  # report shifts (IST), each runs to the next start
+    shift2_start_hour: float | None = Field(default=None, ge=0, lt=24)
+    shift3_start_hour: float | None = Field(default=None, ge=0, lt=24)
     auto_reassign: bool | None = None  # after an accept timeout, offer the case to the next nearest responder
 
 

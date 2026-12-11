@@ -282,6 +282,44 @@ CREATE TABLE IF NOT EXISTS case_tried_responders (
     at TEXT NOT NULL,
     UNIQUE (case_id, responder_id)
 );
+-- When a responder was on a case (reports: cases handled, busy time). Written by services when it assigns and releases a responder,
+-- so it exists from the day this table was added. ended_at stays NULL while the responder is still on the case.
+CREATE TABLE IF NOT EXISTS responder_assignments (
+    id INTEGER PRIMARY KEY,
+    responder_id INTEGER NOT NULL REFERENCES responders(id),
+    case_id INTEGER NOT NULL REFERENCES cases(id),
+    started_at TEXT NOT NULL,
+    ended_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_assign_responder ON responder_assignments(responder_id, started_at);
+CREATE INDEX IF NOT EXISTS ix_assign_case ON responder_assignments(case_id);
+-- Spells when an area had fewer available bikes than the minimum, recorded by the escalation pass (so at its interval),
+-- from the day this table was added. ended_at is NULL while the gap is still open.
+CREATE TABLE IF NOT EXISTS coverage_gaps (
+    id INTEGER PRIMARY KEY,
+    area_id INTEGER NOT NULL REFERENCES areas(id),
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    min_required INTEGER NOT NULL,
+    lowest_available INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_gaps_area ON coverage_gaps(area_id, started_at);
+-- Every report and audit-log CSV export: who, which report, with which filters (JSON). An audit trail, kept across dev resets.
+CREATE TABLE IF NOT EXISTS export_log (
+    id INTEGER PRIMARY KEY,
+    at TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    report TEXT NOT NULL,
+    filters TEXT NOT NULL,
+    row_count INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_export_log_at ON export_log(at);
+-- Indexes for date-range reports and the audit viewer (a year of data).
+CREATE INDEX IF NOT EXISTS ix_cases_created ON cases(created_at);
+CREATE INDEX IF NOT EXISTS ix_events_at ON case_events(at);
+CREATE INDEX IF NOT EXISTS ix_alerts_created ON alerts(created_at);
+CREATE INDEX IF NOT EXISTS ix_alerts_escalated ON alerts(escalated_at) WHERE escalated_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_alerts_acked ON alerts(acknowledged_at) WHERE acknowledged_at IS NOT NULL;
 -- Every admin change to master data, rules and users. before / after are JSON; never passwords or hashes.
 -- No foreign keys: the log must outlive the rows it describes.
 CREATE TABLE IF NOT EXISTS config_audit (
@@ -295,6 +333,7 @@ CREATE TABLE IF NOT EXISTS config_audit (
     after TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_config_audit_entity ON config_audit(entity, id);
+CREATE INDEX IF NOT EXISTS ix_config_audit_at ON config_audit(at);
 """
 
 _ROLES_SQL = ", ".join(f"'{r.value}'" for r in Role)
@@ -428,7 +467,7 @@ def reset_db() -> None:
     # describes the demo rows being wiped, and their ids restart from 1 (dev only; production has no reset).
     c.execute("PRAGMA foreign_keys = OFF")
     c.executescript(
-        "DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS chat_reads; DROP TABLE IF EXISTS case_messages; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
+        "DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS responder_assignments; DROP TABLE IF EXISTS coverage_gaps; DROP TABLE IF EXISTS chat_reads; DROP TABLE IF EXISTS case_messages; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
         "DROP TABLE IF EXISTS cases; DROP TABLE IF EXISTS doctors; DROP TABLE IF EXISTS hospital_specialties;"
         "DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS specialties; DROP TABLE IF EXISTS ambulance_partners;"
         "DROP TABLE IF EXISTS wards; DROP TABLE IF EXISTS areas; DROP TABLE IF EXISTS divisions;"
@@ -554,6 +593,7 @@ def seed_rules(c: sqlite3.Connection) -> None:
         ("duplicate_window_min", 10),  # ...if the two SOS arrived within this many minutes (placeholders)
         ("hospital_response_timeout_min", 3),  # a pre-alert nobody answered for this long raises HOSPITAL_NO_RESPONSE (placeholder)
         ("bed_stale_min", 120),                # bed counts older than this are shown as stale (placeholder)
+        ("shift1_start_hour", 6), ("shift2_start_hour", 14), ("shift3_start_hour", 22),  # report shifts, IST hours (placeholder: 06-14, 14-22, 22-06)
     ):
         c.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (key, value))
     for alert_type, roles in ALERT_DEFAULTS.items():

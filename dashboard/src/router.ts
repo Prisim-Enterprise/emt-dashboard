@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react";
 
-/** Simple hash routing so a reload keeps the view: #/ops, #/admin/hospitals, #/audit. */
+/** Simple hash routing so a reload keeps the view: #/ops, #/admin/hospitals, #/reports/sla, #/audit. */
 export interface Route {
-  view: "ops" | "admin" | "audit";
-  page: string; // sub-page for admin, "" otherwise
+  view: "ops" | "admin" | "reports" | "audit";
+  page: string; // sub-page for admin and reports, "" otherwise
 }
 
 export function parseHash(hash: string): Route {
   const [view, page = ""] = hash.replace(/^#\/?/, "").split("/");
   if (view === "admin") return { view: "admin", page };
+  if (view === "reports") return { view: "reports", page };
   if (view === "audit") return { view: "audit", page: "" };
   return { view: "ops", page: "" };
 }

@@ -1,5 +1,5 @@
 import { getToken, logout, markMustChangePassword } from "./auth";
-import type { AlertItem, Area, Case, ChatMessage, ChatThread, HistoryItem, Hospital, HospitalOptions, NearbyCase, PatientInput, Priority, Responder, Stats, Status } from "./types";
+import type { AlertItem, AuditFeed, Report, Area, Case, ChatMessage, ChatThread, HistoryItem, Hospital, HospitalOptions, NearbyCase, PatientInput, Priority, Responder, Stats, Status } from "./types";
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly fields: Record<string, string> = {}) {
@@ -47,6 +47,27 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
   return res.json() as Promise<T>;
 }
 
+/** Downloads a CSV the server builds (needs the token, so it is fetched and saved rather than linked). */
+async function download(path: string): Promise<void> {
+  const token = getToken();
+  const res = await fetch(`/api${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  if (res.status === 401) logout("Your session has ended or expired. Please sign in again.");
+  if (!res.ok) {
+    let detail = res.statusText;
+    try { const j = await res.json(); if (typeof j.detail === "string") detail = j.detail; } catch { /* keep statusText */ }
+    throw new ApiError(detail, res.status);
+  }
+  const name = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "")?.[1] ?? "export.csv";
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 const get = <T>(p: string) => req<T>("GET", p);
 const post = <T>(p: string, b: unknown = {}) => req<T>("POST", p, b);
 
@@ -56,6 +77,20 @@ export const http = {
   post,
   patch: <T>(p: string, b: unknown) => req<T>("PATCH", p, b),
   put: <T>(p: string, b: unknown) => req<T>("PUT", p, b),
+};
+
+const query = (params: Record<string, string | number | null | undefined>) => {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== null && v !== undefined && v !== "") q.set(k, String(v));
+  const text = q.toString();
+  return text ? `?${text}` : "";
+};
+
+export const reportsApi = {
+  get: (name: string, params: Record<string, string | number | null | undefined>) => get<Report>(`/reports/${name}${query(params)}`),
+  csv: (name: string, params: Record<string, string | number | null | undefined>) => download(`/reports/${name}${query({ ...params, format: "csv" })}`),
+  audit: (params: Record<string, string | number | null | undefined>) => get<AuditFeed>(`/audit-log${query(params)}`),
+  auditCsv: (params: Record<string, string | number | null | undefined>) => download(`/audit-log${query({ ...params, format: "csv" })}`),
 };
 
 export const api = {

@@ -511,6 +511,9 @@ def set_sla_rule(priority: str, assign_min: float, on_scene_min: float, actor: s
 
 def set_dispatch_settings(changes: dict, actor: str) -> dict:
     current = {r["key"]: r["value"] for r in _all("SELECT key, value FROM settings")}
+    starts = [{**current, **changes}.get(f"shift{i}_start_hour") for i in (1, 2, 3)]
+    if any(f"shift{i}_start_hour" in changes for i in (1, 2, 3)) and not (None not in starts and 0 <= starts[0] < starts[1] < starts[2] < 24):
+        raise BadRequest("Shift starts must be increasing hours between 0 and 24 (shift 1 < shift 2 < shift 3)")
     with _tx():
         for key, value in changes.items():
             conn().execute(

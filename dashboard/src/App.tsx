@@ -6,6 +6,7 @@ import { AdminView, adminPages } from "./components/admin/AdminView";
 import { AlertBell, AlertToasts, type AlertToast } from "./components/AlertBell";
 import { AuditView } from "./components/AuditView";
 import { OperationsView } from "./components/OperationsView";
+import { ReportsView } from "./components/ReportsView";
 import { ChangePasswordDialog } from "./components/PasswordScreens";
 import { TopBar, type NavTab } from "./components/TopBar";
 import { href, useRoute, type Route } from "./router";
@@ -60,9 +61,10 @@ export default function App({ user }: { user: Me }) {
   const allowed: Record<Route["view"], boolean> = {
     ops: can(user, "cases.view"),
     admin: adminPages(user).length > 0,
-    audit: can(user, "config.audit_view"),
+    reports: can(user, "reports.view"),
+    audit: can(user, "audit.view"),
   };
-  const first = (["ops", "admin", "audit"] as const).find((v) => allowed[v]);
+  const first = (["ops", "admin", "reports", "audit"] as const).find((v) => allowed[v]);
   const view = allowed[route.view] ? route.view : first;
 
   // A view this user may not open (typed or bookmarked) falls back to their first allowed one.
@@ -73,6 +75,7 @@ export default function App({ user }: { user: Me }) {
   const tabs: NavTab[] = [
     allowed.ops && { key: "ops", label: "Operations", href: href("ops"), active: view === "ops" },
     allowed.admin && { key: "admin", label: "Admin", href: href("admin"), active: view === "admin" },
+    allowed.reports && { key: "reports", label: "Reports", href: href("reports"), active: view === "reports" },
     allowed.audit && { key: "audit", label: "Audit log", href: href("audit"), active: view === "audit" },
   ].filter(Boolean) as NavTab[];
 
@@ -88,7 +91,8 @@ export default function App({ user }: { user: Me }) {
       )}
       {view === "ops" && <OperationsView user={user} live={live} notify={notify} selectedId={selectedId} onSelect={setSelectedId} canAck={can(user, "alerts.ack")} onAck={acknowledge} />}
       {view === "admin" && <AdminView user={user} page={route.page} refresh={live.configVersion} />}
-      {view === "audit" && <AuditView refresh={live.configVersion} />}
+      {view === "reports" && <ReportsView page={route.page} onOpenCase={openCase} />}
+      {view === "audit" && <AuditView onOpenCase={openCase} />}
       {changingPassword && (
         <ChangePasswordDialog onClose={() => setChangingPassword(false)} onChanged={() => notify("Password changed.")} />
       )}

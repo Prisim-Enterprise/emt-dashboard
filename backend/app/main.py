@@ -21,6 +21,7 @@ from .auth import User, current_user, current_user_any, require
 from .config import CORS_ORIGINS
 from .db import init_db, reset_db
 from .permissions import Role
+from .reports_api import router as reports_router
 from .realtime import WS_CLOSE_FORBIDDEN, WS_CLOSE_UNAUTHORIZED, hub
 from .security import jwt_secret
 from .state_machine import TRANSITIONS, Priority, Status, TransitionError
@@ -46,7 +47,7 @@ app = FastAPI(title="EMT Central Dashboard API", version="0.2.0", lifespan=lifes
 app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["*"], allow_headers=["*"], expose_headers=["X-Must-Change-Password"])
 # Register the admin routes directly on the app instead of include_router(): newer FastAPI keeps an included router
 # as one opaque entry, which would hide these routes from the route-coverage tests (every route must need a token).
-for _route in admin_router.routes:
+for _route in [*admin_router.routes, *reports_router.routes]:
     app.router.add_api_route(_route.path, _route.endpoint, methods=sorted(_route.methods), status_code=_route.status_code, name=_route.name)
 
 

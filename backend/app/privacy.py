@@ -59,11 +59,16 @@ def redact_case(case: dict) -> dict:
         merged["caller_name"] = mask_name(merged.get("caller_name"))
         merged["caller_phone"] = mask_phone(merged.get("caller_phone"))
     for event in out.get("events") or []:
-        kind = event.get("kind")
-        if kind == "ADDITIONAL_CALLER":
-            event["note"] = "Additional caller (details hidden)"
-        elif kind in ("CLINICAL", "PATIENT"):
-            event["note"] = "Clinical details updated"
-        elif event.get("to_status") in ("CLOSED", "CLOSED_NO_TRANSPORT") and out.get("outcome"):
-            event["note"] = f"Outcome: {out['outcome'].lower().replace('_', ' ')}"
+        event["note"] = redact_event_note(event.get("kind"), event.get("to_status"), event.get("note"), out.get("outcome"))
     return out
+
+
+def redact_event_note(kind: str | None, to_status: str | None, note: str | None, outcome: str | None) -> str | None:
+    """A case event's note as a role without clinical view may see it (also used by the audit-log viewer)."""
+    if kind == "ADDITIONAL_CALLER":
+        return "Additional caller (details hidden)"
+    if kind in ("CLINICAL", "PATIENT"):
+        return "Clinical details updated"
+    if to_status in ("CLOSED", "CLOSED_NO_TRANSPORT") and outcome:
+        return f"Outcome: {outcome.lower().replace('_', ' ')}"
+    return note

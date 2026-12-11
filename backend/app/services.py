@@ -329,8 +329,35 @@ def _event(case_id: int, from_s: str | None, to_s: str, actor: str, note: str | 
 def _release(responder_id: int | None) -> None:
     if responder_id:
         conn().execute(
+            "UPDATE responder_assignments SET ended_at = ? WHERE responder_id = ? AND ended_at IS NULL", (now_iso(), responder_id)
+        )
+        conn().execute(
             "UPDATE responders SET status = 'AVAILABLE', current_case_id = NULL WHERE id = ?", (responder_id,)
         )
+
+
+def _start_assignment(responder_id: int, case_id: int) -> None:
+    """For the resource-use report: the responder is on this case from now until _release."""
+    conn().execute("INSERT INTO responder_assignments (responder_id, case_id, started_at) VALUES (?, ?, ?)", (responder_id, case_id, now_iso()))
+
+
+def record_coverage() -> None:
+    """Open a coverage_gaps row when an active area drops below the minimum number of available bikes, track the lowest
+    count while it lasts, and close it when the area is back at the minimum. Called by every escalation pass."""
+    minimum = min_bikes_per_area()
+    ts = now_iso()
+    with _tx():
+        open_gaps = {g["area_id"]: g for g in _all("SELECT * FROM coverage_gaps WHERE ended_at IS NULL")}
+        for a in list_areas():
+            gap = open_gaps.get(a["id"])
+            if a["bikes_available"] < minimum:
+                if gap is None:
+                    conn().execute("INSERT INTO coverage_gaps (area_id, started_at, min_required, lowest_available) VALUES (?, ?, ?, ?)",
+                                   (a["id"], ts, minimum, a["bikes_available"]))
+                elif a["bikes_available"] < gap["lowest_available"]:
+                    conn().execute("UPDATE coverage_gaps SET lowest_available = ? WHERE id = ?", (a["bikes_available"], gap["id"]))
+            elif gap is not None:
+                conn().execute("UPDATE coverage_gaps SET ended_at = ? WHERE id = ?", (ts, gap["id"]))
 
 
 def _move(case: dict, target: Status, actor: str, note: str | None = None, *, event_kind: str | None = None,
@@ -442,6 +469,7 @@ def assign_bike(case_id: int, responder_id: int | None, actor: str, note: str | 
     with _tx():
         _move(case, S.BIKE_ASSIGNED, actor, note or f"Assigned {bike['code']}", bike_id=bike["id"])
         conn().execute("UPDATE responders SET status = 'BUSY', current_case_id = ? WHERE id = ?", (case_id, bike["id"]))
+        _start_assignment(bike["id"], case_id)
     return get_case(case_id)
 
 
@@ -465,6 +493,7 @@ def assign_ambulance(case_id: int, responder_id: int | None, hospital_id: int | 
     with _tx():
         _move(case, S.AMBULANCE_ASSIGNED, actor, note or f"Assigned {amb['code']}", ambulance_id=amb["id"])
         conn().execute("UPDATE responders SET status = 'BUSY', current_case_id = ? WHERE id = ?", (case_id, amb["id"]))
+        _start_assignment(amb["id"], case_id)
         _set_destination(case, hospital_id or case["hospital_id"], actor)
     return get_case(case_id)
 

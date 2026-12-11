@@ -64,6 +64,8 @@ ALL = "*"  # ADMIN holds every permission
 #   chat.call             POST /cases/{id}/chat/call (log a call made outside the system)
 #   chat.scoped           responder devices (the case they are on) and hospital devices (while they are the destination):
 #                         read and post in that one thread only, per-record rule in auth.chat_access
+#   reports.view          GET /reports/{name} and its CSV export (counts and times only; no patient data)
+#   audit.view            GET /audit-log and its CSV export (read-only; patient names and phones masked without clinical.view)
 #   alerts.view           GET /alerts (the open ones addressed to your role), GET /cases/{id}/alerts, WebSocket "alert"
 #   alerts.ack            POST /alerts/{id}/acknowledge (only for an alert your role is a recipient of)
 #   config.audit_view     GET /admin/audit
@@ -77,11 +79,11 @@ PERMISSIONS: dict[Role, frozenset[str]] = {
         "ops.view", "hospitals.view", "responders.manage", "master.view", "alerts.view", "alerts.ack",
     }),
     Role.OPERATIONS: frozenset({
-        "cases.view", "clinical.view", "cases.assign_hospital", "cases.transition.handover_close", "chat.view", "chat.post", "chat.call",
+        "cases.view", "clinical.view", "cases.assign_hospital", "cases.transition.handover_close", "chat.view", "chat.post", "chat.call", "reports.view",
         "ops.view", "hospitals.view", "master.view", "alerts.view", "alerts.ack",
     }),
     Role.DOCTOR: frozenset({"cases.view", "alerts.view", "clinical.view", "guidance.give", "treatment.update", "chat.view", "chat.post", "chat.call"}),
-    Role.AUDITOR: frozenset({"cases.view", "ops.view", "hospitals.view", "master.view", "config.audit_view", "alerts.view", "chat.view"}),
+    Role.AUDITOR: frozenset({"cases.view", "ops.view", "hospitals.view", "master.view", "config.audit_view", "alerts.view", "chat.view", "reports.view", "audit.view"}),
     Role.USER_APP: frozenset({"cases.create", "feedback.give", "patient.edit"}),
     Role.RESPONDER: frozenset({
         "cases.view_scoped", "cases.transition.assigned", "hospitals.view",
