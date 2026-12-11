@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import config
 from .db import conn, now_iso, parse_iso
+from .emergency import AUTO_ACTOR, EMERGENCY_LABEL
 from .geo import eta_minutes, haversine_km, point_in_boundary
 from .state_machine import (
     BUCKETS,
@@ -56,6 +57,7 @@ def load_rules() -> dict:
             for r in _all("SELECT * FROM sla_rules")
         },
         "dispatch": {r["key"]: r["value"] for r in _all("SELECT key, value FROM settings")},
+        "priority": {r["emergency_type"]: r["priority"] for r in _all("SELECT emergency_type, priority FROM priority_rules")},
     }
 
 
@@ -399,16 +401,26 @@ class _tx:
 
 
 def create_case(data: dict, actor: str) -> dict:
+    """Create the case, its first event and (when the SOS names an emergency type and no priority was preset) the automatic
+    priority with its AUTO_PRIORITY event, all in one transaction: there is never a case with an auto priority and no event for it.
+    A case with no type stays at NORMAL and waits for manual triage."""
     ts = now_iso()
     priority = data.get("priority")
+    etype = data.get("emergency_type")
+    etype = etype.value if hasattr(etype, "value") else etype
+    auto = None
+    if etype and not priority:
+        row = _one("SELECT priority FROM priority_rules WHERE emergency_type = ?", (etype,))
+        auto = row["priority"] if row else None
     area_id, ward_id = locate(data["lat"], data["lng"])
     with _tx():
         cur = conn().execute(
             "INSERT INTO cases (code, status, priority, source, caller_name, caller_phone, description, lat, lng, "
-            "area_id, ward_id, created_at, updated_at, created_by) VALUES ('pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "area_id, ward_id, created_at, updated_at, created_by, emergency_type, auto_priority) "
+            "VALUES ('pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 S.NEW.value,
-                priority or Priority.NORMAL.value,
+                priority or auto or Priority.NORMAL.value,
                 data.get("source", "APP"),
                 data.get("caller_name"),
                 data.get("caller_phone"),
@@ -420,26 +432,41 @@ def create_case(data: dict, actor: str) -> dict:
                 ts,
                 ts,
                 actor,
+                etype,
+                auto,
             ),
         )
         case_id = cur.lastrowid
         code = f"EMT-{datetime.now(timezone.utc):%y%m%d}-{case_id:04d}"
         conn().execute("UPDATE cases SET code = ? WHERE id = ?", (code, case_id))
         _event(case_id, None, S.NEW.value, actor, f"SOS via {data.get('source', 'APP')}", ts)
+        if auto:
+            label = EMERGENCY_LABEL[etype]
+            _event(case_id, S.NEW.value, S.NEW.value, AUTO_ACTOR, f"Auto: {auto} ({label.lower()}). Rule: {label} = {auto}", ts, "AUTO_PRIORITY")
         if data.get("patient"):
             _write_patient(case_id, data["patient"])
         _detect_duplicates(case_id, data["lat"], data["lng"], ts)
     return get_case(case_id)
 
 
+def responders_on_case(case: dict) -> set[int]:
+    """The bike and ambulance that are on this case right now. A released one is still named on the case (bike_id, ambulance_id keep
+    the history) but its current case has moved on, so it is not in this set: the live feed and the chat use it to stop sending."""
+    return {rid for rid in (case.get("bike_id"), case.get("ambulance_id")) if rid and get_responder(rid)["current_case_id"] == case["id"]}
+
+
 def triage(case_id: int, priority: Priority, actor: str, note: str | None = None) -> dict:
     case = get_case(case_id, include_events=False)
+    auto = case.get("auto_priority")  # what the rules suggested, if anything; the dispatcher's choice is recorded against it
+    kind = None if not auto else ("PRIORITY_CONFIRMED" if priority.value == auto else "PRIORITY_OVERRIDE")
     with _tx():
         if case["status"] == S.NEW.value:
-            _move(case, S.TRIAGED, actor, note or f"Priority {priority.value}", priority=priority.value)
+            default = f"Priority {priority.value}" + ("" if not auto else f" (confirms auto {auto})" if kind == "PRIORITY_CONFIRMED" else f" (changed from auto {auto})")
+            _move(case, S.TRIAGED, actor, note or default, priority=priority.value, event_kind=kind)
         elif case["is_active"]:  # re-prioritise without changing status
+            suffix = f" (auto was {auto})" if auto and kind == "PRIORITY_OVERRIDE" else ""
             conn().execute("UPDATE cases SET priority = ?, updated_at = ? WHERE id = ?", (priority.value, now_iso(), case_id))
-            _event(case_id, case["status"], case["status"], actor, f"Priority changed to {priority.value}", now_iso())
+            _event(case_id, case["status"], case["status"], actor, f"Priority changed to {priority.value}{suffix}", now_iso(), kind)
         else:
             raise BadRequest("Case is closed")
     return get_case(case_id)

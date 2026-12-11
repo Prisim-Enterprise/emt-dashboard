@@ -20,6 +20,7 @@ from .admin_api import router as admin_router
 from .auth import User, current_user, current_user_any, require
 from .config import CORS_ORIGINS
 from .db import init_db, reset_db
+from .emergency import EMERGENCY_LABEL, EmergencyType
 from .permissions import Role
 from .reports_api import router as reports_router
 from .realtime import WS_CLOSE_FORBIDDEN, WS_CLOSE_UNAUTHORIZED, hub
@@ -72,7 +73,7 @@ async def _br(_: Request, e: Exception):
 
 
 async def push_case(case: dict) -> dict:
-    await hub.broadcast({"type": "case", "case": case})
+    await hub.broadcast({"type": "case", "case": case}, on_case=svc.responders_on_case(case))
     # Assignments change responder availability; refresh their state too.
     for rid in (case.get("bike_id"), case.get("ambulance_id")):
         if rid:
@@ -140,6 +141,7 @@ class SOSIn(BaseModel):
     caller_phone: str | None = Field(default=None, max_length=20)
     source: Literal["APP", "CALL"] = "APP"
     priority: Priority | None = None
+    emergency_type: EmergencyType | None = None  # optional; when sent (and no priority), the rules set the starting priority
     patient: PatientIn | None = None
 
 
@@ -281,6 +283,7 @@ async def meta(_: User = Depends(current_user)):
     return {
         "statuses": [s.value for s in Status],
         "priorities": [p.value for p in Priority],
+        "emergency_types": [{"code": k, "label": v} for k, v in EMERGENCY_LABEL.items()],
         "transitions": {k.value: sorted(v.value for v in vs) for k, vs in TRANSITIONS.items()},
     }
 

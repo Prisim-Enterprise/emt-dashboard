@@ -39,6 +39,15 @@ COMPLAINTS = [
     ("High fever and seizure in child", "HIGH"), ("Minor road accident, bleeding from arm", "NORMAL"),
     ("Elderly person dizzy and weak", "NORMAL"), ("Dog bite", "NORMAL"), ("Burn injury from cooking", "NORMAL"),
 ]
+# What the caller says is wrong, as an emergency type (the app's picker or the call-taker's dialog). About a quarter of SOS leave it out,
+# which leaves the case for manual triage.
+COMPLAINT_TYPE = {
+    "Chest pain, sweating": "CHEST_PAIN", "Road accident, two-wheeler, head injury": "ROAD_ACCIDENT", "Unconscious person on footpath": "UNCONSCIOUS",
+    "Breathing difficulty, asthma patient": "BREATHING_DIFFICULTY", "Fall from stairs, suspected fracture": "FALL_INJURY",
+    "Pregnant woman, labour pains": "PREGNANCY", "High fever and seizure in child": "SEIZURE", "Minor road accident, bleeding from arm": "OTHER",
+    "Elderly person dizzy and weak": "OTHER", "Dog bite": "OTHER", "Burn injury from cooking": "BURNS",
+}
+TYPE_RATE = 0.75
 NAMES = ["Ravi", "Priya", "Arjun", "Lakshmi", "Mohammed", "Ananya", "Suresh", "Kavya", "Rahul", "Divya"]
 
 PATIENT_RATE = 0.5    # share of app SOS calls that include basic patient details (the app lets the user fill them in)
@@ -217,6 +226,7 @@ class Sim:
         case = who.post("/api/cases", lat=sent_lat, lng=sent_lng, description=text,
                         caller_name=random.choice(NAMES), caller_phone=f"9{random.randint(100000000, 999999999)}",
                         source="CALL" if by_call else "APP",
+                        **({"emergency_type": COMPLAINT_TYPE[text]} if random.random() < TYPE_RATE else {}),
                         **({"patient": demo_patient()} if not by_call and random.random() < PATIENT_RATE else {}))
         if case:
             print(f"SOS  {case['code']} {area}: {text} ({'call' if by_call else 'app'})")
@@ -231,7 +241,7 @@ class Sim:
                         f"{path}/assign-hospital", hospital_id=c["hospital_suggestion"]["id"]):
                     print(f"     {c['code']} redirected to {c['hospital_suggestion']['name']}")
             elif c["status"] == "NEW" and self.waited((c["id"], "NEW"), 4):
-                prio = next((p for t, p in COMPLAINTS if t == c["description"]), "NORMAL")
+                prio = c.get("auto_priority") or next((p for t, p in COMPLAINTS if t == c["description"]), "NORMAL")  # confirm the suggestion if there is one
                 self.dispatch.post(f"{path}/triage", priority=prio)
             elif c["status"] == "TRIAGED" and self.waited((c["id"], "TRIAGED"), 3):
                 if c["priority"] == "CRITICAL" and random.random() < 0.3:

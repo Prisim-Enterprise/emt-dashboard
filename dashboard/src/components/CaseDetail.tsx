@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
 import { liveSla, overrideTargets } from "../flow";
-import { AVPU_LABEL, DECLINE_LABEL, OUTCOME_LABEL, SEX_LABEL, STATUS_LABEL, TREATMENT_LABEL, actorLabel, ageLabel, clock, since } from "../format";
+import { AVPU_LABEL, DECLINE_LABEL, EMERGENCY_LABEL, OUTCOME_LABEL, SEX_LABEL, STATUS_LABEL, TREATMENT_LABEL, actorLabel, ageLabel, clock, since } from "../format";
 import { http } from "../api";
 import { CloseCaseDialog } from "./CloseCaseDialog";
 import { ChatPanel } from "./ChatPanel";
@@ -313,6 +313,12 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
           <div className="muted small">
             {STATUS_LABEL[st]} · {c.area}{c.ward ? ` · ward ${c.ward_number} ${c.ward}` : ""} · SOS {since(c.created_at, now)} ago · via {c.source === "CALL" ? "phone" : "app"}
           </div>
+          {c.auto_priority && (
+            <div className="small auto-prio" data-testid="auto-priority">
+              Auto: <b>{c.auto_priority}</b>{c.emergency_type ? ` (${(EMERGENCY_LABEL[c.emergency_type] ?? c.emergency_type).toLowerCase()})` : ""}
+              {c.priority !== c.auto_priority ? <span className="warn"> · changed to {c.priority.toLowerCase()} by dispatch</span> : st === "NEW" ? " · waiting for you to confirm or change it" : " · confirmed"}
+            </div>
+          )}
         </div>
         <button className="icon" onClick={onClose} aria-label="Close">
           ✕
@@ -505,9 +511,9 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
             <>
               <p className="small">{canTriage ? "Set the priority to start dispatch." : "Waiting for a dispatcher to set the priority."}</p>
               {canTriage && <div className="btns">
-                <button className="crit" disabled={busy} onClick={() => triage("CRITICAL")}>Critical</button>
-                <button className="high" disabled={busy} onClick={() => triage("HIGH")}>High</button>
-                <button disabled={busy} onClick={() => triage("NORMAL")}>Normal</button>
+                <button className="crit" disabled={busy} onClick={() => triage("CRITICAL")}>{c.auto_priority === "CRITICAL" ? "Confirm critical" : "Critical"}</button>
+                <button className="high" disabled={busy} onClick={() => triage("HIGH")}>{c.auto_priority === "HIGH" ? "Confirm high" : "High"}</button>
+                <button disabled={busy} onClick={() => triage("NORMAL")}>{c.auto_priority === "NORMAL" ? "Confirm normal" : "Normal"}</button>
               </div>}
             </>
           )}

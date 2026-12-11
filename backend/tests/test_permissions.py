@@ -145,6 +145,7 @@ ROWS = [
         None, {R.ADMIN}),
     Row("PUT /admin/rules/sla/{priority}", "NEW", "PUT", lambda x: "/api/admin/rules/sla/HIGH",
         {"assign_min": 3, "on_scene_min": 9}, {R.ADMIN}),
+    Row("PUT /admin/rules/priority/{type}", "NEW", "PUT", lambda x: "/api/admin/rules/priority/CHEST_PAIN", {"priority": "HIGH"}, {R.ADMIN}),
     Row("PUT /admin/rules/dispatch", "NEW", "PUT", lambda x: "/api/admin/rules/dispatch", {"accept_timeout_sec": 45}, {R.ADMIN}),
     Row("PUT /admin/alert-settings/{type}", "NEW", "PUT", lambda x: "/api/admin/alert-settings/SLA_ASSIGN_BREACH",
         {"enabled": True, "roles": ["ADMIN"]}, {R.ADMIN}),

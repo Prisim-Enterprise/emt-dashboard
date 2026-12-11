@@ -259,7 +259,7 @@ def test_chat_text_never_appears_in_alerts_logs_or_broadcasts_outside_the_thread
     caplog.set_level(logging.DEBUG)
     sent = []
 
-    async def record(message, roles=None):
+    async def record(message, roles=None, **_):
         sent.append((message, roles))
 
     c = fresh_client()

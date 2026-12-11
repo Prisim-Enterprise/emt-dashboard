@@ -349,7 +349,7 @@ def test_health_details_never_appear_in_alerts_logs_or_broadcasts_to_unauthorise
     caplog.set_level(logging.DEBUG)
     sent = []
 
-    async def record(message, roles=None):
+    async def record(message, roles=None, **_):
         sent.append((message, roles))
 
     c = fresh_client()

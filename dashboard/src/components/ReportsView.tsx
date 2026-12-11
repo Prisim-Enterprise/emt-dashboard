@@ -6,7 +6,7 @@ import type { Area, Priority, Report, ReportTable } from "../types";
 const TABS: { key: string; label: string; what: string }[] = [
   { key: "tat", label: "Turnaround", what: "How long each stage of a closed case took." },
   { key: "sla", label: "SLA", what: "Cases that met the assign and on-scene targets, and the ones that did not." },
-  { key: "volume", label: "Volume", what: "How many cases, by day and area, and how they ended." },
+  { key: "volume", label: "Volume", what: "How many cases, by day and area, how they ended, and how many were prioritised automatically." },
   { key: "resources", label: "Resources", what: "Bike and ambulance use, declines, timeouts and areas short of bikes." },
   { key: "hospitals", label: "Hospitals", what: "Pre-alerts and how each hospital answered." },
   { key: "outcomes", label: "Outcomes & feedback", what: "How cases ended and what patients rated." },

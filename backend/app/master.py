@@ -509,6 +509,19 @@ def set_sla_rule(priority: str, assign_min: float, on_scene_min: float, actor: s
     return after
 
 
+def set_priority_rule(emergency_type: str, priority: str, actor: str) -> dict:
+    """Which priority a new case of this emergency type starts with. One transaction with its config_audit row."""
+    before = _one("SELECT * FROM priority_rules WHERE emergency_type = ?", (emergency_type,))
+    if not before:
+        raise NotFound(f"No priority rule for {emergency_type}")
+    with _tx():
+        conn().execute("UPDATE priority_rules SET priority = ? WHERE emergency_type = ?", (priority, emergency_type))
+        after = _one("SELECT * FROM priority_rules WHERE emergency_type = ?", (emergency_type,))
+        if after != before:
+            audit(actor, "priority_rule", emergency_type, "update", before, after)
+    return after
+
+
 def set_dispatch_settings(changes: dict, actor: str) -> dict:
     current = {r["key"]: r["value"] for r in _all("SELECT key, value FROM settings")}
     starts = [{**current, **changes}.get(f"shift{i}_start_hour") for i in (1, 2, 3)]

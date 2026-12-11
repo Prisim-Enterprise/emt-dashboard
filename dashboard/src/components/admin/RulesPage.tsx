@@ -7,6 +7,7 @@ const PRIORITIES: Priority[] = ["CRITICAL", "HIGH", "NORMAL"];
 const STAFF_ROLES = ["ADMIN", "DISPATCH", "OPERATIONS", "DOCTOR", "AUDITOR"];
 
 import { ALERT_LABEL } from "../../alerts";
+import { EMERGENCY_LABEL } from "../../format";
 
 export function RulesPage({ refresh }: { refresh: number }) {
   const rules = useRemote<Rules>("/rules", refresh);
@@ -27,6 +28,16 @@ export function RulesPage({ refresh }: { refresh: number }) {
               </tbody>
             </table>
           </section>
+          <section className="card">
+            <h3>Suggested priority per emergency type</h3>
+            <p className="muted small">When an SOS names an emergency type, the case starts with this priority and a dispatcher confirms or changes it. A case with no type waits for manual triage. A change applies to the next case, not to cases already open. These are placeholders until operations confirms them.</p>
+            <table className="table narrow">
+              <thead><tr><th>Emergency type</th><th>Suggested priority</th><th /></tr></thead>
+              <tbody>
+                {Object.keys(EMERGENCY_LABEL).map((t) => <PriorityRuleRow key={t} type={t} value={rules.data!.priority?.[t] ?? "NORMAL"} onSaved={rules.reload} />)}
+              </tbody>
+            </table>
+          </section>
           <DispatchForm value={rules.data.dispatch} onSaved={rules.reload} />
         </>
       )}
@@ -36,6 +47,32 @@ export function RulesPage({ refresh }: { refresh: number }) {
         {(alerts.data ?? []).map((a) => <AlertRow key={a.alert_type} alert={a} onSaved={alerts.reload} />)}
       </section>
     </div>
+  );
+}
+
+function PriorityRuleRow({ type, value, onSaved }: { type: string; value: Priority; onSaved: () => void }) {
+  const [priority, setPriority] = useState<Priority>(value);
+  const [saved, setSaved] = useState(false);
+  const s = useSubmit(["priority"]);
+  useEffect(() => setPriority(value), [value]);
+  const save = async () => {
+    const r = await s.run(() => http.put(`/admin/rules/priority/${type}`, { priority }));
+    if (r) { setSaved(true); onSaved(); window.setTimeout(() => setSaved(false), 2500); }
+  };
+  return (
+    <tr>
+      <td>{EMERGENCY_LABEL[type]}</td>
+      <td>
+        <select value={priority} onChange={(e) => setPriority(e.target.value as Priority)} aria-label={`${EMERGENCY_LABEL[type]} priority`}>
+          {PRIORITIES.map((p) => <option key={p} value={p}>{p}</option>)}
+        </select>
+      </td>
+      <td className="row-actions">
+        <button className="primary" disabled={priority === value || s.busy} onClick={save}>Save</button>
+        {saved && <span className="good small">Saved</span>}
+        {s.error && <span className="login-msg error small">{s.error}</span>}
+      </td>
+    </tr>
   );
 }
 

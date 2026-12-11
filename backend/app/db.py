@@ -9,7 +9,7 @@ import random
 import sqlite3
 from datetime import datetime, timezone
 
-from . import config
+from . import config, emergency
 from .config import DB_PATH
 from .permissions import Role
 from .security import hash_password
@@ -127,7 +127,9 @@ CREATE TABLE IF NOT EXISTS cases (
     patient_sex TEXT CHECK (patient_sex IN ('M', 'F', 'OTHER')),
     patient_conditions TEXT,
     patient_allergies TEXT,
-    patient_phone TEXT                          -- only when different from the caller's
+    patient_phone TEXT,                         -- only when different from the caller's
+    emergency_type TEXT,                        -- what the caller reported, from emergency.EmergencyType (health data)
+    auto_priority TEXT                          -- the priority the rules suggested at creation (NULL: no type, left for triage)
 );
 -- Vitals readings from the responder on the case (health data). Every measurement is optional; taken_at is when it was measured.
 CREATE TABLE IF NOT EXISTS case_vitals (
@@ -241,6 +243,11 @@ CREATE TABLE IF NOT EXISTS sla_rules (
     priority TEXT PRIMARY KEY CHECK (priority IN ('CRITICAL', 'HIGH', 'NORMAL')),
     assign_min REAL NOT NULL CHECK (assign_min > 0),
     on_scene_min REAL NOT NULL CHECK (on_scene_min > 0)
+);
+-- The suggested priority for each emergency type (edited on the Rules page, every change in config_audit).
+CREATE TABLE IF NOT EXISTS priority_rules (
+    emergency_type TEXT PRIMARY KEY,
+    priority TEXT NOT NULL CHECK (priority IN ('CRITICAL', 'HIGH', 'NORMAL'))
 );
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
@@ -494,7 +501,7 @@ def reset_db() -> None:
         "DROP TABLE IF EXISTS cases; DROP TABLE IF EXISTS doctors; DROP TABLE IF EXISTS hospital_specialties;"
         "DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS specialties; DROP TABLE IF EXISTS ambulance_partners;"
         "DROP TABLE IF EXISTS wards; DROP TABLE IF EXISTS areas; DROP TABLE IF EXISTS divisions;"
-        "DROP TABLE IF EXISTS sla_rules; DROP TABLE IF EXISTS settings; DROP TABLE IF EXISTS alert_settings;"
+        "DROP TABLE IF EXISTS sla_rules; DROP TABLE IF EXISTS priority_rules; DROP TABLE IF EXISTS settings; DROP TABLE IF EXISTS alert_settings;"
         "DROP TABLE IF EXISTS config_audit;"
     )
     c.execute("PRAGMA foreign_keys = ON")
@@ -553,7 +560,7 @@ def migrate(c: sqlite3.Connection) -> None:
             ("patient_name", "TEXT"), ("patient_age", "INTEGER CHECK (patient_age BETWEEN 0 AND 120)"),
             ("patient_age_approx", "INTEGER NOT NULL DEFAULT 0 CHECK (patient_age_approx IN (0, 1))"),
             ("patient_sex", "TEXT CHECK (patient_sex IN ('M', 'F', 'OTHER'))"), ("patient_conditions", "TEXT"),
-            ("patient_allergies", "TEXT"), ("patient_phone", "TEXT"),
+            ("patient_allergies", "TEXT"), ("patient_phone", "TEXT"), ("emergency_type", "TEXT"), ("auto_priority", "TEXT"),
         ):
             _add_column(c, "cases", col, decl)
         c.execute("UPDATE cases SET created_by = (SELECT e.actor FROM case_events e WHERE e.case_id = cases.id ORDER BY e.id LIMIT 1) WHERE created_by IS NULL")
@@ -609,6 +616,8 @@ def seed_rules(c: sqlite3.Connection) -> None:
             "INSERT OR IGNORE INTO sla_rules (priority, assign_min, on_scene_min) VALUES (?, ?, ?)",
             (priority, config.SLA_ASSIGN_MIN, config.SLA_ON_SCENE_MIN),
         )
+    for etype, priority in emergency.DEFAULT_PRIORITY.items():
+        c.execute("INSERT OR IGNORE INTO priority_rules (emergency_type, priority) VALUES (?, ?)", (etype, priority))
     for key, value in (
         ("accept_timeout_sec", config.ACCEPT_TIMEOUT_SEC),
         ("min_bikes_per_area", config.MIN_BIKES_PER_AREA),

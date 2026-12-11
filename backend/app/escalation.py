@@ -239,7 +239,8 @@ def _escalate(now: datetime, changes: Changes) -> None:
 
 async def publish(changes: Changes) -> None:
     for case_id in changes.cases:
-        await hub.broadcast({"type": "case", "case": svc.get_case(case_id)})
+        case = svc.get_case(case_id)
+        await hub.broadcast({"type": "case", "case": case}, on_case=svc.responders_on_case(case))
     for rid in changes.responders:
         await hub.broadcast({"type": "responder", "responder": svc.get_responder(rid)})
     if changes.cases or changes.responders:

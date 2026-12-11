@@ -82,6 +82,9 @@ export interface Case {
   code: string;
   status: Status;
   priority: Priority;
+  /** What the caller reported (health data: null for roles without clinical view) and the priority the rules suggested from it. */
+  emergency_type?: string | null;
+  auto_priority?: Priority | null;
   source: "APP" | "CALL";
   caller_name: string | null;
   caller_phone: string | null;
@@ -285,6 +288,8 @@ export interface Rules {
     hospital_response_timeout_min: number; bed_stale_min: number;
     max_open_sos_per_install: number; max_sos_per_hour_per_install: number;
   };
+  /** Suggested priority per emergency type code. */
+  priority: Record<string, Priority>;
 }
 export interface AppInstall {
   id: number; name: string; created_at: string; last_seen_at: string | null; sos_count: number; blocked: boolean; blocked_at: string | null; blocked_by: string | null;

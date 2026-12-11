@@ -190,7 +190,7 @@ def run_script() -> Recording:
     connect("customer", reg["access_token"])
     call("refresh", "customer", "POST", "/api/auth/refresh")
     call("me_customer", "customer", "GET", "/api/me")
-    sos_body = {"lat": 12.9260, "lng": 77.5850, "description": "Elderly man collapsed, not responding", "source": "APP",
+    sos_body = {"lat": 12.9260, "lng": 77.5850, "description": "Elderly man collapsed, struggling to breathe", "source": "APP", "emergency_type": "BREATHING_DIFFICULTY",
                 "caller_name": "Test Caller", "caller_phone": "9000000000"}
     case_id = call("sos", "customer", "POST", "/api/cases", sos_body, 201)["id"]
     call("sos_attached", "customer", "POST", "/api/cases",
@@ -342,8 +342,10 @@ def _example(rec: Recording, key: str, title: str) -> str:
 def render(rec: Recording) -> str:
     from app import config
     from app.auth import FIELD_MOVES
+    from app.emergency import DEFAULT_PRIORITY, EMERGENCY_LABEL
     from app.state_machine import TRANSITIONS
 
+    types_table = "\n".join(f"| `{code}` | {label} | `{DEFAULT_PRIORITY[code]}` |" for code, label in EMERGENCY_LABEL.items())
     f = rec.facts
     case_id = f["case_id"]
     stale = config.STALE_LOCATION_SEC
@@ -355,7 +357,7 @@ def render(rec: Recording) -> str:
 
     x1 = _ep(rec, "POST", "/api/app/register", f"Register this install. Returns the install's own device token, valid for about {f['token_days']} days. Store it securely (keychain or keystore) and use it for everything else. Call this once per install, not on every start. Errors: `403` for a wrong key or when registration is closed, `429` after too many wrong keys from one address.", "register")
     x2 = _ep(rec, "POST", "/api/auth/refresh", "Swap a still-valid token for a fresh one. Call it when `expires_at` is within a few days. If the token has already expired the call fails with `401` and the app must register again (a new install: its earlier cases are no longer listed for it, but the dashboard still has them).", "refresh")
-    x3 = _ep(rec, "POST", "/api/cases", "Raise an SOS. `source` must be `APP` and `priority` must be left out (the dispatcher sets it). Only `lat` and `lng` are required. `patient` may carry the patient details (same fields as the patient endpoint). The response contains only what the customer screen needs. If the install already has an open SOS the response is `200` with `attached: true` instead of `201`: see 1.2 step 5. Sending more than the allowed number of SOS in an hour never refuses an SOS; the dashboard flags it for a dispatcher and the response looks the same.", "sos", "sos_attached")
+    x3 = _ep(rec, "POST", "/api/cases", "Raise an SOS. `source` must be `APP` and `priority` must be left out (the rules or the dispatcher set it). Only `lat` and `lng` are required. `emergency_type` is optional (see section 0: it sets the case's starting priority). `patient` may carry the patient details (same fields as the patient endpoint). The response contains only what the customer screen needs. If the install already has an open SOS the response is `200` with `attached: true` instead of `201`: see 1.2 step 5. Sending more than the allowed number of SOS in an hour never refuses an SOS; the dashboard flags it for a dispatcher and the response looks the same.", "sos", "sos_attached")
     x4 = _ep(rec, "GET", "/api/cases", "The cases this install created, newest first, in the customer view. `?scope=all` includes finished ones; the default is open cases only.", "customer_cases")
     x5 = _ep(rec, "GET", "/api/cases/{case_id}", "One case this install created, in the customer view. A case someone else created is `403`.", "customer_case")
     x6 = _ep(rec, "POST", "/api/cases/{case_id}/patient", "Add or change patient details on a case this install created, while it is open. Only the fields sent change. The reply is `OKJSON`: the app never gets the case record back.", "customer_patient")
@@ -486,6 +488,19 @@ Recommended: **every 5 seconds while en route** (to the scene or to the hospital
 There is no server-side rate limit today. (The 5 s and 15 s figures are my recommendation and are to be confirmed with operations;
 the {stale} s stale limit is a setting in `backend/app/config.py`.) The customer app sends its position once, inside the SOS, and never again.
 
+### Emergency type (optional, on every SOS)
+
+An SOS may carry `emergency_type`, one of the codes below (anything else is a `422`). It is optional: send it when the person has said what is wrong
+(the customer app's picker, or the call-taker's phone dialog on the dashboard). When it is sent, the dashboard sets the case's starting `priority`
+from its rule table (the **suggested priority** column shows the shipped defaults, which an admin can change on the Rules page; they are placeholders until operations confirms them),
+records that as an `AUTO_PRIORITY` event by `system:priority-rules`, and alerts dispatch at once if it is `CRITICAL`. A dispatcher still confirms or changes it. With no type the case
+starts at `NORMAL` and waits for a dispatcher, exactly as before. The type is health information: only the dispatch, operations and doctor roles and the responder on the case ever see it; the customer app never gets it back.
+The current list is also served by `GET /api/meta` (`emergency_types`: `code` and `label`).
+
+| `emergency_type` | Label | Suggested priority (default) |
+|---|---|---|
+{types_table}
+
 ---
 
 ## 1. Customer app (role `USER_APP`)
@@ -503,7 +518,7 @@ An admin can **block** an install. From then on every call from it, including `r
 ### 1.2 Order of calls through a case
 
 1. `POST /api/app/register` once, at first launch. Keep the token.
-2. `POST /api/cases` when the customer presses SOS. Send the position (and an optional description, caller name and phone). The response is the customer view of the new case: keep its `id` and `code`.
+2. `POST /api/cases` when the customer presses SOS. Send the position (and an optional description, emergency type, caller name and phone). The response is the customer view of the new case: keep its `id` and `code`.
 3. Open the live feed `wss://.../ws?token=<token>` and show each `case` message: `NEW` → `TRIAGED` (priority set) → `BIKE_ASSIGNED` (a bike `code` and `eta_min` appear) → `BIKE_EN_ROUTE` → `BIKE_ON_SCENE` → `AMBULANCE_ASSIGNED` (ambulance `code` and `eta_min`) → `AMBULANCE_EN_ROUTE` → `PATIENT_PICKED_UP` → `AT_HOSPITAL` → `HANDED_OVER` → `CLOSED`.
    If the feed drops, call `GET /api/cases/{{id}}` for the current state, then reconnect.
 4. While the case is open the customer may add what they know: `POST /api/cases/{{id}}/patient` (name, age, conditions, allergies, any field optional).
@@ -533,7 +548,7 @@ stats, hospital beds or configuration messages. The server sends nothing else an
 A `case` message when a bike has been assigned:
 
 {x21}
-Fields: `type` (always `case`); `case.id`; `case.code` (the code to read out to the caller); `case.status` (section 0); `case.priority` (`CRITICAL`, `HIGH` or `NORMAL`; `NORMAL` until a dispatcher triages);
+Fields: `type` (always `case`); `case.id`; `case.code` (the code to read out to the caller); `case.status` (section 0); `case.priority` (`CRITICAL`, `HIGH` or `NORMAL`; it starts from the emergency type's rule, or `NORMAL` with no type, and a dispatcher may change it);
 `case.created_at`; `case.bike` and `case.ambulance`, each `null` or `{{"code", "eta_min"}}`. `eta_min` is a straight-line estimate in minutes and becomes `null` once that vehicle has reached the scene or the patient is on board.
 
 The feed ends with close code **4401** (token missing, bad or expired: refresh or register again) or **4403** (not allowed: the install is blocked). Reconnect with a back-off of a few seconds.
@@ -619,7 +634,7 @@ Close codes: **4401** (token missing, bad or expired), **4403** (not allowed: a 
 * Any case it is not assigned to, and the list of all cases, other responders (position, status or phone), stats, alerts, reports, the audit log, master data, users.
 * Another vehicle's chat, or a case's chat once it is not assigned to it.
 * Configuration rules (SLA targets, timeouts), other hospitals' beds beyond the read-only hospital list.
-* Known gap: after the bike is released at patient pickup it may still receive `case` messages for that case until closure; it can no longer change anything.
+* Once the bike is released (at patient pickup) it stops receiving that case's live messages, and reading the case or its chat answers `403`. The same holds for an ambulance after handover.
 
 ---
 

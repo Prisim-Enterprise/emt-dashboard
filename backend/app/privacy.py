@@ -12,7 +12,7 @@ MASK = "•••"
 # Fields that are health data (or free text about the patient). They are removed, not masked.
 CLINICAL_FIELDS = (
     "patient_age", "patient_sex", "patient_conditions", "patient_allergies",
-    "assessment_note", "needed_specialty", "needed_specialty_id", "outcome_note", "feedback_comment",
+    "assessment_note", "needed_specialty", "needed_specialty_id", "outcome_note", "feedback_comment", "emergency_type",
 )
 # Lists of clinical records, only present on a case's detail.
 CLINICAL_LISTS = ("vitals", "guidance", "treatment_updates")
@@ -67,6 +67,8 @@ def redact_event_note(kind: str | None, to_status: str | None, note: str | None,
     """A case event's note as a role without clinical view may see it (also used by the audit-log viewer)."""
     if kind == "ADDITIONAL_CALLER":
         return "Additional caller (details hidden)"
+    if kind == "AUTO_PRIORITY":
+        return "Priority set automatically (details hidden)"
     if kind in ("CLINICAL", "PATIENT"):
         return "Clinical details updated"
     if to_status in ("CLOSED", "CLOSED_NO_TRANSPORT") and outcome:
