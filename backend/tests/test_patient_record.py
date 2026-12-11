@@ -345,5 +345,7 @@ def test_the_sos_response_to_the_user_app_has_only_the_customer_screen_fields():
     c.post("/api/cases", json={**SOS, "caller_phone": "9845011111"}, headers=app)
     again = c.post("/api/cases", json={**SOS, "caller_phone": "9845011111"}, headers=app).json()
     assert "duplicate" not in json.dumps(again) and "history" not in json.dumps(again)
-    assert c.get(f"/api/cases/{again['id']}", headers=app).status_code == 403
-    assert c.get("/api/cases", headers=app).status_code == 403
+    own = c.get(f"/api/cases/{again['id']}", headers=app)  # the app reads its own cases, with the customer fields only
+    assert own.status_code == 200 and set(own.json()) == {"id", "code", "status", "priority", "created_at", "bike", "ambulance"}
+    assert c.get(f"/api/cases/{case['id']}", headers=app).status_code == 403  # a case somebody else raised
+    assert all(set(x) == set(own.json()) for x in c.get("/api/cases", headers=app).json())

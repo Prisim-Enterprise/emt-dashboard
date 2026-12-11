@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from . import master, config
 from . import services as svc
 from .auth import User, require
-from .realtime import hub
+from .realtime import WS_CLOSE_FORBIDDEN, hub
 from .security import hash_password
 
 router = APIRouter()
@@ -174,6 +174,8 @@ class DispatchSettingsIn(BaseModel):
     shift1_start_hour: float | None = Field(default=None, ge=0, lt=24)  # report shifts (IST), each runs to the next start
     shift2_start_hour: float | None = Field(default=None, ge=0, lt=24)
     shift3_start_hour: float | None = Field(default=None, ge=0, lt=24)
+    max_open_sos_per_install: int | None = Field(default=None, ge=0, le=20)  # 0 = no limit; further SOS from an install join its open case
+    max_sos_per_hour_per_install: int | None = Field(default=None, ge=0, le=200)  # beyond this an SOS is flagged and dispatch is alerted (0 = never)
     auto_reassign: bool | None = None  # after an accept timeout, offer the case to the next nearest responder
 
 
@@ -368,3 +370,38 @@ async def reset_password(user_id: int, user: User = Depends(users_manage)):
     pw_hash = await asyncio.to_thread(hash_password, password)
     updated = master.reset_user_password(user_id, pw_hash, user.actor)
     return {"user": updated, "temporary_password": password}
+
+
+# ---------------------------------------------------------------- customer-app installs
+
+class RegistrationKeyIn(BaseModel):
+    key: str = Field(min_length=16, max_length=200)
+
+
+@router.get("/api/admin/app")
+async def app_status(_: User = Depends(require("installs.manage"))):
+    return master.app_registration_status()
+
+
+@router.put("/api/admin/app/registration-key")
+async def put_registration_key(body: RegistrationKeyIn, user: User = Depends(require("installs.manage"))):
+    """Set or replace the key customer-app installs register with. Stored as a hash; installs already registered keep working."""
+    key_hash = await asyncio.to_thread(hash_password, body.key)
+    return master.set_registration_key(key_hash, user.actor)
+
+
+@router.get("/api/admin/installs")
+async def installs(_: User = Depends(require("installs.manage"))):
+    return master.list_installs()
+
+
+@router.post("/api/admin/installs/{install_id}/block")
+async def block_install(install_id: int, user: User = Depends(require("installs.manage"))):
+    row = master.set_install_blocked(install_id, True, user.actor)
+    await hub.drop_user(install_id, WS_CLOSE_FORBIDDEN)  # its live feed ends now
+    return row
+
+
+@router.post("/api/admin/installs/{install_id}/unblock")
+async def unblock_install(install_id: int, user: User = Depends(require("installs.manage"))):
+    return master.set_install_blocked(install_id, False, user.actor)

@@ -66,6 +66,8 @@ ALL = "*"  # ADMIN holds every permission
 #                         read and post in that one thread only, per-record rule in auth.chat_access
 #   reports.view          GET /reports/{name} and its CSV export (counts and times only; no patient data)
 #   audit.view            GET /audit-log and its CSV export (read-only; patient names and phones masked without clinical.view)
+#   cases.view_own        GET /cases and /cases/{id} for the user app: only cases its install created, customer fields only
+#   installs.manage       GET /admin/installs, block and unblock an install, set the app registration key
 #   alerts.view           GET /alerts (the open ones addressed to your role), GET /cases/{id}/alerts, WebSocket "alert"
 #   alerts.ack            POST /alerts/{id}/acknowledge (only for an alert your role is a recipient of)
 #   config.audit_view     GET /admin/audit
@@ -84,7 +86,7 @@ PERMISSIONS: dict[Role, frozenset[str]] = {
     }),
     Role.DOCTOR: frozenset({"cases.view", "alerts.view", "clinical.view", "guidance.give", "treatment.update", "chat.view", "chat.post", "chat.call"}),
     Role.AUDITOR: frozenset({"cases.view", "ops.view", "hospitals.view", "master.view", "config.audit_view", "alerts.view", "chat.view", "reports.view", "audit.view"}),
-    Role.USER_APP: frozenset({"cases.create", "feedback.give", "patient.edit"}),
+    Role.USER_APP: frozenset({"cases.create", "cases.view_own", "feedback.give", "patient.edit"}),
     Role.RESPONDER: frozenset({
         "cases.view_scoped", "cases.transition.assigned", "hospitals.view",
         "responders.view_self", "responders.self", "cases.clinical", "patient.edit", "vitals.record", "chat.scoped",

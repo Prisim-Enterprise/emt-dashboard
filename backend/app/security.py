@@ -87,11 +87,11 @@ def jwt_secret() -> str:
 ALGORITHM = "HS256"
 
 
-def make_token(user_id: int) -> tuple[str, datetime]:
+def make_token(user_id: int, hours: float | None = None) -> tuple[str, datetime]:
     """Returns (token, expiry). The token carries only the user id; role and active flag are read from
     the database on every request, so a role change or deactivation takes effect immediately."""
     now = datetime.now(timezone.utc)
-    exp = now + timedelta(hours=config.TOKEN_TTL_HOURS)
+    exp = now + timedelta(hours=hours or config.TOKEN_TTL_HOURS)
     token = jwt.encode({"sub": str(user_id), "iat": now, "exp": exp}, jwt_secret(), algorithm=ALGORITHM)
     return token, exp
 

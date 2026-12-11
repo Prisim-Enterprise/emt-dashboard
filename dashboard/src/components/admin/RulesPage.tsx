@@ -73,15 +73,18 @@ function DispatchForm({ value, onSaved }: { value: Rules["dispatch"]; onSaved: (
   const [window_, setWindow] = useState(String(value.duplicate_window_min));
   const [hospTimeout, setHospTimeout] = useState(String(value.hospital_response_timeout_min));
   const [bedStale, setBedStale] = useState(String(value.bed_stale_min));
+  const [openSos, setOpenSos] = useState(String(value.max_open_sos_per_install));
+  const [hourSos, setHourSos] = useState(String(value.max_sos_per_hour_per_install));
   const [saved, setSaved] = useState(false);
-  const s = useSubmit(["accept_timeout_sec", "min_bikes_per_area", "auto_reassign", "duplicate_radius_m", "duplicate_window_min", "hospital_response_timeout_min", "bed_stale_min"]);
+  const s = useSubmit(["max_open_sos_per_install", "max_sos_per_hour_per_install", "accept_timeout_sec", "min_bikes_per_area", "auto_reassign", "duplicate_radius_m", "duplicate_window_min", "hospital_response_timeout_min", "bed_stale_min"]);
   const { ref, hidden } = useHiddenErrors<HTMLElement>(s);
-  useEffect(() => { setTimeoutV(String(value.accept_timeout_sec)); setMinBikes(String(value.min_bikes_per_area)); setAuto(value.auto_reassign >= 1); setRadius(String(value.duplicate_radius_m)); setWindow(String(value.duplicate_window_min)); setHospTimeout(String(value.hospital_response_timeout_min)); setBedStale(String(value.bed_stale_min)); }, [value.hospital_response_timeout_min, value.bed_stale_min, value.accept_timeout_sec, value.min_bikes_per_area, value.auto_reassign, value.duplicate_radius_m, value.duplicate_window_min]);
+  useEffect(() => { setTimeoutV(String(value.accept_timeout_sec)); setMinBikes(String(value.min_bikes_per_area)); setAuto(value.auto_reassign >= 1); setRadius(String(value.duplicate_radius_m)); setWindow(String(value.duplicate_window_min)); setHospTimeout(String(value.hospital_response_timeout_min)); setBedStale(String(value.bed_stale_min)); setOpenSos(String(value.max_open_sos_per_install)); setHourSos(String(value.max_sos_per_hour_per_install)); }, [value.max_open_sos_per_install, value.max_sos_per_hour_per_install, value.hospital_response_timeout_min, value.bed_stale_min, value.accept_timeout_sec, value.min_bikes_per_area, value.auto_reassign, value.duplicate_radius_m, value.duplicate_window_min]);
   const dirty = Number(timeout) !== value.accept_timeout_sec || Number(minBikes) !== value.min_bikes_per_area || auto !== (value.auto_reassign >= 1)
     || Number(radius) !== value.duplicate_radius_m || Number(window_) !== value.duplicate_window_min
-    || Number(hospTimeout) !== value.hospital_response_timeout_min || Number(bedStale) !== value.bed_stale_min;
+    || Number(hospTimeout) !== value.hospital_response_timeout_min || Number(bedStale) !== value.bed_stale_min
+    || Number(openSos) !== value.max_open_sos_per_install || Number(hourSos) !== value.max_sos_per_hour_per_install;
   const save = async () => {
-    const r = await s.run(() => http.put("/admin/rules/dispatch", { accept_timeout_sec: Number(timeout), min_bikes_per_area: Number(minBikes), auto_reassign: auto, duplicate_radius_m: Number(radius), duplicate_window_min: Number(window_), hospital_response_timeout_min: Number(hospTimeout), bed_stale_min: Number(bedStale) }));
+    const r = await s.run(() => http.put("/admin/rules/dispatch", { accept_timeout_sec: Number(timeout), min_bikes_per_area: Number(minBikes), auto_reassign: auto, duplicate_radius_m: Number(radius), duplicate_window_min: Number(window_), hospital_response_timeout_min: Number(hospTimeout), bed_stale_min: Number(bedStale), max_open_sos_per_install: Number(openSos), max_sos_per_hour_per_install: Number(hourSos) }));
     if (r) { setSaved(true); onSaved(); window.setTimeout(() => setSaved(false), 2500); }
   };
   return (
@@ -109,6 +112,14 @@ function DispatchForm({ value, onSaved }: { value: Rules["dispatch"]; onSaved: (
         </Field>
         <Field label="Bed data counts as stale after (minutes)" error={s.fields.bed_stale_min} hint="5 to 10080 (120 = 2 hours). Older bed counts are marked on the map and in the picker">
           <input value={bedStale} onChange={(e) => setBedStale(e.target.value)} inputMode="numeric" />
+        </Field>
+      </div>
+      <div className="two narrow">
+        <Field label="Open SOS per app install" error={s.fields.max_open_sos_per_install} hint="0 to 20 (0 = no limit). A second SOS while one is open is added to the open case as another caller">
+          <input value={openSos} onChange={(e) => setOpenSos(e.target.value)} inputMode="numeric" />
+        </Field>
+        <Field label="SOS per hour per app install" error={s.fields.max_sos_per_hour_per_install} hint="0 to 200 (0 = no limit). Beyond this the SOS is still created, but flagged and dispatch is alerted">
+          <input value={hourSos} onChange={(e) => setHourSos(e.target.value)} inputMode="numeric" />
         </Field>
       </div>
       <label className="toggle inline">

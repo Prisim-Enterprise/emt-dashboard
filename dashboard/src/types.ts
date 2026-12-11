@@ -283,7 +283,11 @@ export interface Rules {
     accept_timeout_sec: number; min_bikes_per_area: number; auto_reassign: number;
     duplicate_radius_m: number; duplicate_window_min: number;
     hospital_response_timeout_min: number; bed_stale_min: number;
+    max_open_sos_per_install: number; max_sos_per_hour_per_install: number;
   };
+}
+export interface AppInstall {
+  id: number; name: string; created_at: string; last_seen_at: string | null; sos_count: number; blocked: boolean; blocked_at: string | null; blocked_by: string | null;
 }
 export interface AlertSetting {
   alert_type: string; enabled: boolean; roles: string[]; escalate_after_minutes: number; escalate_to_roles: string[];

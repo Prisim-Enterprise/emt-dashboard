@@ -1,0 +1,711 @@
+"""Builds docs/API_CONTRACT.md from the real API.
+
+The prose lives in this file; every request and response example comes from a scripted run against the actual
+application (a fresh dev database, the HTTP API only, the same calls the field apps make). Nothing in an example is
+typed by hand, so the document cannot drift from the behaviour without the test noticing.
+
+    cd backend; ..\\.venv\\Scripts\\python.exe -m tools.gen_api_contract            (writes ../docs/API_CONTRACT.md)
+
+`device_routes(role)` is also what tests/test_api_contract.py uses to check that every route a device role may call
+is documented for that app.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+import tempfile
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+DOC_PATH = ROOT / "docs" / "API_CONTRACT.md"
+
+
+def _prepare_environment() -> None:
+    """A throwaway dev database and secrets, set before the app is imported (the same idea as tests/conftest.py)."""
+    os.environ["EMT_ENV"] = "dev"
+    os.environ.setdefault("EMT_DB_PATH", os.path.join(tempfile.mkdtemp(), "contract.db"))
+    os.environ.setdefault("EMT_JWT_SECRET", "contract-generator-only-" + "x" * 40)
+    os.environ.setdefault("EMT_DEV_PASSWORD", "demo-password")
+    os.environ.setdefault("EMT_DEV_APP_KEY", "demo-registration-key")
+    os.environ["EMT_ESCALATION_INTERVAL_SEC"] = "0"
+    os.environ.setdefault("EMT_SCRYPT_N", "16")
+
+
+# ---------------------------------------------------------------- which routes a device role may call
+
+def _first_guard(route):
+    for dep in route.dependant.dependencies:
+        if hasattr(dep.call, "permissions"):
+            return ("perm", dep.call.permissions)
+        if getattr(dep.call, "__name__", "") in ("current_user", "current_user_any"):
+            return ("any", ())
+    return None
+
+
+def device_routes(role) -> list[tuple[str, str]]:
+    """(method, path) of every guarded route this role may call, by its permissions (per-record rules still apply)."""
+    from fastapi.routing import APIRoute
+
+    from app.main import app
+    from app.permissions import has_permission
+
+    out = []
+    for route in app.routes:
+        if not isinstance(route, APIRoute) or not route.path.startswith("/api"):
+            continue
+        guard = _first_guard(route)
+        if guard and (guard[0] == "any" or any(has_permission(role, p) for p in guard[1])):
+            out += [(m, route.path) for m in sorted(route.methods)]
+    return sorted(out, key=lambda r: (r[1], r[0]))
+
+
+OPEN_ROUTES = {
+    "USER_APP": [("POST", "/api/app/register"), ("GET", "/api/health")],
+    "RESPONDER": [("POST", "/api/auth/login"), ("GET", "/api/health")],
+    "HOSPITAL": [("POST", "/api/auth/login"), ("GET", "/api/health")],
+}
+
+
+# ---------------------------------------------------------------- the recording
+
+# A full case record has about sixty fields. In examples the main ones are shown and the rest are counted, so the
+# document stays readable; the real response always has every field.
+_CASE_KEEP = ("id", "code", "status", "priority", "description", "lat", "lng", "area", "bike_id", "bike_code", "ambulance_id", "ambulance_code",
+              "hospital_id", "hospital_name", "created_at", "updated_at", "is_active", "patient", "vitals", "assessment_note", "prealert",
+              "treatment_updates", "feedback_rating", "events")
+
+
+def _trim(value):
+    """Shorten a response for the document: long lists and strings are cut, a full case record is abridged, tokens are masked."""
+    if isinstance(value, dict):
+        if "events" in value and "status" in value and "code" in value:  # a full case record
+            kept = {k: _trim(v) for k, v in value.items() if k in _CASE_KEEP and k != "events" and v not in (None, [], {})}
+            kept["events"] = [_trim(value["events"][-1])] + ([f"... {len(value['events']) - 1} earlier"] if len(value["events"]) > 1 else [])  # the latest
+            return {**kept, "...": f"{len(value) - len(kept)} more fields"}
+        return {k: ("<jwt>" if k == "access_token" else _trim(v)) for k, v in value.items()}
+    if isinstance(value, list):
+        keep = [_trim(v) for v in value[:2]]
+        return keep + ([f"... {len(value) - 2} more"] if len(value) > 2 else [])
+    if isinstance(value, str) and len(value) > 160:
+        return value[:157] + "..."
+    return value
+
+
+@dataclass
+class Call:
+    key: str
+    who: str
+    method: str
+    path: str
+    request: object
+    status: int
+    response: object
+
+    def render(self) -> str:
+        auth = "" if self.who == "anonymous" else "Authorization: Bearer <token>\n"
+        body = f"Content-Type: application/json\n\n{json.dumps(self.request, indent=2)}\n" if self.request is not None else ""
+        out = f"**Request**\n```http\n{self.method} {self.path}\n{auth}{body}```\n"
+        shown = json.dumps(_trim(self.response), indent=2, ensure_ascii=False) if self.response is not None else None
+        out += f"**Response** `{self.status}`\n" + (f"```json\n{shown}\n```\n" if shown else "")
+        return out
+
+
+@dataclass
+class Recording:
+    calls: dict[str, Call] = field(default_factory=dict)
+    ws: dict[str, list[dict]] = field(default_factory=dict)  # app name -> every message its socket was sent, in order
+    facts: dict = field(default_factory=dict)
+
+    def __getitem__(self, key: str) -> Call:
+        return self.calls[key]
+
+
+class _FakeSocket:
+    """Stands in for a connected WebSocket so the real hub's output can be read back in order."""
+
+    def __init__(self) -> None:
+        self.sent: list[dict] = []
+
+    async def accept(self) -> None: ...
+
+    async def send_text(self, data: str) -> None:
+        self.sent.append(json.loads(data))
+
+    async def close(self, code: int = 1000) -> None: ...
+
+
+def run_script() -> Recording:
+    """One whole case through the public API, as the apps make the calls, plus the error cases each app must handle."""
+    _prepare_environment()
+    from fastapi.testclient import TestClient
+
+    from app import auth, config
+    from app.main import app
+    from app.realtime import hub
+    from app.security import read_token
+
+    rec = Recording()
+    c = TestClient(app)
+    c.__enter__()
+    tokens: dict[str, str] = {}
+    sockets: dict[str, _FakeSocket] = {}
+
+    def login(user: str) -> str:
+        r = c.post("/api/auth/login", json={"username": user, "password": config.DEV_PASSWORD}, headers={})
+        assert r.status_code == 200, r.text
+        tokens[user] = r.json()["access_token"]
+        return tokens[user]
+
+    def call(key: str, who: str, method: str, path: str, body=None, expect: int | tuple = (200, 201), token: str | None = None):
+        headers = {} if who == "anonymous" else {"Authorization": f"Bearer {token or tokens.get(who) or login(who)}"}
+        r = c.request(method, path, json=body, headers=headers)
+        want = expect if isinstance(expect, tuple) else (expect,)
+        assert r.status_code in want, f"{key or path}: {method} {path} -> {r.status_code} {r.text}"
+        payload = r.json() if r.content else None
+        if key:
+            rec.calls[key] = Call(key, "anonymous" if who == "anonymous" else who, method, path, body, r.status_code, payload)
+        return payload
+
+    def connect(name: str, token: str) -> None:
+        """Open a live feed the way /ws does, but with a stand-in socket."""
+        user, expires = auth.user_from_token(token)
+        sock = sockets[name] = _FakeSocket()
+        asyncio.run(hub.connect(sock, user.can, expires, user.role.value, user.responder_id if user.role.value == "RESPONDER" else None,
+                                user.hospital_id if user.role.value == "HOSPITAL" else None, user.actor if user.role.value == "USER_APP" else None, user.id))
+
+    login("admin")
+    assert c.post("/api/dev/reset", headers={"Authorization": f"Bearer {tokens['admin']}"}).status_code == 200
+    tokens.clear()
+    for u in ("admin", "asha"):
+        login(u)
+
+    # --- customer app: register, then SOS
+    reg = call("register", "anonymous", "POST", "/api/app/register", {"registration_key": config.DEV_APP_KEY}, 201)
+    tokens["customer"] = reg["access_token"]
+    connect("customer", reg["access_token"])
+    call("refresh", "customer", "POST", "/api/auth/refresh")
+    call("me_customer", "customer", "GET", "/api/me")
+    sos_body = {"lat": 12.9260, "lng": 77.5850, "description": "Elderly man collapsed, not responding", "source": "APP",
+                "caller_name": "Test Caller", "caller_phone": "9000000000"}
+    case_id = call("sos", "customer", "POST", "/api/cases", sos_body, 201)["id"]
+    call("sos_attached", "customer", "POST", "/api/cases",
+         {"lat": 12.9260, "lng": 77.5850, "description": "He is breathing but very pale", "source": "APP"}, 200)
+
+    # --- dispatch answers; the first bike declines, the next accepts. The two nearest bikes (B-JAY-3, then B-JAY-2) and the nearest ambulance are
+    # connected first, so their live feeds show what a real app would receive when the case is offered to it.
+    connect("bike_declines", login("B-JAY-3"))
+    connect("bike", login("B-JAY-2"))
+    connect("ambulance", login("AMB-01"))
+    connect("hospital", login("hosp-1"))
+    call("", "asha", "POST", f"/api/cases/{case_id}/triage", {"priority": "HIGH"})
+    bike1 = call("", "asha", "POST", f"/api/cases/{case_id}/assign-bike", {})["bike_code"]
+    assert bike1 == "B-JAY-3", bike1
+    call("me_responder", bike1, "GET", "/api/me")
+    call("responder_cases", bike1, "GET", "/api/cases")
+    call("responder_case", bike1, "GET", f"/api/cases/{case_id}")
+    call("decline", bike1, "POST", f"/api/cases/{case_id}/transition", {"to": "TRIAGED", "note": "Vehicle puncture"})
+    offer = call("", "asha", "POST", f"/api/cases/{case_id}/assign-bike", {})
+    bike, rid = offer["bike_code"], offer["bike_id"]
+    assert bike == "B-JAY-2", bike
+    rec.facts["bike"] = bike
+    call("accept", bike, "POST", f"/api/cases/{case_id}/transition", {"to": "BIKE_EN_ROUTE"})
+    call("location", bike, "POST", f"/api/responders/{rid}/location", {"lat": 12.9275, "lng": 77.5862})
+    call("on_scene", bike, "POST", f"/api/cases/{case_id}/transition", {"to": "BIKE_ON_SCENE"})
+    call("patient", bike, "POST", f"/api/cases/{case_id}/patient", {"name": "Demo Patient", "age": 70, "sex": "M", "conditions": "Demo: hypertension"})
+    call("vitals", bike, "POST", f"/api/cases/{case_id}/vitals", {"pulse": 112, "bp_systolic": 90, "bp_diastolic": 60, "spo2": 91, "avpu": "V"})
+    call("err_400_responder", bike, "POST", f"/api/cases/{case_id}/vitals", {}, expect=400)
+    cardiac = next(s["id"] for s in c.get("/api/specialties", headers={"Authorization": f"Bearer {tokens['asha']}"}).json() if s["name"] == "Cardiac")
+    call("clinical", bike, "POST", f"/api/cases/{case_id}/clinical", {"assessment_note": "Suspected cardiac event, needs hospital", "needed_specialty_id": cardiac})
+    call("chat_post", bike, "POST", f"/api/cases/{case_id}/chat", {"text": "On scene, patient conscious, preparing for transfer"})
+    call("", "asha", "POST", f"/api/cases/{case_id}/chat", {"text": "Ambulance is being arranged, stay with the patient"})
+    call("chat_get", bike, "GET", f"/api/cases/{case_id}/chat")
+    call("chat_read", bike, "POST", f"/api/cases/{case_id}/chat/read")
+    call("responders_list", bike, "GET", "/api/responders")
+    call("hospitals_list", bike, "GET", "/api/hospitals")
+    call("customer_case", "customer", "GET", f"/api/cases/{case_id}")
+    call("customer_cases", "customer", "GET", "/api/cases")
+    call("customer_patient", "customer", "POST", f"/api/cases/{case_id}/patient", {"allergies": "Demo: penicillin"})
+    call("request_ambulance", bike, "POST", f"/api/cases/{case_id}/transition", {"to": "AMBULANCE_REQUESTED", "note": "Needs transport"})
+    assigned = call("", "asha", "POST", f"/api/cases/{case_id}/assign-ambulance", {})
+    ambulance, arid, hospital_id = assigned["ambulance_code"], assigned["ambulance_id"], assigned["hospital_id"]
+    assert hospital_id == 1, hospital_id
+    call("", "asha", "POST", f"/api/cases/{case_id}/chat", {"text": "Ambulance AMB-01 is on its way to you with a cardiac patient"})
+    assert ambulance == "AMB-01", ambulance
+    rec.facts["ambulance"] = ambulance
+    call("me_ambulance", ambulance, "GET", "/api/me")
+    call("ambulance_case", ambulance, "GET", f"/api/cases/{case_id}")
+    call("ambulance_accept", ambulance, "POST", f"/api/cases/{case_id}/transition", {"to": "AMBULANCE_EN_ROUTE"})
+    call("ambulance_location", ambulance, "POST", f"/api/responders/{arid}/location", {"lat": 12.9300, "lng": 77.5900})
+    call("pickup", ambulance, "POST", f"/api/cases/{case_id}/transition", {"to": "PATIENT_PICKED_UP"})
+    call("at_hospital", ambulance, "POST", f"/api/cases/{case_id}/transition", {"to": "AT_HOSPITAL"})
+    hosp = f"hosp-{hospital_id}"
+    call("prealert_accept", hosp, "POST", f"/api/cases/{case_id}/prealert/accept")
+    call("handover", hosp, "POST", f"/api/cases/{case_id}/transition", {"to": "HANDED_OVER"})
+    call("treatment", hosp, "POST", f"/api/cases/{case_id}/treatment", {"status": "ADMITTED", "text": "Admitted to cardiac care"})
+    call("", "asha", "POST", f"/api/cases/{case_id}/transition", {"to": "CLOSED", "outcome": "TRANSPORTED_ADMITTED"})
+    call("feedback", "customer", "POST", f"/api/cases/{case_id}/feedback", {"rating": 5, "comment": "Fast and kind. Thank you."})
+    call("responder_status", bike, "POST", f"/api/responders/{rid}/status", {"status": "OFFLINE"})
+    call("responder_status_back", bike, "POST", f"/api/responders/{rid}/status", {"status": "AVAILABLE"})
+    call("beds", hosp, "POST", f"/api/hospitals/{hospital_id}/beds", {"beds_available": 6})
+    call("hospital_cases", hosp, "GET", "/api/cases")
+    call("me_hospital", hosp, "GET", "/api/me")
+    call("meta", "customer", "GET", "/api/meta")
+    call("health", "anonymous", "GET", "/api/health")
+    ok = c.post("/api/auth/login", json={"username": bike, "password": config.DEV_PASSWORD}, headers={})
+    rec.calls["login"] = Call("login", "anonymous", "POST", "/api/auth/login", {"username": bike, "password": "<the account's password>"}, ok.status_code, ok.json())
+    call("change_password_bad", bike, "POST", "/api/me/password", {"current_password": "wrong", "new_password": "a-new-long-password"}, expect=400)
+
+    # --- the errors every app must handle, each produced by a real call
+    other = call("", "asha", "POST", "/api/cases", {**sos_body, "lat": 12.9698, "lng": 77.7500}, 201)["id"]
+    call("err_401", "anonymous", "GET", "/api/cases", expect=401)
+    call("err_401_bad_token", "customer", "GET", "/api/cases", expect=401, token="not-a-valid-token")
+    call("err_403_customer", "customer", "GET", f"/api/cases/{other}", expect=403)
+    call("err_403_responder", bike, "POST", f"/api/cases/{other}/vitals", {"pulse": 80}, expect=403)
+    call("err_404", "customer", "GET", "/api/cases/999999", expect=404)
+    call("err_422_customer", "customer", "POST", "/api/cases", {"lat": 40.0, "lng": 77.5850, "source": "APP"}, expect=422)
+    call("err_422_responder", bike, "POST", f"/api/responders/{rid}/location", {"lat": "north", "lng": 77.6}, expect=422)
+    open_id = call("", "customer", "POST", "/api/cases", {**sos_body, "lat": 12.9352, "lng": 77.6245}, 201)["id"]
+    call("err_400_customer", "customer", "POST", f"/api/cases/{open_id}/feedback", {"rating": 5}, expect=400)
+    # 409: the state machine refuses a move that is not an edge. A hospital may try handover for a case that is going to it;
+    # while the ambulance has only been assigned, that is not an edge.
+    call("", "asha", "POST", f"/api/cases/{other}/triage", {"priority": "HIGH"})
+    call("", "asha", "POST", f"/api/cases/{other}/assign-bike", {})
+    for step in ("BIKE_EN_ROUTE", "BIKE_ON_SCENE"):
+        call("", "asha", "POST", f"/api/cases/{other}/transition", {"to": step})
+    call("", "asha", "POST", f"/api/cases/{other}/request-ambulance", {})
+    to_hospital = call("", "asha", "POST", f"/api/cases/{other}/assign-ambulance", {})
+    call("err_409", f"hosp-{to_hospital['hospital_id']}", "POST", f"/api/cases/{other}/transition", {"to": "HANDED_OVER"}, expect=409)
+    for _ in range(config.MAX_FAILED_LOGINS):
+        c.post("/api/auth/login", json={"username": "B-EC-2", "password": "wrong"}, headers={})
+    call("err_429_login", "anonymous", "POST", "/api/auth/login", {"username": "B-EC-2", "password": "wrong"}, expect=429)
+    auth.reset_registration_throttle()
+    for _ in range(config.REGISTRATION_FAILS_PER_IP):
+        c.post("/api/app/register", json={"registration_key": "guess"}, headers={})
+    call("err_429_register", "anonymous", "POST", "/api/app/register", {"registration_key": "guess"}, expect=429)
+    auth.reset_registration_throttle()
+    blocked = c.post("/api/app/register", json={"registration_key": config.DEV_APP_KEY}, headers={}).json()
+    c.post(f"/api/admin/installs/{blocked['install_id']}/block", headers={"Authorization": f"Bearer {tokens['admin']}"})
+    call("err_403_blocked", "customer", "GET", "/api/cases", expect=403, token=blocked["access_token"])
+
+    for name, sock in sockets.items():
+        rec.ws[name] = sock.sent
+    rec.facts["case_id"] = case_id
+    rec.facts["token_days"] = round((read_token(reg["access_token"])[1] - datetime.now(timezone.utc)).total_seconds() / 86400)
+    c.__exit__(None, None, None)
+    return rec
+
+
+# ---------------------------------------------------------------- the document
+
+def _msg(rec: Recording, app: str, kind: str, status: str | None = None, need: str | None = None) -> dict:
+    """The first message of this type (and status) a socket was sent, from the recorded run."""
+    for m in rec.ws[app]:
+        if m["type"] != kind:
+            continue
+        if status and m.get("case", {}).get("status") != status:
+            continue
+        if need and not m.get("case", {}).get(need):
+            continue
+        return m
+    raise KeyError(f"{app}: no {kind} {status}")
+
+
+def _block(obj) -> str:
+    return "```json\n" + json.dumps(_trim(obj), indent=2, ensure_ascii=False) + "\n```\n"
+
+
+def _ep(rec: Recording, method: str, path: str, text: str, *keys: str) -> str:
+    text = text.replace("OKJSON", '{"ok": true}')
+    out = f"#### `{method} {path}`\n\n{text}\n\n"
+    for k in keys:
+        out += rec[k].render() + "\n"
+    return out
+
+
+def _errors(rec: Recording, rows: list[tuple[int, str, str | None]]) -> str:
+    out = "| Code | When you get it | What to do |\n|---|---|---|\n"
+    for code, when, do in rows:
+        out += f"| `{code}` | {when} | {do} |\n"
+    out += "\nReal examples of each, from the same run as everything above:\n\n"
+    return out
+
+
+def _example(rec: Recording, key: str, title: str) -> str:
+    return f"*{title}*\n\n" + rec[key].render() + "\n"
+
+
+def render(rec: Recording) -> str:
+    from app import config
+    from app.auth import FIELD_MOVES
+    from app.state_machine import TRANSITIONS
+
+    f = rec.facts
+    case_id = f["case_id"]
+    stale = config.STALE_LOCATION_SEC
+    lifecycle = "\n".join(f"| `{a.value}` | {', '.join(f'`{b.value}`' for b in sorted(bs, key=lambda x: x.value))} |" for a, bs in TRANSITIONS.items())
+    moves = ""
+    for vehicle, table in FIELD_MOVES.items():
+        for a, bs in table.items():
+            moves += f"| {vehicle.lower()} | `{a.value}` | {', '.join(f'`{b.value}`' for b in sorted(bs, key=lambda x: x.value))} |\n"
+
+    x1 = _ep(rec, "POST", "/api/app/register", f"Register this install. Returns the install's own device token, valid for about {f['token_days']} days. Store it securely (keychain or keystore) and use it for everything else. Call this once per install, not on every start. Errors: `403` for a wrong key or when registration is closed, `429` after too many wrong keys from one address.", "register")
+    x2 = _ep(rec, "POST", "/api/auth/refresh", "Swap a still-valid token for a fresh one. Call it when `expires_at` is within a few days. If the token has already expired the call fails with `401` and the app must register again (a new install: its earlier cases are no longer listed for it, but the dashboard still has them).", "refresh")
+    x3 = _ep(rec, "POST", "/api/cases", "Raise an SOS. `source` must be `APP` and `priority` must be left out (the dispatcher sets it). Only `lat` and `lng` are required. `patient` may carry the patient details (same fields as the patient endpoint). The response contains only what the customer screen needs. If the install already has an open SOS the response is `200` with `attached: true` instead of `201`: see 1.2 step 5. Sending more than the allowed number of SOS in an hour never refuses an SOS; the dashboard flags it for a dispatcher and the response looks the same.", "sos", "sos_attached")
+    x4 = _ep(rec, "GET", "/api/cases", "The cases this install created, newest first, in the customer view. `?scope=all` includes finished ones; the default is open cases only.", "customer_cases")
+    x5 = _ep(rec, "GET", "/api/cases/{case_id}", "One case this install created, in the customer view. A case someone else created is `403`.", "customer_case")
+    x6 = _ep(rec, "POST", "/api/cases/{case_id}/patient", "Add or change patient details on a case this install created, while it is open. Only the fields sent change. The reply is `OKJSON`: the app never gets the case record back.", "customer_patient")
+    x7 = _ep(rec, "POST", "/api/cases/{case_id}/feedback", "Rate a case this install created, after it is closed. `rating` 1 to 5, optional `comment` (up to 1000 characters). Before closure: `400`.", "feedback")
+    x8 = _ep(rec, "GET", "/api/me", "Who this token is: the install's account, its role and its permissions. Useful to check a stored token still works.", "me_customer")
+    x9 = _ep(rec, "POST", "/api/me/password", "Not used by installs (they have no password). It exists on the API for every account type.")
+    x10 = _ep(rec, "GET", "/api/meta", "The status and priority names and the lifecycle table (section 0), so the app need not hard-code them.", "meta")
+    x11 = _ep(rec, "GET", "/api/health", "Open. `OKJSON` when the API is up. No token needed.", "health")
+    x12 = _errors(rec, [
+    (400, "Feedback before the case is closed; other rule violations.", "Show the `detail`; do not retry unchanged."),
+    (401, "Missing, bad or expired token.", "Refresh while valid; otherwise register again."),
+    (403, "A case that is not this install's; or the install has been blocked.", "Do not retry. For a block, show a call-the-emergency-number message."),
+    (404, "The case id does not exist.", "Drop it from the screen."),
+    (409, "Not returned to this app today: it makes no lifecycle moves. Keep a generic handler.", "Re-read the case."),
+    (422, "A field is missing or out of range (for example a position outside Bengaluru).", "Fix the request."),
+    (429, "Too many wrong registration keys from one address.", "Wait for `Retry-After` seconds. A correct app never sees this."),
+])
+    x13 = _example(rec, "err_400_customer", "400: feedback before the case is closed")
+    x14 = _example(rec, "err_401", "401: no token")
+    x15 = _example(rec, "err_401_bad_token", "401: a bad or expired token")
+    x16 = _example(rec, "err_403_customer", "403: a case this install did not create")
+    x17 = _example(rec, "err_403_blocked", "403: a blocked install")
+    x18 = _example(rec, "err_404", "404: unknown case")
+    x19 = _example(rec, "err_422_customer", "422: a position outside Bengaluru")
+    x20 = _example(rec, "err_429_register", "429: too many wrong registration keys")
+    x21 = _block(_msg(rec, "customer", "case", need="bike"))
+    x22 = _ep(rec, "POST", "/api/auth/login", "Sign in. The token lasts 12 hours. After 5 wrong passwords in a row the account is locked for 5 minutes (`429` with `Retry-After`). A deactivated account gets the same `401` as a wrong password.", "login")
+    x23 = _ep(rec, "POST", "/api/auth/refresh", "Swap a still-valid token for a fresh one, for example every few hours or at the start of each shift. After it expires, sign in again with the password.")
+    x24 = _ep(rec, "GET", "/api/me", "Who this token is. For a responder `responder_id` is the vehicle you act for.", "me_responder")
+    x25 = _ep(rec, "POST", "/api/me/password", "Change your own password (required after the first sign-in or an admin reset). Minimum 12 characters, different from the current one. A wrong current password counts towards the lockout.", "change_password_bad")
+    x26 = _ep(rec, "GET", "/api/meta", "Status and priority names and the lifecycle table.", "meta")
+    x27 = _ep(rec, "POST", "/api/responders/{responder_id}/location", "Report this vehicle's position. Only your own `responder_id` is accepted. How often: see section 0.", "location")
+    x28 = _ep(rec, "POST", "/api/responders/{responder_id}/status", "Go on shift (`AVAILABLE`) or off shift (`OFFLINE`). Only your own vehicle. A vehicle on a case cannot go offline.", "responder_status", "responder_status_back")
+    x29 = _ep(rec, "GET", "/api/responders", "A responder device gets a list holding only its own record (position, status, current case).", "responders_list")
+    x30 = _ep(rec, "GET", "/api/hospitals", "The hospitals, their beds and specialties (read only), for showing where a patient is going.", "hospitals_list")
+    x31 = _ep(rec, "GET", "/api/cases", "The case you are on, as a list of zero or one. Use it after reconnecting.", "responder_cases")
+    x32 = _ep(rec, "GET", "/api/cases/{case_id}", "The full case you are on: caller and patient details, vitals, assessment, timeline, chat. Only while you are assigned to it; anything else is `403`.", "responder_case")
+    x33 = _ep(rec, "POST", "/api/cases/{case_id}/transition", "Move the case along the lifecycle. A rider may make only the moves in the table below; any other target is `403`, an edge the lifecycle does not have is `409`.", "decline", "accept", "on_scene", "request_ambulance")
+    x34 = _ep(rec, "POST", "/api/cases/{case_id}/vitals", "Record one vitals reading for the case you are on. Every field is optional but at least one measurement is needed (`400` otherwise); blood pressure needs both values. `taken_at` is when it was measured (default now, never more than 5 minutes ahead). Units: temperature in °C, glucose in mg/dL, `avpu` one of A, V, P, U.", "vitals", "err_400_responder")
+    x35 = _ep(rec, "POST", "/api/cases/{case_id}/patient", "Add or change patient details on the case you are on. Only the fields sent change.", "patient")
+    x36 = _ep(rec, "POST", "/api/cases/{case_id}/clinical", "Your on-scene assessment: a note (up to 1000 characters) and the specialty the patient needs (`needed_specialty_id`, from the specialty list; `null` clears it). Dispatch uses it to pick the hospital.", "clinical")
+    x37 = _ep(rec, "GET", "/api/cases/{case_id}/chat", "The case's team thread. A responder can read and post only while assigned to the case.", "chat_get")
+    x38 = _ep(rec, "POST", "/api/cases/{case_id}/chat", "Post a text message (1 to 1000 characters) to everyone on the case. Text only, no editing or deleting.", "chat_post")
+    x39 = _ep(rec, "POST", "/api/cases/{case_id}/chat/read", "Mark the thread read up to now (moves your unread marker).", "chat_read")
+    x40 = _ep(rec, "GET", "/api/health", "Open. `OKJSON` when the API is up.", "health")
+    x41 = _errors(rec, [
+    (400, "A rule refuses it: an empty vitals reading, a wrong current password, a deactivated vehicle.", "Show the `detail`; fix and resend."),
+    (401, "Missing, bad or expired token.", "Sign in again (refresh earlier to avoid it)."),
+    (403, "Not your case or your vehicle; a move your role may not make, which is also what you get when dispatch has already moved the case on; a temporary password not yet changed.", "Re-read the case with `GET /api/cases` and carry on from its real state."),
+    (404, "Unknown case or responder id.", "Drop it."),
+    (409, "The lifecycle has no such edge from the case's current status (shown below with the hospital portal's example, the one account type that can reach it today). A rider's own moves are checked against its status first, so a rider normally gets `403` instead.", "Re-read the case."),
+    (422, "A field is missing or out of range.", "Fix the request."),
+    (429, "Five wrong passwords: the account is locked.", "Wait for `Retry-After` seconds."),
+])
+    x42 = _example(rec, "err_400_responder", "400: a vitals reading with no measurement")
+    x43 = _example(rec, "err_401", "401: no token")
+    x44 = _example(rec, "err_403_responder", "403: a case this vehicle is not on")
+    x45 = _example(rec, "err_404", "404: unknown case")
+    x46 = _example(rec, "err_409", "409: a move the lifecycle does not allow (hospital portal call)")
+    x47 = _example(rec, "err_422_responder", "422: a bad coordinate")
+    x48 = _example(rec, "err_429_login", "429: the account is locked")
+    x49 = _block(_msg(rec, "bike", "case", "BIKE_ASSIGNED"))
+    x50 = _block(_msg(rec, "bike", "chat"))
+    x51 = _block(_msg(rec, "ambulance", "case", "AMBULANCE_ASSIGNED"))
+    x52 = _example(rec, "ambulance_accept", "Accept")
+    x53 = _example(rec, "ambulance_location", "Location")
+    x54 = _example(rec, "pickup", "Pickup")
+    x55 = _example(rec, "at_hospital", "Arrived")
+    x56 = _example(rec, "prealert_accept", "Accept a pre-alert")
+    x57 = _example(rec, "handover", "Hand over")
+    x58 = _example(rec, "treatment", "A treatment update")
+    x59 = _example(rec, "beds", "Update free beds")
+    x60 = _block(_msg(rec, "hospital", "chat"))
+    d = f"""# EMT Central Dashboard: API contract for the field apps
+
+This is the contract between the dashboard's API and the three apps that send it data: the **customer app** (the SOS app),
+the **rider (bike) app** and the **ambulance app**. A short reference for the **hospital portal** is at the end, because it
+uses the same API.
+
+> **This file is generated.** Every request and response below was produced by calling the real API
+> (`backend/tools/gen_api_contract.py` drives one whole case through the public HTTP API on a fresh demo database).
+> Do not edit it by hand: change the API or `backend/tools/api_contract.py` and regenerate. A test fails if a route a device
+> role may call is missing from the section for that app. All people, phones and clinical values in the examples are demo data.
+
+## 0. Conventions every app follows
+
+* **Base URL:** `https://<dashboard host>/api` for requests and `wss://<dashboard host>/ws` for the live feed. JSON in and out
+  (`Content-Type: application/json`). The examples show paths relative to the host (`POST /api/cases`).
+* **Authentication:** `Authorization: Bearer <access_token>` on every call except the open ones (`GET /api/health`,
+  `POST /api/auth/login`, `POST /api/app/register`). How each app gets its token is in its own section.
+* **Times** are UTC ISO-8601 strings with milliseconds, for example `2026-12-11T08:09:08.645+00:00`. The dashboard shows India time.
+  Apps send times (only `taken_at` on a vitals reading) in ISO-8601 with an offset.
+* **Coordinates** are decimal degrees, WGS84. The API rejects points outside the Bengaluru box (latitude 12.70 to 13.25, longitude 77.30 to 77.90) with `422`.
+* **Errors** are `{{"detail": "<text for a person>"}}`. A `422` carries a list: `{{"detail": [{{"loc": ["body", "lat"], "msg": "..."}}]}}`.
+* **Who you are** is always taken from your token. No call accepts an actor, a user name or a role from the body. Everything you do is
+  written to the case's audit trail under your account.
+* **Nothing is retried for you.** Calls that change a case are not idempotent: if a call times out, read the case (`GET /api/cases/{{id}}`)
+  before sending it again.
+
+### Status codes every app must handle
+
+| Code | Meaning in this API |
+|---|---|
+| `400` | The request is understood but refused by a rule (feedback before the case is closed, a vitals reading with no measurement, a wrong current password). The `detail` says why. Do not retry unchanged. |
+| `401` | No token, a bad token, or an expired one. Refresh it (`POST /api/auth/refresh`) while it is still valid; once it has expired, sign in again (customer app: register again). |
+| `403` | You are signed in but may not do this: a case that is not yours, a move your role may not make, or (customer app) a blocked install. Do not retry. |
+| `404` | The case, responder or hospital does not exist. |
+| `409` | The case's lifecycle does not allow that move from its current status. Read the case and decide again. |
+| `422` | The body failed validation (a missing or out-of-range field). Fix the request. |
+| `429` | Too many wrong passwords (the account is locked for a few minutes) or too many wrong registration keys (the address waits). Honour the `Retry-After` header (seconds). |
+
+### The case lifecycle
+
+A case only ever moves along these edges (`backend/app/state_machine.py` is the single definition). `CLOSED`, `CLOSED_NO_TRANSPORT`,
+`CANCELLED` and `DUPLICATE` are final.
+
+| From | May go to |
+|---|---|
+{lifecycle}
+
+The full table is also served by `GET /api/meta` (`transitions`).
+
+### Location updates
+
+Only the rider and ambulance apps send positions: `POST /api/responders/{{id}}/location`. The dashboard marks a position **stale after {stale} seconds**
+without an update and ranks stale responders last when it looks for the nearest one, so send **at least every 30 seconds while the app is online**.
+Recommended: **every 5 seconds while en route** (to the scene or to the hospital) and **every 15 seconds otherwise** while on shift.
+There is no server-side rate limit today. (The 5 s and 15 s figures are my recommendation and are to be confirmed with operations;
+the {stale} s stale limit is a setting in `backend/app/config.py`.) The customer app sends its position once, inside the SOS, and never again.
+
+---
+
+## 1. Customer app (role `USER_APP`)
+
+### 1.1 Signing in and refreshing the token
+
+There is **no username or password**. Each install registers once with a **registration key** that the dashboard admin sets
+(Admin > App installs). The key is shared by the app builds, so keep it in the app's configuration, not in the open.
+
+{x1}
+{x2}
+An admin can **block** an install. From then on every call from it, including `refresh` and the live feed, is refused with `403` and the detail
+`This app install has been blocked`; show the customer a message to call the emergency number instead.
+
+### 1.2 Order of calls through a case
+
+1. `POST /api/app/register` once, at first launch. Keep the token.
+2. `POST /api/cases` when the customer presses SOS. Send the position (and an optional description, caller name and phone). The response is the customer view of the new case: keep its `id` and `code`.
+3. Open the live feed `wss://.../ws?token=<token>` and show each `case` message: `NEW` → `TRIAGED` (priority set) → `BIKE_ASSIGNED` (a bike `code` and `eta_min` appear) → `BIKE_EN_ROUTE` → `BIKE_ON_SCENE` → `AMBULANCE_ASSIGNED` (ambulance `code` and `eta_min`) → `AMBULANCE_EN_ROUTE` → `PATIENT_PICKED_UP` → `AT_HOSPITAL` → `HANDED_OVER` → `CLOSED`.
+   If the feed drops, call `GET /api/cases/{{id}}` for the current state, then reconnect.
+4. While the case is open the customer may add what they know: `POST /api/cases/{{id}}/patient` (name, age, conditions, allergies, any field optional).
+5. A second SOS while one is open does **not** create a second case: it is added to the open one (`200`, `"attached": true`, with a `message` to show). Do not retry it as a new emergency.
+6. After `CLOSED` (or `CLOSED_NO_TRANSPORT`) the app may send `POST /api/cases/{{id}}/feedback` (a rating 1 to 5 and a comment).
+
+### 1.3 Endpoints the customer app may call
+
+{x3}
+{x4}
+{x5}
+{x6}
+{x7}
+{x8}
+{x9}
+{x10}
+{x11}
+### 1.4 Errors the customer app must handle
+
+{x12}{x13}{x14}{x15}{x16}{x17}{x18}{x19}{x20}
+### 1.5 Live updates
+
+Connect to `wss://<host>/ws?token=<token>` (the token goes in the query string because browsers and many mobile socket libraries cannot set headers on a WebSocket).
+The app receives **only `case` messages, only for cases its install created, and only the customer fields**. It never receives chat, alerts, responders,
+stats, hospital beds or configuration messages. The server sends nothing else and ignores anything the app sends (a periodic ping text is fine as a keep-alive).
+
+A `case` message when a bike has been assigned:
+
+{x21}
+Fields: `type` (always `case`); `case.id`; `case.code` (the code to read out to the caller); `case.status` (section 0); `case.priority` (`CRITICAL`, `HIGH` or `NORMAL`; `NORMAL` until a dispatcher triages);
+`case.created_at`; `case.bike` and `case.ambulance`, each `null` or `{{"code", "eta_min"}}`. `eta_min` is a straight-line estimate in minutes and becomes `null` once that vehicle has reached the scene or the patient is on board.
+
+The feed ends with close code **4401** (token missing, bad or expired: refresh or register again) or **4403** (not allowed: the install is blocked). Reconnect with a back-off of a few seconds.
+Nothing is replayed after a reconnect, so call `GET /api/cases` once when the feed reopens.
+
+### 1.6 What the customer app can never see
+
+* Any case another install, a call-taker or a dispatcher created, in any call or on the live feed.
+* Caller or patient details of any case (including its own: it sent them, the API never returns them), clinical data, vitals, the case history or timeline, chat, internal notes.
+* A responder's phone number, its position, or which hospital the patient is going to. It sees a bike or ambulance `code` and an ETA, nothing else.
+* Priorities set by others beyond the case's own `priority` field, SLA figures, alerts, other cases' duplicates, reports, the audit log, master data, other installs.
+
+---
+
+## 2. Rider (bike) app (role `RESPONDER`, vehicle type `BIKE`)
+
+The rider app and the ambulance app use the same account type (`RESPONDER`) and the same endpoints. This section is the full reference; section 3 lists the
+ambulance app's endpoints and what differs. A responder account is bound to **one** bike (or ambulance): it can read and change only that vehicle and the case it is on.
+
+### 2.1 Signing in and refreshing the token
+
+The dashboard admin creates one account per vehicle (the username is the vehicle code, for example `{f['bike']}`) with a temporary password. The first sign-in
+must change that password (`POST /api/me/password`); until then every other call returns `403` with the header `X-Must-Change-Password: 1`.
+
+{x22}
+{x23}
+### 2.2 Order of calls through a case
+
+1. **Start of shift:** sign in, `GET /api/me` (note `responder_id`), open the live feed (2.5), `POST /api/responders/{{responder_id}}/status` `{{"status": "AVAILABLE"}}`, start sending locations.
+2. **Offered a case:** the live feed delivers a `case` message with `status` `BIKE_ASSIGNED` and `bike_id` equal to your `responder_id` (or poll `GET /api/cases`). You have the accept timeout (60 s by default, an admin setting) to answer; after that the dispatcher system takes the case back.
+3. **Accept or decline:** accept with `POST /api/cases/{{id}}/transition` `{{"to": "BIKE_EN_ROUTE"}}`; decline with `{{"to": "TRIAGED"}}` and a `note`. A declined case goes back to dispatch and is offered to the next bike; you are not offered it again.
+4. **On scene:** `{{"to": "BIKE_ON_SCENE"}}`.
+5. **Assessment:** `POST .../vitals` (repeat as often as readings change), `POST .../patient`, `POST .../clinical` (assessment note and the specialty the patient needs), and `POST .../chat` to talk to dispatch, the doctor and the hospital.
+6. **Treated here:** `{{"to": "CLOSED_NO_TRANSPORT"}}`. **Needs transport:** `{{"to": "AMBULANCE_REQUESTED"}}`. Dispatch assigns an ambulance and a hospital; you stay with the patient until the ambulance has picked them up.
+7. The rest (ambulance en route, pickup, at hospital, handover, closure) is done by the ambulance crew, the hospital and dispatch (sections 3 and 4). Your feed keeps showing the case.
+
+### 2.3 Endpoints the rider app may call
+
+{x24}
+{x25}
+{x26}
+{x27}
+{x28}
+{x29}
+{x30}
+{x31}
+{x32}
+{x33}
+Moves a field app may make (`backend/app/auth.py`, `FIELD_MOVES`):
+
+| Vehicle | When the case is | You may move it to |
+|---|---|---|
+{moves}
+{x34}
+{x35}
+{x36}
+{x37}
+{x38}
+{x39}
+{x40}
+### 2.4 Errors the rider app must handle
+
+{x41}{x42}{x43}{x44}{x45}{x46}{x47}{x48}
+### 2.5 Live updates
+
+Connect to `wss://<host>/ws?token=<token>`. A responder device receives:
+
+* `case` messages **in full** (the whole case record, including caller, patient, vitals and timeline, because the rider treats the patient) for the case where `bike_id` or `ambulance_id` is its own vehicle;
+* `chat` messages for that case.
+
+Nothing else: no other cases, no responders, stats, alerts, hospital beds or configuration. The offer arrives as a `case` message with `status` `BIKE_ASSIGNED`:
+
+{x49}
+A chat message from dispatch:
+
+{x50}
+Fields: `type`; for `case` the `case` object (the same record `GET /api/cases/{{id}}` returns; `status`, `bike_id`, `ambulance_id`, `hospital_id`, `lat`/`lng`, `events` and so on); for `chat`: `case_id`, `message` (`id`, `kind` `TEXT` or `CALL`, `sender_actor`, `sender_name`, `sender_role`, `text`, `at`) and the ids `bike_id`, `ambulance_id`, `hospital_id` the server used to route it.
+A case a dispatcher takes away from you (a timeout, a reassignment) simply stops arriving; confirm with `GET /api/cases`.
+Close codes: **4401** (token missing, bad or expired), **4403** (not allowed: a temporary password has not been changed). Nothing is replayed after a reconnect: call `GET /api/cases` when the feed reopens.
+
+### 2.6 What the rider app can never see
+
+* Any case it is not assigned to, and the list of all cases, other responders (position, status or phone), stats, alerts, reports, the audit log, master data, users.
+* Another vehicle's chat, or a case's chat once it is not assigned to it.
+* Configuration rules (SLA targets, timeouts), other hospitals' beds beyond the read-only hospital list.
+* Known gap: after the bike is released at patient pickup it may still receive `case` messages for that case until closure; it can no longer change anything.
+
+---
+
+## 3. Ambulance app (role `RESPONDER`, vehicle type `AMBULANCE`)
+
+Same account type, same sign-in and token refresh as section 2.1 (the username is the ambulance code, for example `{f['ambulance']}`), same live feed as 2.5,
+same locations as section 0. The endpoints it may call are exactly the rider app's, listed here; the descriptions and examples are in section 2.3.
+
+| Endpoint | Used for |
+|---|---|
+| `POST /api/auth/login` | Sign in (section 2.1) |
+| `POST /api/auth/refresh` | Refresh the token |
+| `GET /api/me` | Who this token is; `responder_id` is the ambulance |
+| `POST /api/me/password` | Change the password |
+| `GET /api/meta` | Status names and the lifecycle |
+| `GET /api/health` | Is the API up |
+| `POST /api/responders/{{responder_id}}/location` | Position, every 5 s while en route |
+| `POST /api/responders/{{responder_id}}/status` | Go on or off shift |
+| `GET /api/responders` | Its own record only |
+| `GET /api/hospitals` | Destination hospital, beds and specialties (read only) |
+| `GET /api/cases` | The case it is on |
+| `GET /api/cases/{{case_id}}` | The full case (patient, vitals, assessment, destination hospital) |
+| `POST /api/cases/{{case_id}}/transition` | Accept, decline, pick up, arrive |
+| `POST /api/cases/{{case_id}}/vitals` | Vitals during transport |
+| `POST /api/cases/{{case_id}}/patient` | Patient details |
+| `POST /api/cases/{{case_id}}/clinical` | Assessment note and needed specialty |
+| `GET /api/cases/{{case_id}}/chat` | Read the case thread |
+| `POST /api/cases/{{case_id}}/chat` | Post to the case thread |
+| `POST /api/cases/{{case_id}}/chat/read` | Mark the thread read |
+
+### 3.1 Order of calls through a case
+
+1. **Start of shift:** as 2.2 step 1.
+2. **Offered a case:** a `case` message with `status` `AMBULANCE_ASSIGNED` and `ambulance_id` equal to your `responder_id` (the case carries `hospital_id` and the hospital's name: that is where you are going):
+
+{x51}
+3. **Accept or decline:** `{{"to": "AMBULANCE_EN_ROUTE"}}` accepts; `{{"to": "AMBULANCE_REQUESTED"}}` declines (the case goes back to dispatch for another ambulance).
+
+{x52}4. **Locations** every 5 seconds from now on.
+
+{x53}5. **Patient on board:** `{{"to": "PATIENT_PICKED_UP"}}`. Vitals during transport with `POST .../vitals`.
+
+{x54}6. **Arrived at the hospital:** `{{"to": "AT_HOSPITAL"}}`. The hospital has been sent a pre-alert; it takes the patient over and records the handover (section 4); dispatch closes the case.
+
+{x55}### 3.2 Errors the ambulance app must handle
+
+Exactly those in 2.4. An ambulance may make only the moves in the `ambulance` rows of the table in 2.3; anything else is `403`.
+
+### 3.3 What the ambulance app can never see
+
+Exactly what 2.6 lists, for the case it is on. Its live feed carries the case from the moment it is assigned.
+
+---
+
+## 4. Hospital portal (reference; not one of the three apps)
+
+A hospital account (`hosp-<id>` in the demo) is bound to one hospital. It reads only cases going to its hospital and answers pre-alerts. These are its endpoints; the three
+apps above never call them.
+
+| Endpoint | Used for |
+|---|---|
+| `POST /api/auth/login`, `POST /api/auth/refresh`, `GET /api/me`, `POST /api/me/password`, `GET /api/meta`, `GET /api/health` | As for the other apps |
+| `GET /api/cases` | The cases routed to this hospital |
+| `GET /api/cases/{{case_id}}` | One such case, in full (it receives the patient) |
+| `POST /api/cases/{{case_id}}/prealert/accept` | Accept the pre-alert (the ambulance is on its way) |
+| `POST /api/cases/{{case_id}}/prealert/decline` | Decline it (`reason`: `NO_BEDS`, `NO_SPECIALIST` or `OTHER`); dispatch picks another hospital |
+| `POST /api/cases/{{case_id}}/transition` | Only `HANDED_OVER`, only for its own cases |
+| `POST /api/cases/{{case_id}}/treatment` | Treatment updates after handover (`UNDER_TREATMENT`, `ADMITTED`, `ICU`, `REFERRED`, `DISCHARGED`) |
+| `POST /api/hospitals/{{hospital_id}}/beds` | The current number of free beds |
+| `GET /api/cases/{{case_id}}/chat`, `POST /api/cases/{{case_id}}/chat`, `POST /api/cases/{{case_id}}/chat/read` | The case thread, while the case is going to this hospital |
+
+{x56}{x57}{x58}{x59}
+Its live feed carries only `chat` messages for cases going to it:
+
+{x60}
+---
+
+## 5. Where the data goes
+
+Everything an app sends is a row in the case's audit trail under the app's own account (`user-app:install-xxxxxxxx`, `bike:B-JAY-2`, `ambulance:AMB-01`, `hospital:hosp-1`), so the dashboard can show who did what and when,
+and the reports (turnaround per stage, SLA, resource use, hospitals, outcomes and feedback) are built from those rows. The recorded run above was case `{case_id}` of this demo database.
+"""
+    return d
+
+
+def write_document(path: Path = DOC_PATH) -> str:
+    text = render(run_script())
+    path.write_text(text, encoding="utf-8", newline="\n")
+    return text

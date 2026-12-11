@@ -38,12 +38,24 @@ class Hub:
         # socket -> (can(permission), token expiry, role name, responder id, hospital id)
         # A client with a responder id is a responder device: it receives only "case" and "chat" messages for the case it is on.
         # A client with a hospital id is a hospital device: only "chat" messages for cases it is the destination of.
-        self.clients: dict[WebSocket, tuple[Callable[[str], bool], datetime, str | None, int | None, int | None]] = {}
+        # A client with a customer actor is a customer-app install: only "case" messages for cases it created, as the customer screen sees them.
+        self.clients: dict[WebSocket, tuple[Callable[[str], bool], datetime, str | None, int | None, int | None, str | None, int | None]] = {}
 
     async def connect(self, ws: WebSocket, can: Callable[[str], bool], expires: datetime, role: str | None = None,
-                      responder_id: int | None = None, hospital_id: int | None = None) -> None:
+                      responder_id: int | None = None, hospital_id: int | None = None, customer_actor: str | None = None,
+                      user_id: int | None = None) -> None:
         await ws.accept()
-        self.clients[ws] = (can, expires, role, responder_id, hospital_id)
+        self.clients[ws] = (can, expires, role, responder_id, hospital_id, customer_actor, user_id)
+
+    async def drop_user(self, user_id: int, code: int) -> None:
+        """Close every open socket of one account (an install an admin has just blocked)."""
+        for ws, client in list(self.clients.items()):
+            if client[6] == user_id:
+                self.clients.pop(ws, None)
+                try:
+                    await ws.close(code=code)
+                except Exception:
+                    pass
 
     def disconnect(self, ws: WebSocket) -> None:
         self.clients.pop(ws, None)
@@ -55,7 +67,7 @@ class Hub:
         needed = MESSAGE_PERMISSION.get(message.get("type"), "*")
         now = datetime.now(timezone.utc)
         dead = []
-        for ws, (can, expires, role, responder_id, hospital_id) in list(self.clients.items()):
+        for ws, (can, expires, role, responder_id, hospital_id, customer_actor, user_id) in list(self.clients.items()):
             if now >= expires:  # the session ended while the socket was open
                 try:
                     await ws.close(code=WS_CLOSE_UNAUTHORIZED)
@@ -65,7 +77,13 @@ class Hub:
                 continue
             payload = data
             kind = message.get("type")
-            if responder_id is not None:  # a responder device: only its own case, in full (it treats the patient), and its chat
+            if customer_actor is not None:  # a customer-app install: its own cases, customer fields only; nothing else, ever
+                case = message.get("case") or {}
+                if kind != "case" or case.get("created_by") != customer_actor:
+                    continue
+                from . import services as svc  # imported here: services does not depend on the hub, and this keeps it that way
+                payload = json.dumps({"type": "case", "case": svc.customer_view(case)}, default=str)
+            elif responder_id is not None:  # a responder device: only its own case, in full (it treats the patient), and its chat
                 if kind == "case":
                     case = message.get("case") or {}
                     if responder_id not in (case.get("bike_id"), case.get("ambulance_id")):

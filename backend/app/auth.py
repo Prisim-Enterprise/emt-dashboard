@@ -4,6 +4,7 @@ No SQL here (that is services.py) and no crypto primitives (that is security.py)
 """
 
 import asyncio
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import cache
@@ -13,6 +14,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from . import config
 from . import services as svc
+from .db import now_iso
 from .permissions import Role, has_permission, permissions_of
 from .security import hash_password, make_token, read_token, verify_password
 from .state_machine import Status
@@ -40,6 +42,7 @@ class User:
     hospital_id: int | None
     actor: str  # what the audit trail records, e.g. "dispatcher:asha" or "bike:B-JAY-1"
     must_change_password: bool = False  # set by an admin reset: only /me and /me/password work until it is changed
+    blocked: bool = False  # a customer-app install an admin has blocked: every call is refused with 403
 
     def can(self, permission: str) -> bool:
         return has_permission(self.role, permission)
@@ -66,7 +69,7 @@ def _to_user(row: dict) -> User:
         actor = f"{_KIND[role]}:{row['username']}"
     return User(
         row["id"], row["username"], row["display_name"], role, row["responder_id"], row["hospital_id"], actor,
-        bool(row["must_change_password"]),
+        bool(row["must_change_password"]), row.get("install_blocked_at") is not None,
     )
 
 
@@ -90,11 +93,18 @@ def user_from_token(token: str | None) -> tuple[User, datetime] | None:
     return _to_user(row), parsed[1]
 
 
+BLOCKED = "This app install has been blocked"
+
+
 async def current_user_any(creds: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> User:
     """The signed-in user, even if they still have to change a temporary password."""
     found = user_from_token(creds.credentials if creds else None)
     if not found:
         raise _unauthorized("Not authenticated" if creds is None else "Invalid or expired token")
+    if found[0].blocked:
+        raise HTTPException(403, BLOCKED)
+    if found[0].role == Role.USER_APP:
+        svc.touch_install(found[0].id)
     return found[0]
 
 
@@ -116,6 +126,7 @@ def require(*permissions: str):
             raise HTTPException(403, "Your role is not allowed to do this")
         return user
 
+    guard.permissions = permissions  # type: ignore[attr-defined]  (read by the API-contract coverage test)
     return guard
 
 
@@ -149,6 +160,8 @@ def is_assigned(user: User, case: dict) -> bool:
 def can_view_case(user: User, case: dict) -> bool:
     if user.can("cases.view"):
         return True
+    if user.can("cases.view_own"):
+        return case["created_by"] == user.actor
     if user.can("cases.view_scoped"):
         if user.role == Role.RESPONDER:
             return is_assigned(user, case)
@@ -266,6 +279,47 @@ async def login(username: str, password: str, ip: str | None) -> dict:
         "must_change_password": bool(user["must_change_password"]),
         "user": _to_user(user).public(),
     }
+
+# ---------------------------------------------------------------- customer-app install registration
+
+_reg_failures: dict[str, list[float]] = {}  # ip -> monotonic times of recent wrong registration keys
+
+
+def reset_registration_throttle() -> None:
+    _reg_failures.clear()
+
+
+async def register_install(registration_key: str, ip: str | None) -> dict:
+    """A customer-app install registers once with the key an admin set and gets its own device token."""
+    now = time.monotonic()
+    where = ip or "?"
+    recent = [t for t in _reg_failures.get(where, []) if now - t < config.REGISTRATION_WINDOW_MIN * 60]
+    _reg_failures[where] = recent
+    if len(recent) >= config.REGISTRATION_FAILS_PER_IP:
+        svc.record_auth_event("app-register", None, False, "REGISTRATION_THROTTLED", ip)
+        wait = max(1, int(config.REGISTRATION_WINDOW_MIN * 60 - (now - recent[0])))
+        raise HTTPException(429, "Too many wrong registration keys. Try again later.", headers={"Retry-After": str(wait)})
+    stored = svc.registration_key_hash()
+    ok = await asyncio.to_thread(verify_password, registration_key, stored or _dummy_hash())
+    if not stored or not ok:
+        recent.append(now)
+        svc.record_auth_event("app-register", None, False, "NO_KEY_SET" if not stored else "BAD_REGISTRATION_KEY", ip)
+        raise HTTPException(403, "Registration is not open" if not stored else "Invalid registration key")
+    row = svc.create_install(now_iso())
+    svc.record_auth_event(row["username"], row["id"], True, "APP_REGISTERED", ip)
+    token, expires = make_token(row["id"], config.INSTALL_TOKEN_TTL_HOURS)
+    return {
+        "install_id": row["id"], "access_token": token, "token_type": "bearer",
+        "expires_at": expires.astimezone(timezone.utc).isoformat(timespec="milliseconds"),
+    }
+
+
+def refresh_token(user: User) -> dict:
+    """A fresh token for a caller whose current one is still valid (an install keeps its long lifetime)."""
+    hours = config.INSTALL_TOKEN_TTL_HOURS if user.role == Role.USER_APP else None
+    token, expires = make_token(user.id, hours)
+    return {"access_token": token, "token_type": "bearer", "expires_at": expires.astimezone(timezone.utc).isoformat(timespec="milliseconds")}
+
 
 PASSWORD_TOO_SHORT = f"The new password must be at least {config.MIN_PASSWORD_LEN} characters"
 
