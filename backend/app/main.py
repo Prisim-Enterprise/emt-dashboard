@@ -20,6 +20,7 @@ from .admin_api import router as admin_router
 from .auth import User, current_user, current_user_any, require
 from .config import CORS_ORIGINS
 from .db import init_db, reset_db
+from .body import Finding, Region
 from .emergency import EMERGENCY_LABEL, EmergencyType
 from .permissions import Role
 from .reports_api import router as reports_router
@@ -127,6 +128,13 @@ class VitalsIn(BaseModel):
     avpu: Literal["A", "V", "P", "U"] | None = None  # Alert, Voice, Pain, Unresponsive
     glucose_mgdl: int | None = Field(default=None, ge=10, le=1000)
     taken_at: datetime | None = None  # when it was measured; default now
+
+
+class BodyMarkIn(BaseModel):
+    """A body area the doctor marks on the patient's figure. Left/right are the patient's own."""
+    region: Region
+    finding: Finding
+    note: str | None = Field(default=None, max_length=300)
 
 
 class GuidanceIn(BaseModel):
@@ -527,6 +535,18 @@ async def guidance(case_id: int, body: GuidanceIn, user: User = Depends(require(
     """A doctor's medical guidance. It shows in the case timeline and is pushed live to everyone watching the case,
     including the responder on it."""
     return await push_case(svc.add_guidance(case_id, user.actor, body.text))
+
+
+@app.post("/api/cases/{case_id}/body-marks")
+async def add_body_mark(case_id: int, body: BodyMarkIn, user: User = Depends(require("body.mark"))):
+    """The doctor marks where the patient is hurt or has the complaint. Pushed live to everyone watching the case."""
+    return await push_case(svc.add_body_mark(case_id, user.actor, body.region.value, body.finding.value, body.note))
+
+
+@app.delete("/api/cases/{case_id}/body-marks/{mark_id}")
+async def remove_body_mark(case_id: int, mark_id: int, user: User = Depends(require("body.mark"))):
+    """Take a mark off the figure (kept on record with who removed it)."""
+    return await push_case(svc.remove_body_mark(case_id, mark_id, user.actor))
 
 
 def _chat_case(user: User, case_id: int, need: str = "r") -> dict:

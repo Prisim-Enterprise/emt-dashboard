@@ -128,6 +128,8 @@ export interface Case {
   /** Newest first. Absent for roles without clinical view. */
   vitals?: Vitals[];
   guidance?: Guidance[];
+  /** Body areas the doctor marked on the patient's figure (clinical view only). */
+  body_marks?: BodyMark[];
   guidance_count?: number;
   outcome?: string | null;
   outcome_note?: string | null;
@@ -223,6 +225,14 @@ export interface ChatMessage {
 export interface ChatThread { messages: ChatMessage[]; last_read_id: number; can_post: boolean }
 
 export interface Guidance { id: number; actor: string; text: string; at: string }
+
+/** Copy of backend/app/body.py: left/right are the patient's own. */
+export type BodyRegion =
+  | "HEAD" | "FACE" | "NECK" | "CHEST_R" | "CHEST_L" | "ABDOMEN_UPPER" | "ABDOMEN_LOWER" | "PELVIS"
+  | "SHOULDER_R" | "SHOULDER_L" | "UPPER_ARM_R" | "UPPER_ARM_L" | "FOREARM_R" | "FOREARM_L" | "HAND_R" | "HAND_L"
+  | "THIGH_R" | "THIGH_L" | "KNEE_R" | "KNEE_L" | "LOWER_LEG_R" | "LOWER_LEG_L" | "FOOT_R" | "FOOT_L" | "UPPER_BACK" | "LOWER_BACK";
+export type BodyFinding = "PAIN" | "BLEEDING" | "WOUND" | "SUSPECTED_FRACTURE" | "BURN" | "SWELLING" | "NUMBNESS_WEAKNESS" | "OTHER";
+export interface BodyMark { id: number; region: BodyRegion; finding: BodyFinding; note: string | null; actor: string; at: string }
 
 export interface PatientInput {
   name?: string | null; age?: number | null; age_approx?: boolean; sex?: "M" | "F" | "OTHER" | null;

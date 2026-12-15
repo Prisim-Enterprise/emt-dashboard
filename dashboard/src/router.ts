@@ -2,12 +2,13 @@ import { useEffect, useState } from "react";
 
 /** Simple hash routing so a reload keeps the view: #/ops, #/admin/hospitals, #/reports/sla, #/audit. */
 export interface Route {
-  view: "ops" | "admin" | "reports" | "audit";
-  page: string; // sub-page for admin and reports, "" otherwise
+  view: "ops" | "admin" | "reports" | "audit" | "case";
+  page: string; // sub-page for admin and reports, the case id for the patient view, "" otherwise
 }
 
 export function parseHash(hash: string): Route {
   const [view, page = ""] = hash.replace(/^#\/?/, "").split("/");
+  if (view === "case" && /^\d+$/.test(page)) return { view: "case", page };
   if (view === "admin") return { view: "admin", page };
   if (view === "reports") return { view: "reports", page };
   if (view === "audit") return { view: "audit", page: "" };

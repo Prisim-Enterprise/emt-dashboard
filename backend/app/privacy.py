@@ -15,7 +15,7 @@ CLINICAL_FIELDS = (
     "assessment_note", "needed_specialty", "needed_specialty_id", "outcome_note", "feedback_comment", "emergency_type",
 )
 # Lists of clinical records, only present on a case's detail.
-CLINICAL_LISTS = ("vitals", "guidance", "treatment_updates")
+CLINICAL_LISTS = ("vitals", "guidance", "treatment_updates", "body_marks")
 
 
 def mask_name(name: str | None) -> str | None:

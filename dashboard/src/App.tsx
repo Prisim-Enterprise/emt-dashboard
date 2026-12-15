@@ -6,6 +6,7 @@ import { AdminView, adminPages } from "./components/admin/AdminView";
 import { AlertBell, AlertToasts, type AlertToast } from "./components/AlertBell";
 import { AuditView } from "./components/AuditView";
 import { OperationsView } from "./components/OperationsView";
+import { PatientView } from "./components/PatientView";
 import { ReportsView } from "./components/ReportsView";
 import { ChangePasswordDialog } from "./components/PasswordScreens";
 import { TopBar, type NavTab } from "./components/TopBar";
@@ -63,6 +64,7 @@ export default function App({ user }: { user: Me }) {
     admin: adminPages(user).length > 0,
     reports: can(user, "reports.view"),
     audit: can(user, "audit.view"),
+    case: can(user, "cases.view") && can(user, "clinical.view"),
   };
   const first = (["ops", "admin", "reports", "audit"] as const).find((v) => allowed[v]);
   const view = allowed[route.view] ? route.view : first;
@@ -73,7 +75,7 @@ export default function App({ user }: { user: Me }) {
   });
 
   const tabs: NavTab[] = [
-    allowed.ops && { key: "ops", label: "Operations", href: href("ops"), active: view === "ops" },
+    allowed.ops && { key: "ops", label: "Operations", href: href("ops"), active: view === "ops" || view === "case" },
     allowed.admin && { key: "admin", label: "Admin", href: href("admin"), active: view === "admin" },
     allowed.reports && { key: "reports", label: "Reports", href: href("reports"), active: view === "reports" },
     allowed.audit && { key: "audit", label: "Audit log", href: href("audit"), active: view === "audit" },
@@ -90,6 +92,7 @@ export default function App({ user }: { user: Me }) {
         <div className="banner warn" role="status">{live.liveError} The page shows what was loaded; reload it to refresh.</div>
       )}
       {view === "ops" && <OperationsView user={user} live={live} notify={notify} selectedId={selectedId} onSelect={setSelectedId} canAck={can(user, "alerts.ack")} onAck={acknowledge} />}
+      {view === "case" && <PatientView key={route.page} user={user} caseId={Number(route.page)} live={live} now={now} onError={notify} />}
       {view === "admin" && <AdminView user={user} page={route.page} refresh={live.configVersion} />}
       {view === "reports" && <ReportsView page={route.page} onOpenCase={openCase} />}
       {view === "audit" && <AuditView onOpenCase={openCase} />}

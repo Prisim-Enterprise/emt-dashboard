@@ -61,6 +61,7 @@ ALL = "*"  # ADMIN holds every permission
 #   guidance.give         POST /cases/{id}/guidance (a doctor's medical guidance)
 #   chat.view             GET /cases/{id}/chat, chat read marker and unread counts, WebSocket "chat" (staff: any case)
 #   chat.post             POST /cases/{id}/chat on an open case
+#   body.mark             POST /cases/{id}/body-marks, DELETE /cases/{id}/body-marks/{mark_id} (the doctor's body figure)
 #   chat.call             POST /cases/{id}/chat/call (log a call made outside the system)
 #   chat.scoped           responder devices (the case they are on) and hospital devices (while they are the destination):
 #                         read and post in that one thread only, per-record rule in auth.chat_access
@@ -84,7 +85,7 @@ PERMISSIONS: dict[Role, frozenset[str]] = {
         "cases.view", "clinical.view", "cases.assign_hospital", "cases.transition.handover_close", "chat.view", "chat.post", "chat.call", "reports.view",
         "ops.view", "hospitals.view", "master.view", "alerts.view", "alerts.ack",
     }),
-    Role.DOCTOR: frozenset({"cases.view", "alerts.view", "clinical.view", "guidance.give", "treatment.update", "chat.view", "chat.post", "chat.call"}),
+    Role.DOCTOR: frozenset({"cases.view", "alerts.view", "clinical.view", "guidance.give", "body.mark", "treatment.update", "chat.view", "chat.post", "chat.call"}),
     Role.AUDITOR: frozenset({"cases.view", "ops.view", "hospitals.view", "master.view", "config.audit_view", "alerts.view", "chat.view", "reports.view", "audit.view"}),
     Role.USER_APP: frozenset({"cases.create", "cases.view_own", "feedback.give", "patient.edit"}),
     Role.RESPONDER: frozenset({

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ROLE_LABEL } from "../auth";
 import type { Me, Stats } from "../types";
+import { BrandMark, Icon, type IconName } from "./icons";
 
 export interface NavTab { key: string; label: string; href: string; active: boolean }
 
@@ -29,11 +30,11 @@ export function TopBar({ user, tabs, connected, liveError, extra, onChangePasswo
   return (
     <header className="topbar">
       <div className="brand">
-        <span className="brand-mark">EMT</span>
+        <span className="brand-logo"><BrandMark /></span>
         <div>
-          <div className="brand-title">Central Dashboard</div>
+          <div className="brand-title">Prisim<b>EMT</b></div>
           <div className={`live ${connected ? "on" : "off"}`}>
-            {connected ? "● Live" : liveError ? "● Live updates unavailable" : "● Reconnecting…"}
+            {connected ? "Live · Bengaluru command" : liveError ? "Live updates unavailable" : "Reconnecting…"}
           </div>
         </div>
       </div>
@@ -42,9 +43,11 @@ export function TopBar({ user, tabs, connected, liveError, extra, onChangePasswo
           <a key={t.key} href={t.href} className={t.active ? "tab on" : "tab"} aria-current={t.active ? "page" : undefined}>{t.label}</a>
         ))}
       </nav>
+      <DatePill />
       {extra && <div className="topbar-extra">{extra}</div>}
       <div className="user-box" ref={box}>
         <button className="user-btn" onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open}>
+          <span className="avatar" aria-hidden>{initials(user.display_name)}</span>
           <div className="user-id">
             <div className="user-name" title={`Signed in as ${user.username}`}>{user.display_name}</div>
             <span className={`role-badge role-${user.role}`}>{ROLE_LABEL[user.role]}</span>
@@ -62,10 +65,34 @@ export function TopBar({ user, tabs, connected, liveError, extra, onChangePasswo
   );
 }
 
-function Kpi({ label, value, tone }: { label: string; value: string | number; tone?: string }) {
+const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("") || "?";
+
+/** Today's date and the time in India, refreshed every half minute. */
+function DatePill() {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(new Date()), 30_000);
+    return () => window.clearInterval(t);
+  }, []);
+  const tz = { timeZone: "Asia/Kolkata" } as const;
+  return (
+    <div className="date-pill" aria-label="Date and time (IST)">
+      <span className="ico"><Icon name="calendar" size={15} /></span>
+      <div>
+        <div className="d1">{now.toLocaleDateString("en-IN", { ...tz, weekday: "long" })}</div>
+        <div className="d2">{now.toLocaleDateString("en-IN", { ...tz, day: "numeric", month: "short" })} · {now.toLocaleTimeString("en-IN", { ...tz, hour: "2-digit", minute: "2-digit" })}</div>
+      </div>
+    </div>
+  );
+}
+
+function Kpi({ label, value, tone, icon }: { label: string; value: string | number; tone?: string; icon: IconName }) {
   return (
     <div className={`kpi ${tone ?? ""}`}>
-      <div className="kpi-value">{value}</div>
+      <div className="kpi-top">
+        <div className="kpi-value">{value}</div>
+        <span className="kpi-ico" aria-hidden><Icon name={icon} size={15} /></span>
+      </div>
       <div className="kpi-label">{label}</div>
     </div>
   );
@@ -79,16 +106,16 @@ export function KpiBar({ stats, onNewCall }: { stats: Stats | null; onNewCall?: 
     <div className="kpibar">
       {s ? (
         <div className="kpis">
-          <Kpi label="Needs action" value={s.needs_dispatcher} tone={s.needs_dispatcher ? "warn" : ""} />
-          <Kpi label="Responding" value={s.buckets.responding} />
-          <Kpi label="On scene" value={s.buckets.on_scene} />
-          <Kpi label="To hospital" value={s.buckets.in_transit} />
-          <Kpi label="At hospital" value={s.buckets.at_hospital} />
-          <Kpi label="SLA breaches" value={s.sla_breaches_active} tone={s.sla_breaches_active ? "bad" : "good"} />
-          <Kpi label="Bikes free" value={`${s.bikes.AVAILABLE}/${s.bikes.AVAILABLE + s.bikes.BUSY + s.bikes.OFFLINE}`} tone={s.coverage_gaps.length ? "warn" : ""} />
-          <Kpi label="Ambulances free" value={`${s.ambulances.AVAILABLE}/${s.ambulances.AVAILABLE + s.ambulances.BUSY + s.ambulances.OFFLINE}`} />
-          <Kpi label="Closed today" value={s.closed_today} />
-          <Kpi label="Avg to scene" value={s.avg_on_scene_min_today != null ? `${s.avg_on_scene_min_today}m` : "–"} />
+          <Kpi icon="alert" label="Needs action" value={s.needs_dispatcher} tone={s.needs_dispatcher ? "warn" : ""} />
+          <Kpi icon="bike" label="Responding" value={s.buckets.responding} />
+          <Kpi icon="scene" label="On scene" value={s.buckets.on_scene} />
+          <Kpi icon="ambulance" label="To hospital" value={s.buckets.in_transit} />
+          <Kpi icon="hospital" label="At hospital" value={s.buckets.at_hospital} />
+          <Kpi icon="clock" label="SLA breaches" value={s.sla_breaches_active} tone={s.sla_breaches_active ? "bad" : "good"} />
+          <Kpi icon="bike" label="Bikes free" value={`${s.bikes.AVAILABLE}/${s.bikes.AVAILABLE + s.bikes.BUSY + s.bikes.OFFLINE}`} tone={s.coverage_gaps.length ? "warn" : ""} />
+          <Kpi icon="ambulance" label="Ambulances free" value={`${s.ambulances.AVAILABLE}/${s.ambulances.AVAILABLE + s.ambulances.BUSY + s.ambulances.OFFLINE}`} />
+          <Kpi icon="check" label="Closed today" value={s.closed_today} />
+          <Kpi icon="pulse" label="Avg to scene" value={s.avg_on_scene_min_today != null ? `${s.avg_on_scene_min_today}m` : "–"} />
         </div>
       ) : (
         <div className="kpis" />

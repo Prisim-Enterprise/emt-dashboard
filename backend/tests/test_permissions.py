@@ -71,6 +71,8 @@ ROWS = [
     Row("POST patient", "BIKE_ON_SCENE", "POST", lambda x: f"/api/cases/{x['case']}/patient", {"name": "Demo Patient"}, {R.ADMIN, R.DISPATCH}),
     Row("POST vitals", "BIKE_ON_SCENE", "POST", lambda x: f"/api/cases/{x['case']}/vitals", {"pulse": 80}, {R.ADMIN}),
     Row("POST guidance", "BIKE_ON_SCENE", "POST", lambda x: f"/api/cases/{x['case']}/guidance", {"text": "Keep the airway open"}, {R.ADMIN, R.DOCTOR}),
+    Row("POST body-marks", "BIKE_ON_SCENE", "POST", lambda x: f"/api/cases/{x['case']}/body-marks",
+        {"region": "CHEST_L", "finding": "PAIN"}, {R.ADMIN, R.DOCTOR}),  # DELETE: see test_body_marks.py
     Row("GET history", "NEW", "GET", lambda x: f"/api/cases/{x['case']}/history", None, {R.ADMIN, R.DISPATCH, R.OPERATIONS, R.DOCTOR}),
     Row("GET chat", "BIKE_ON_SCENE", "GET", lambda x: f"/api/cases/{x['case']}/chat", None, STAFF_READERS),
     Row("POST chat", "BIKE_ON_SCENE", "POST", lambda x: f"/api/cases/{x['case']}/chat", {"text": "hello"}, {R.ADMIN, R.DISPATCH, R.OPERATIONS, R.DOCTOR}),

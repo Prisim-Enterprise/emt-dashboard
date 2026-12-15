@@ -1,0 +1,48 @@
+/** Small stroke icons drawn for this dashboard (24×24, currentColor). */
+const P = {
+  sos: "M12 3a6 6 0 0 0-6 6v4l-2 3h16l-2-3V9a6 6 0 0 0-6-6zM10 19a2 2 0 0 0 4 0",
+  triage: "M9 4h6v3H9zM7 5H5v16h14V5h-2M9 12h6M9 16h4",
+  bike: "M5.5 17.5a3 3 0 1 0 0-.01M18.5 17.5a3 3 0 1 0 0-.01M5.5 17.5 9 10h5l4.5 7.5M12 10l2-4h3M9 10l3 7.5",
+  scene: "M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21zM12 7v5M9.5 9.5h5",
+  ambulance: "M3 16V8h10v8M13 11h4l3 3v2h-7M6.5 18.5a1.8 1.8 0 1 0 0-.01M16.5 18.5a1.8 1.8 0 1 0 0-.01M8 10v4M6 12h4",
+  hospital: "M4 21V7l8-4 8 4v14M9 21v-5h6v5M12 8v5M9.5 10.5h5",
+  check: "M5 12.5 10 17 19 7",
+  heart: "M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z",
+  lungs: "M12 4v8M12 10c-1.5 1.5-3 1.5-3 1.5M12 10c1.5 1.5 3 1.5 3 1.5M8.5 8C6 8 4 13 4 17c0 2 1.5 3 3 2.5l3-1V11M15.5 8C18 8 20 13 20 17c0 2-1.5 3-3 2.5l-3-1V11",
+  drop: "M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z",
+  thermo: "M10 14V5a2 2 0 0 1 4 0v9a4 4 0 1 1-4 0zM12 9v7",
+  brain: "M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 3 3h0V4zM15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-3 3V4",
+  wind: "M3 9h11a3 3 0 1 0-3-3M3 15h15a3 3 0 1 1-3 3M3 12h7",
+  calendar: "M4 6h16v15H4zM4 10h16M8 3v4M16 3v4",
+  user: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c1.5-4 4.5-6 8-6s6.5 2 8 6",
+  front: "M12 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM7 21v-8l-2-3 3-1h8l3 1-2 3v8",
+  rotate: "M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5",
+  close: "M6 6l12 12M18 6 6 18",
+  back: "M15 5l-7 7 7 7",
+  clock: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2",
+  alert: "M12 3 2 20h20L12 3zM12 10v4M12 17v.01",
+  plus: "M12 5v14M5 12h14",
+  shield: "M12 3 5 6v5c0 5 3 8.5 7 10 4-1.5 7-5 7-10V6l-7-3z",
+  pulse: "M3 12h4l2-5 4 10 2-5h6",
+};
+
+export type IconName = keyof typeof P;
+
+export function Icon({ name, size = 18, stroke = 1.8, className }: { name: IconName; size?: number; stroke?: number; className?: string }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={stroke}
+      strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d={P[name]} />
+    </svg>
+  );
+}
+
+/** The Prisim EMT mark: a cross with a pulse line through it. */
+export function BrandMark({ size = 22 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z" fill="white" />
+      <path d="M4 12.5h4l1.5-3 3 6 1.8-3.5H20" fill="none" stroke="#1fae5b" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
