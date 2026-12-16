@@ -5,6 +5,22 @@ from pathlib import Path
 
 DB_PATH = Path(os.environ.get("EMT_DB_PATH", Path(__file__).resolve().parent.parent / "emt.db"))
 
+# Hosting: set DATABASE_URL (the Supabase connection pooler string) to use PostgreSQL instead of the SQLite file.
+# Never put it in a file or in git: it carries the database password.
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+PG_SCHEMA = os.environ.get("EMT_PG_SCHEMA", "").strip() or None  # tests only: a throwaway schema (needs the session-mode port 5432)
+
+# Live updates when hosted: Supabase Realtime Broadcast on private channels (see realtime.py and docs/HOSTING.md).
+# The secret key publishes from the server and must never reach a browser. Without both, live updates use the in-process WebSocket hub.
+SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip()
+SUPABASE_SECRET_KEY = os.environ.get("SUPABASE_SECRET_KEY", "").strip()
+# Our own login signs the short-lived Realtime token with this ES256 private key (a JWK as JSON); Supabase holds the public half.
+REALTIME_JWT_PRIVATE_JWK = os.environ.get("REALTIME_JWT_PRIVATE_JWK", "").strip()
+REALTIME_TOKEN_TTL_SEC = 300  # revoking someone's access takes effect within this time (README, "Hosting")
+
+# The hosted escalation endpoint (POST /api/internal/escalate) accepts only this secret in the X-Escalation-Secret header.
+ESCALATION_SECRET = os.environ.get("EMT_ESCALATION_SECRET", "").strip()
+
 # DEFAULTS. These only seed the database (sla_rules / settings tables) the first time it is created;
 # after that the rules are edited through the admin API and read from the database.
 # SLA targets in minutes. Placeholders: confirm the real numbers with operations.
@@ -26,7 +42,6 @@ SPEED_KMH = {"BIKE": 25.0, "AMBULANCE": 30.0}
 # A responder with no GPS ping for this long is shown as stale.
 STALE_LOCATION_SEC = 60
 
-CORS_ORIGINS = os.environ.get("EMT_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
 
 # ---------------------------------------------------------------- environment and auth
 
@@ -39,11 +54,68 @@ def is_dev() -> bool:
     return ENV == "dev"
 
 
+# Browsers may call the API only from these origins. Dev defaults to the local dashboard; production has no default:
+# set EMT_CORS_ORIGINS to the dashboard's own https address (comma-separated for more than one).
+_cors_default = "http://localhost:5173,http://127.0.0.1:5173" if is_dev() else ""
+CORS_ORIGINS = [o.strip() for o in os.environ.get("EMT_CORS_ORIGINS", _cors_default).split(",") if o.strip()]
+
+
+def validate_production() -> None:
+    """Refuse to start a production server that is misconfigured: no wildcard or plain-http origin, a database that is not a local
+    file on a read-only host. Called at start-up; the message names the setting, never a value."""
+    if is_dev():
+        return
+    if not CORS_ORIGINS:
+        raise RuntimeError("EMT_CORS_ORIGINS is not set: give the dashboard's https address")
+    for origin in CORS_ORIGINS:
+        if origin == "*" or not origin.startswith("https://"):
+            raise RuntimeError("EMT_CORS_ORIGINS must list https:// origins only (no wildcard)")
+    if os.environ.get("VERCEL") and not DATABASE_URL:
+        raise RuntimeError("DATABASE_URL is not set: a hosted server cannot use the SQLite file")
+
+
 JWT_SECRET_FILE = Path(__file__).resolve().parent.parent / ".jwt_secret"  # dev only; git-ignored
 TOKEN_TTL_HOURS = 12
 
 # How often the escalation loop runs (seconds). 0 turns it off (tests drive it by hand).
 ESCALATION_INTERVAL_SEC = float(os.environ.get("EMT_ESCALATION_INTERVAL_SEC", 5))
+
+# Database time limits, in seconds. PLACEHOLDERS until real hosted traffic shows what is sensible (like the SLA numbers).
+# They must stay in this order, or a slower limit hides a faster one; validate_db_limits() checks it at start-up:
+#   lock wait < statement limit < socket timeout;  idle-in-transaction limit > lock wait;  request deadline >= statement limit.
+# Each can be overridden with the environment variable of the same name with an EMT_ prefix (EMT_PG_LOCK_WAIT_SEC ...).
+PG_LOCK_WAIT_SEC = float(os.environ.get("EMT_PG_LOCK_WAIT_SEC", 10))                  # waiting for the write lock, then "busy, try again"
+PG_STATEMENT_TIMEOUT_SEC = float(os.environ.get("EMT_PG_STATEMENT_TIMEOUT_SEC", 15))  # the server stops one statement of a write transaction
+PG_SOCKET_TIMEOUT_SEC = float(os.environ.get("EMT_PG_SOCKET_TIMEOUT_SEC", 30))        # connecting, and each wait for the server's answer
+PG_IDLE_IN_TX_SEC = float(os.environ.get("EMT_PG_IDLE_IN_TX_SEC", 20))                # the server ends a transaction whose client went quiet (frees its write lock)
+PG_REQUEST_DEADLINE_SEC = float(os.environ.get("EMT_PG_REQUEST_DEADLINE_SEC", 25))    # all database work of one request; then it is rolled back
+PG_PASS_LOCK_IDLE_SEC = float(os.environ.get("EMT_PG_PASS_LOCK_IDLE_SEC", 120))       # the escalation pass's own lock connection may idle this long
+PG_PASS_DEADLINE_SEC = float(os.environ.get("EMT_PG_PASS_DEADLINE_SEC", 90))          # one escalation pass stops itself after this (it must end before its lock idles out)
+PG_DEV_RESET_DEADLINE_SEC = float(os.environ.get("EMT_PG_DEV_RESET_DEADLINE_SEC", 180))  # development only: re-seeding a real database row by row is slow
+
+
+def validate_db_limits() -> None:
+    """Refuse to start when the database time limits contradict each other. The message names the settings and their values."""
+    limits = {
+        "PG_LOCK_WAIT_SEC": PG_LOCK_WAIT_SEC, "PG_STATEMENT_TIMEOUT_SEC": PG_STATEMENT_TIMEOUT_SEC,
+        "PG_SOCKET_TIMEOUT_SEC": PG_SOCKET_TIMEOUT_SEC, "PG_IDLE_IN_TX_SEC": PG_IDLE_IN_TX_SEC,
+        "PG_REQUEST_DEADLINE_SEC": PG_REQUEST_DEADLINE_SEC, "PG_PASS_LOCK_IDLE_SEC": PG_PASS_LOCK_IDLE_SEC,
+        "PG_PASS_DEADLINE_SEC": PG_PASS_DEADLINE_SEC, "PG_DEV_RESET_DEADLINE_SEC": PG_DEV_RESET_DEADLINE_SEC,
+    }
+    for name, value in limits.items():
+        if value <= 0:
+            raise RuntimeError(f"{name} must be above zero (it is {value:g})")
+    ordered = [
+        ("PG_LOCK_WAIT_SEC", "<", "PG_STATEMENT_TIMEOUT_SEC"), ("PG_STATEMENT_TIMEOUT_SEC", "<", "PG_SOCKET_TIMEOUT_SEC"),
+        ("PG_LOCK_WAIT_SEC", "<", "PG_IDLE_IN_TX_SEC"), ("PG_STATEMENT_TIMEOUT_SEC", "<=", "PG_REQUEST_DEADLINE_SEC"),
+        ("PG_IDLE_IN_TX_SEC", "<", "PG_PASS_LOCK_IDLE_SEC"), ("PG_REQUEST_DEADLINE_SEC", "<=", "PG_PASS_DEADLINE_SEC"),
+        ("PG_PASS_DEADLINE_SEC", "<", "PG_PASS_LOCK_IDLE_SEC"), ("PG_REQUEST_DEADLINE_SEC", "<=", "PG_DEV_RESET_DEADLINE_SEC"),
+    ]
+    for low, op, high in ordered:
+        a, b = limits[low], limits[high]
+        if not (a < b if op == "<" else a <= b):
+            raise RuntimeError(f"{low} ({a:g} s) must be {'below' if op == '<' else 'at most'} {high} ({b:g} s)")
+
 
 MIN_PASSWORD_LEN = 12  # new passwords (CLI, password change)
 USERNAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]{2,79}$"

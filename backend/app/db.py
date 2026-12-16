@@ -9,7 +9,7 @@ import random
 import sqlite3
 from datetime import datetime, timezone
 
-from . import config, emergency
+from . import config, emergency, pg
 from .config import DB_PATH
 from .permissions import Role
 from .security import hash_password
@@ -300,6 +300,8 @@ CREATE TABLE IF NOT EXISTS responder_assignments (
 );
 CREATE INDEX IF NOT EXISTS ix_assign_responder ON responder_assignments(responder_id, started_at);
 CREATE INDEX IF NOT EXISTS ix_assign_case ON responder_assignments(case_id);
+-- A responder is on one case at a time, whatever the application does.
+CREATE UNIQUE INDEX IF NOT EXISTS ux_assign_open ON responder_assignments(responder_id) WHERE ended_at IS NULL;
 -- Spells when an area had fewer available bikes than the minimum, recorded by the escalation pass (so at its interval),
 -- from the day this table was added. ended_at is NULL while the gap is still open.
 CREATE TABLE IF NOT EXISTS coverage_gaps (
@@ -375,6 +377,8 @@ CREATE TABLE IF NOT EXISTS auth_events (
     ip TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_auth_events_at ON auth_events(at);
+-- The registration limit counts wrong keys per address in a time window; every instance reads this same log.
+CREATE INDEX IF NOT EXISTS ix_auth_events_ip_at ON auth_events(ip, at);
 -- One customer-app install = one USER_APP account (no password) plus this row. Nothing about the phone is stored.
 CREATE TABLE IF NOT EXISTS app_installs (
     user_id INTEGER PRIMARY KEY REFERENCES users(id),
@@ -462,36 +466,146 @@ def parse_iso(value: str) -> datetime:
     return datetime.fromisoformat(value)
 
 
-_conn: sqlite3.Connection | None = None
+_conn = None  # sqlite3.Connection, or pg.PgConnection when DATABASE_URL is set
 
 
-def conn() -> sqlite3.Connection:
-    """One shared connection. All DB work runs on the server's event-loop thread."""
+def is_postgres() -> bool:
+    """True when the app talks to PostgreSQL (hosting). Without DATABASE_URL it uses the SQLite file (local development, tests)."""
+    return bool(config.DATABASE_URL)
+
+
+def conn():
+    """One shared connection. All DB work runs on the server's event-loop thread (or, hosted, one request at a time per
+    function instance). Both kinds offer execute(sql, args) with `?` placeholders and rows readable by name."""
     global _conn
     if _conn is None:
-        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-        _conn = sqlite3.connect(DB_PATH, check_same_thread=False, isolation_level=None)
-        _conn.row_factory = sqlite3.Row
-        _conn.execute("PRAGMA foreign_keys = ON")
-        _conn.execute("PRAGMA journal_mode = WAL")
+        if is_postgres():
+            # The adapter needs to know which tables return an id and which column each case-insensitive index protects.
+            # Translating the schema is what records that, so do it for every process, not only the one that runs the DDL
+            # (on an existing database, and so on almost every serverless instance, the DDL is skipped).
+            pg.translate_schema(SCHEMA + AUTH_SCHEMA)
+            _conn = pg.PgConnection(config.DATABASE_URL, config.PG_SCHEMA)
+        else:
+            DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+            _conn = sqlite3.connect(DB_PATH, check_same_thread=False, isolation_level=None)
+            _conn.row_factory = sqlite3.Row
+            _conn.execute("PRAGMA foreign_keys = ON")
+            _conn.execute("PRAGMA journal_mode = WAL")
     return _conn
+
+
+_lock_conn = None
+
+
+def lock_conn():
+    """A second PostgreSQL connection that only holds the escalation lock (services.exclusive): the pass commits its work in
+    short transactions on conn(), and the lock has to outlive them."""
+    global _lock_conn
+    if _lock_conn is None:
+        _lock_conn = pg.PgConnection(config.DATABASE_URL, config.PG_SCHEMA)
+    return _lock_conn
+
+
+# Bump when SCHEMA / AUTH_SCHEMA / migrate() change. A PostgreSQL database that already carries this version skips the DDL at
+# start-up (a serverless function cold-starts often, and 60 CREATE statements per start is wasted work and a race).
+SCHEMA_VERSION = "2"
+_PG_LOCK = 7_243_001  # advisory-lock key that serialises schema creation between instances starting at the same time
+
+
+def _pg_schema_current(c) -> bool:
+    if c.execute("SELECT to_regclass('app_config') IS NOT NULL AS ok").fetchone()["ok"] is False:
+        return False
+    row = c.execute("SELECT value FROM app_config WHERE key = 'schema_version'").fetchone()
+    return bool(row) and row["value"] == SCHEMA_VERSION
+
+
+def _create_pg_schema(c) -> None:
+    c.execute("BEGIN")
+    try:
+        c.execute("SELECT pg_advisory_xact_lock(?)", (_PG_LOCK,))  # released at COMMIT; a second instance waits here, then finds the work done
+        c.executescript(pg.translate_schema(SCHEMA + AUTH_SCHEMA))
+        c.execute("COMMIT")
+    except BaseException:
+        c.execute("ROLLBACK")
+        raise
+    migrate(c)
+    c.execute(
+        "INSERT INTO app_config (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (SCHEMA_VERSION,),
+    )
 
 
 def init_db(seed: bool = True) -> None:
     c = conn()
-    c.executescript(SCHEMA)
-    c.executescript(AUTH_SCHEMA)
-    migrate(c)
-    if seed and c.execute("SELECT COUNT(*) FROM areas").fetchone()[0] == 0:
-        _seed(c)
-    seed_rules(c)
-    # Demo accounts exist only in dev. Outside dev the users table starts empty.
-    if seed and config.is_dev() and c.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
-        _seed_users(c)
+    if is_postgres():
+        if not _pg_schema_current(c):
+            _create_pg_schema(c)
+    else:
+        c.executescript(SCHEMA)
+        c.executescript(AUTH_SCHEMA)
+        migrate(c)
+    try:
+        if seed and c.execute("SELECT COUNT(*) FROM areas").fetchone()[0] == 0:
+            _seed(c)
+        seed_rules(c)
+        # Demo accounts exist only in dev. Outside dev the users table starts empty.
+        if seed and config.is_dev() and c.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
+            _seed_users(c)
+    except BaseException:
+        if c.in_transaction:  # the connection is shared: a seeding transaction must not stay open behind an error
+            c.execute("ROLLBACK")
+        raise
+
+
+_RESET_TABLES = (
+    "install_sos", "app_installs", "app_config", "case_duplicate_links", "hospital_prealerts", "responder_assignments",
+    "coverage_gaps", "chat_reads", "case_messages", "case_vitals", "case_guidance", "treatment_updates", "alerts",
+    "case_tried_responders", "case_events", "users", "responders", "cases", "doctors", "hospital_specialties", "hospitals",
+    "specialties", "ambulance_partners", "wards", "areas", "divisions", "sla_rules", "priority_rules", "settings",
+    "alert_settings", "config_audit",
+)
+
+
+def _restore_script(tpl: str) -> str:
+    """One multi-statement script (a single round trip, a single transaction): empty the tables, copy the seeded rows back
+    parents first (the responders -> cases foreign key is deferred), and move each identity counter past the copied ids."""
+    parts = ["TRUNCATE TABLE " + ", ".join(_RESET_TABLES) + " RESTART IDENTITY CASCADE"]
+    parts += [f'INSERT INTO {t} SELECT * FROM "{tpl}".{t}' for t in reversed(_RESET_TABLES)]
+    parts += [
+        f"SELECT setval(pg_get_serial_sequence('{t}', 'id'), COALESCE((SELECT MAX(id) FROM {t}), 0) + 1, false)"
+        for t in _RESET_TABLES if t in pg.ID_TABLES
+    ]
+    # The seed stamps these with "now". The copy keeps the time it was taken, so a test late in a run would find every
+    # bed count and GPS position minutes old.
+    now = now_iso()
+    parts += [
+        f"UPDATE {t} SET {col} = '{now}' WHERE {col} IS NOT NULL"
+        for t, col in (("hospitals", "beds_updated_at"), ("responders", "last_seen"), ("users", "created_at"))
+    ]
+    return "; ".join(parts)
 
 
 def reset_db() -> None:
     c = conn()
+    if is_postgres():
+        # Dev and tests only (the endpoint needs EMT_ENV=dev). Emptying the tables keeps the schema, its RLS and its triggers.
+        if not config.is_dev():
+            raise RuntimeError("reset_db is for development and tests only")
+        tpl = f"{config.PG_SCHEMA}_tpl" if config.PG_SCHEMA else None
+        if tpl and c.execute("SELECT to_regnamespace(?) IS NOT NULL AS ok", (tpl,)).fetchone()["ok"]:
+            # Tests: restore the seeded rows from the copy taken on the first reset, in ONE round trip (seeding row by row
+            # over a network takes about 20 s per test).
+            c.execute(_restore_script(tpl))
+            return
+        c.execute("TRUNCATE TABLE " + ", ".join(_RESET_TABLES) + " RESTART IDENTITY CASCADE")
+        c.execute(
+            "INSERT INTO app_config (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (SCHEMA_VERSION,),
+        )
+        init_db(seed=True)
+        if tpl:  # a throwaway test schema: keep a copy of the seeded state for the next reset
+            c.execute(f'CREATE SCHEMA "{tpl}"; ' + "; ".join(f'CREATE TABLE "{tpl}".{t} AS TABLE {t}' for t in _RESET_TABLES))
+        return
     # responders and cases reference each other, so drop with FK checks off.
     # auth_events is kept: the login log is an audit trail, not demo data. config_audit is cleared because it
     # describes the demo rows being wiped, and their ids restart from 1 (dev only; production has no reset).
@@ -510,11 +624,14 @@ def reset_db() -> None:
 
 # ---------------------------------------------------------------- migration of databases made by earlier versions
 
-def _columns(c: sqlite3.Connection, table: str) -> set[str]:
+def _columns(c, table: str) -> set[str]:
+    if is_postgres():
+        rows = c.execute("SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ?", (table,))
+        return {r[0] for r in rows.fetchall()}
     return {r[1] for r in c.execute(f"PRAGMA table_info({table})").fetchall()}
 
 
-def _add_column(c: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+def _add_column(c, table: str, column: str, ddl: str) -> None:
     if column not in _columns(c, table):
         c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
@@ -539,9 +656,9 @@ def migrate(c: sqlite3.Connection) -> None:
         if "specialties" in _columns(c, "hospitals"):
             for h in c.execute("SELECT id, specialties FROM hospitals").fetchall():
                 for name in {n.strip() for n in (h["specialties"] or "").split(",") if n.strip()}:
-                    c.execute("INSERT OR IGNORE INTO specialties (name) VALUES (?)", (name,))
+                    c.execute("INSERT INTO specialties (name) VALUES (?) ON CONFLICT DO NOTHING", (name,))
                     sid = c.execute("SELECT id FROM specialties WHERE name = ?", (name,)).fetchone()[0]
-                    c.execute("INSERT OR IGNORE INTO hospital_specialties (hospital_id, specialty_id) VALUES (?, ?)", (h["id"], sid))
+                    c.execute("INSERT INTO hospital_specialties (hospital_id, specialty_id) VALUES (?, ?) ON CONFLICT DO NOTHING", (h["id"], sid))
             c.execute("ALTER TABLE hospitals DROP COLUMN specialties")
 
         _add_column(c, "responders", "registration_no", "TEXT")
@@ -574,8 +691,8 @@ def migrate(c: sqlite3.Connection) -> None:
         if old:
             for t in ("SLA_ASSIGN_BREACH", "SLA_ON_SCENE_BREACH"):
                 c.execute(
-                    "INSERT OR IGNORE INTO alert_settings (alert_type, enabled, roles, escalate_after_minutes, escalate_to_roles) "
-                    "VALUES (?, ?, ?, ?, ?)",
+                    "INSERT INTO alert_settings (alert_type, enabled, roles, escalate_after_minutes, escalate_to_roles) "
+                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
                     (t, old["enabled"], old["roles"], old["escalate_after_minutes"], old["escalate_to_roles"]),
                 )
             c.execute("DELETE FROM alert_settings WHERE alert_type = 'SLA_BREACH'")
@@ -613,11 +730,11 @@ def seed_rules(c: sqlite3.Connection) -> None:
     c.execute("BEGIN")
     for priority in ("CRITICAL", "HIGH", "NORMAL"):
         c.execute(
-            "INSERT OR IGNORE INTO sla_rules (priority, assign_min, on_scene_min) VALUES (?, ?, ?)",
+            "INSERT INTO sla_rules (priority, assign_min, on_scene_min) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
             (priority, config.SLA_ASSIGN_MIN, config.SLA_ON_SCENE_MIN),
         )
     for etype, priority in emergency.DEFAULT_PRIORITY.items():
-        c.execute("INSERT OR IGNORE INTO priority_rules (emergency_type, priority) VALUES (?, ?)", (etype, priority))
+        c.execute("INSERT INTO priority_rules (emergency_type, priority) VALUES (?, ?) ON CONFLICT DO NOTHING", (etype, priority))
     for key, value in (
         ("accept_timeout_sec", config.ACCEPT_TIMEOUT_SEC),
         ("min_bikes_per_area", config.MIN_BIKES_PER_AREA),
@@ -630,11 +747,11 @@ def seed_rules(c: sqlite3.Connection) -> None:
         ("max_sos_per_hour_per_install", config.MAX_SOS_PER_HOUR_PER_INSTALL),  # beyond this the SOS is still created, but flagged (placeholder)
         ("shift1_start_hour", 6), ("shift2_start_hour", 14), ("shift3_start_hour", 22),  # report shifts, IST hours (placeholder: 06-14, 14-22, 22-06)
     ):
-        c.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (key, value))
+        c.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT DO NOTHING", (key, value))
     for alert_type, roles in ALERT_DEFAULTS.items():
         c.execute(
-            "INSERT OR IGNORE INTO alert_settings (alert_type, enabled, roles, escalate_after_minutes, escalate_to_roles) "
-            "VALUES (?, 1, ?, ?, ?)",
+            "INSERT INTO alert_settings (alert_type, enabled, roles, escalate_after_minutes, escalate_to_roles) "
+            "VALUES (?, 1, ?, ?, ?) ON CONFLICT DO NOTHING",
             (alert_type, json.dumps(roles), ESCALATE_AFTER_MIN, json.dumps(ESCALATE_TO)),
         )
     c.execute("COMMIT")
@@ -715,5 +832,5 @@ def _seed_users(c: sqlite3.Connection) -> None:
     c.execute("BEGIN")
     for username, display, role, rid, hid in rows:
         c.execute(sql, (username, display, hash_password(config.DEV_PASSWORD), role.value, rid, hid, ts))
-    c.execute("INSERT OR IGNORE INTO app_config (key, value) VALUES ('registration_key_hash', ?)", (hash_password(config.DEV_APP_KEY),))  # dev only
+    c.execute("INSERT INTO app_config (key, value) VALUES ('registration_key_hash', ?) ON CONFLICT DO NOTHING", (hash_password(config.DEV_APP_KEY),))  # dev only
     c.execute("COMMIT")

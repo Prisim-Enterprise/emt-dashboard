@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import { can, getToken, logout } from "./auth";
+import { can, logout } from "./auth";
+import { openLive, type LiveLink } from "./live";
 import type { AlertItem, Area, Case, ChatMessage, Hospital, Me, Responder, Stats } from "./types";
 
 type Msg =
@@ -39,12 +40,9 @@ export interface Live {
 
 const byId = <T extends { id: number }>(xs: T[]) => new Map(xs.map((x) => [x.id, x]));
 
-// Close codes sent by the backend (backend/app/realtime.py).
-const WS_UNAUTHORIZED = 4401;
-const WS_FORBIDDEN = 4403;
-
 /**
- * Loads what this user may see, then keeps it current from the /ws push channel. Reconnects with backoff.
+ * Loads what this user may see, then keeps it current from the push channel (live.ts: the API WebSocket locally, Supabase
+ * Realtime when hosted). Reconnects with backoff.
  * It only asks for data the user's permissions cover, so a role with less access never triggers a 403.
  */
 export type AlertHandler = (event: "created" | "updated" | "resolved", alert: AlertItem, previous?: AlertItem) => void;
@@ -97,35 +95,34 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
   }, [seeCases, seeOps, seeHospitals, seeAlerts, seeChat]);
 
   useEffect(() => {
-    let ws: WebSocket | null = null;
+    let link: LiveLink | null = null;
     let retry = 0;
     let stopped = false;
     let timer: number | undefined;
 
     const connect = () => {
-      const proto = location.protocol === "https:" ? "wss" : "ws";
-      ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(getToken() ?? "")}`);
-      ws.onopen = () => {
+      link = openLive({
+       onOpen: () => {
         retry = 0;
         setConnected(true);
         setLiveError(null);
         loadAll().catch(() => undefined); // catch up on anything missed while disconnected (a 401 logs out via api.ts)
-      };
-      ws.onclose = (ev) => {
+       },
+       onClose: (reason) => {
         setConnected(false);
         if (stopped) return;
-        if (ev.code === WS_UNAUTHORIZED) {
+        if (reason === "unauthorized") {
           stopped = true;
           logout("Your session has ended or expired. Please sign in again.");
-        } else if (ev.code === WS_FORBIDDEN) {
+        } else if (reason === "forbidden") {
           stopped = true; // retrying can't help: this role may not use the live feed
           setLiveError("Live updates are not available for your account.");
         } else {
           timer = window.setTimeout(connect, Math.min(1000 * 2 ** retry++, 10000));
         }
-      };
-      ws.onmessage = (ev) => {
-        const msg = JSON.parse(ev.data) as Msg;
+       },
+       onMessage: (data) => {
+        const msg = JSON.parse(data) as Msg;
         if (msg.type === "case") {
           setCases((prev) => {
             const next = new Map(prev);
@@ -177,7 +174,8 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
         } else if (msg.type === "reset") {
           loadAll().catch(() => undefined);
         }
-      };
+       },
+      });
     };
     connect();
     return () => {
@@ -185,7 +183,7 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
       window.clearTimeout(timer);
       window.clearTimeout(areasTimer.current);
       window.clearTimeout(configTimer.current);
-      ws?.close();
+      link?.close();
     };
   }, [loadAll, seeOps, seeHospitals, userActor]);
 

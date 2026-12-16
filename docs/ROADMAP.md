@@ -63,7 +63,7 @@ Build in milestone order; each numbered item is roughly one feature branch.
 - Address search for phone calls
 - Push notifications, SMS and click-to-call
 - Road-network ETA
-- Production infrastructure and compliance
+- Compliance (the hosting set-up is described in [HOSTING.md](HOSTING.md); health-data legal review is still open)
 
 ## Decisions needed from the business
 

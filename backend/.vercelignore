@@ -1,0 +1,7 @@
+tests/
+tools/
+emt.db*
+.jwt_secret
+__pycache__/
+.pytest_cache/
+.venv*/
