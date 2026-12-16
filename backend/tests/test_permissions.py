@@ -39,6 +39,7 @@ def to(status):
 ROWS = [
     Row("GET /me", "NEW", "GET", lambda x: "/api/me", None, EVERYONE),
     Row("GET /meta", "NEW", "GET", lambda x: "/api/meta", None, EVERYONE),
+    Row("GET /realtime/token", "NEW", "GET", lambda x: "/api/realtime/token", None, EVERYONE),
     Row("GET /areas", "NEW", "GET", lambda x: "/api/areas", None, {R.ADMIN, R.DISPATCH, R.OPERATIONS, R.AUDITOR}),
     Row("GET /hospitals", "NEW", "GET", lambda x: "/api/hospitals", None,
         {R.ADMIN, R.DISPATCH, R.OPERATIONS, R.AUDITOR, R.RESPONDER}),

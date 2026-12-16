@@ -233,6 +233,7 @@ def test_dev_reset_is_disabled_outside_dev(monkeypatch):
     assert len(c.get("/api/cases").json()) == 1  # nothing was wiped
 
 
+@pytest.mark.sqlite_only  # builds its own SQLite file
 def test_demo_accounts_are_only_seeded_in_dev(monkeypatch, tmp_path):
     from app import db
 

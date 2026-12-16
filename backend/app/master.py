@@ -84,7 +84,7 @@ def list_audit(
         where.append("entity_id = ?")
         args.append(entity_id)
     if actor:
-        where.append("actor LIKE ? ESCAPE '\\'")
+        where.append("LOWER(actor) LIKE LOWER(?) ESCAPE '\\'")
         args.append("%" + actor.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%")
     if since:
         where.append("at >= ?")
@@ -149,10 +149,10 @@ def _get(spec: Spec, row_id: int) -> dict:
 
 
 def create(spec: Spec, values: dict, actor: str) -> tuple[dict, list[str]]:
-    values = spec.prepare({**spec.initial, **values}, None)
-    cols = [c for c in spec.cols if c in values]
     try:
         with _tx():
+            values = spec.prepare({**spec.initial, **values}, None)  # checks (active parents, ...) under the lock
+            cols = [c for c in spec.cols if c in values]
             cur = conn().execute(
                 f"INSERT INTO {spec.table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
                 [values[c] for c in cols],
@@ -166,13 +166,13 @@ def create(spec: Spec, values: dict, actor: str) -> tuple[dict, list[str]]:
 
 
 def update(spec: Spec, row_id: int, changes: dict, actor: str) -> tuple[dict, list[str]]:
-    current = _get(spec, row_id)
-    raw = _one(f"SELECT * FROM {spec.table} WHERE id = ?", (row_id,))
-    merged = spec.prepare({**raw, **changes}, raw)
-    cols = [c for c in spec.cols if c in changes or (c in merged and merged[c] != raw.get(c))]
     warnings: list[str] = []
     try:
         with _tx():
+            current = _get(spec, row_id)
+            raw = _one(f"SELECT * FROM {spec.table} WHERE id = ?", (row_id,))
+            merged = spec.prepare({**raw, **changes}, raw)
+            cols = [c for c in spec.cols if c in changes or (c in merged and merged[c] != raw.get(c))]
             if cols:
                 conn().execute(
                     f"UPDATE {spec.table} SET {', '.join(f'{c} = ?' for c in cols)} WHERE id = ?",
@@ -189,16 +189,16 @@ def update(spec: Spec, row_id: int, changes: dict, actor: str) -> tuple[dict, li
 
 
 def set_active(spec: Spec, row_id: int, active: bool, actor: str) -> tuple[dict, list[str]]:
-    current = _get(spec, row_id)
-    if bool(current["active"]) == active:
-        return current, []
-    raw = _one(f"SELECT * FROM {spec.table} WHERE id = ?", (row_id,))
-    warnings: list[str] = []
-    if active:
-        spec.can_activate(raw)
-    else:
-        warnings = spec.can_deactivate(raw)
     with _tx():
+        current = _get(spec, row_id)
+        if bool(current["active"]) == active:
+            return current, []
+        raw = _one(f"SELECT * FROM {spec.table} WHERE id = ?", (row_id,))
+        warnings: list[str] = []
+        if active:
+            spec.can_activate(raw)
+        else:
+            warnings = spec.can_deactivate(raw)
         conn().execute(f"UPDATE {spec.table} SET active = ? WHERE id = ?", (int(active), row_id))
         if spec is RESPONDER and not active:
             conn().execute("UPDATE responders SET status = 'OFFLINE' WHERE id = ?", (row_id,))
@@ -429,15 +429,16 @@ RESPONDER = Spec(
 
 
 def create_responder(values: dict, actor: str) -> tuple[dict, list[str]]:
-    area = _need("areas", values["area_id"], "area")
-    values = {
-        **values,
-        "lat": values.get("lat") if values.get("lat") is not None else area["lat"],
-        "lng": values.get("lng") if values.get("lng") is not None else area["lng"],
-        "status": "OFFLINE",  # a new vehicle is not dispatchable until its crew goes AVAILABLE
-        "last_seen": now_iso(),
-    }
-    row, warnings = create(RESPONDER, values, actor)
+    with _tx():
+        area = _need("areas", values["area_id"], "area")
+        values = {
+            **values,
+            "lat": values.get("lat") if values.get("lat") is not None else area["lat"],
+            "lng": values.get("lng") if values.get("lng") is not None else area["lng"],
+            "status": "OFFLINE",  # a new vehicle is not dispatchable until its crew goes AVAILABLE
+            "last_seen": now_iso(),
+        }
+        row, warnings = create(RESPONDER, values, actor)
     return get_responder(row["id"]), warnings
 
 
@@ -496,10 +497,10 @@ def list_partners(include_inactive: bool) -> list[dict]:
 def set_sla_rule(priority: str, assign_min: float, on_scene_min: float, actor: str) -> dict:
     if on_scene_min < assign_min:
         raise BadRequest("The on-scene target cannot be shorter than the assignment target (both count from the SOS)")
-    before = _one("SELECT * FROM sla_rules WHERE priority = ?", (priority,))
-    if not before:
-        raise NotFound(f"No SLA rule for priority {priority}")
     with _tx():
+        before = _one("SELECT * FROM sla_rules WHERE priority = ?", (priority,))
+        if not before:
+            raise NotFound(f"No SLA rule for priority {priority}")
         conn().execute(
             "UPDATE sla_rules SET assign_min = ?, on_scene_min = ? WHERE priority = ?", (assign_min, on_scene_min, priority)
         )
@@ -511,10 +512,10 @@ def set_sla_rule(priority: str, assign_min: float, on_scene_min: float, actor: s
 
 def set_priority_rule(emergency_type: str, priority: str, actor: str) -> dict:
     """Which priority a new case of this emergency type starts with. One transaction with its config_audit row."""
-    before = _one("SELECT * FROM priority_rules WHERE emergency_type = ?", (emergency_type,))
-    if not before:
-        raise NotFound(f"No priority rule for {emergency_type}")
     with _tx():
+        before = _one("SELECT * FROM priority_rules WHERE emergency_type = ?", (emergency_type,))
+        if not before:
+            raise NotFound(f"No priority rule for {emergency_type}")
         conn().execute("UPDATE priority_rules SET priority = ? WHERE emergency_type = ?", (priority, emergency_type))
         after = _one("SELECT * FROM priority_rules WHERE emergency_type = ?", (emergency_type,))
         if after != before:
@@ -523,11 +524,11 @@ def set_priority_rule(emergency_type: str, priority: str, actor: str) -> dict:
 
 
 def set_dispatch_settings(changes: dict, actor: str) -> dict:
-    current = {r["key"]: r["value"] for r in _all("SELECT key, value FROM settings")}
-    starts = [{**current, **changes}.get(f"shift{i}_start_hour") for i in (1, 2, 3)]
-    if any(f"shift{i}_start_hour" in changes for i in (1, 2, 3)) and not (None not in starts and 0 <= starts[0] < starts[1] < starts[2] < 24):
-        raise BadRequest("Shift starts must be increasing hours between 0 and 24 (shift 1 < shift 2 < shift 3)")
     with _tx():
+        current = {r["key"]: r["value"] for r in _all("SELECT key, value FROM settings")}
+        starts = [{**current, **changes}.get(f"shift{i}_start_hour") for i in (1, 2, 3)]
+        if any(f"shift{i}_start_hour" in changes for i in (1, 2, 3)) and not (None not in starts and 0 <= starts[0] < starts[1] < starts[2] < 24):
+            raise BadRequest("Shift starts must be increasing hours between 0 and 24 (shift 1 < shift 2 < shift 3)")
         for key, value in changes.items():
             conn().execute(
                 "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -567,10 +568,10 @@ def set_alert_setting(
     roles = _staff_roles(roles, "Alerts")
     if enabled and not roles:
         raise BadRequest("An enabled alert needs at least one role to receive it")
-    before = next(a for a in list_alert_settings() if a["alert_type"] == alert_type)
-    minutes = before["escalate_after_minutes"] if escalate_after_minutes is None else escalate_after_minutes
-    esc_roles = before["escalate_to_roles"] if escalate_to_roles is None else _staff_roles(escalate_to_roles, "Escalations")
     with _tx():
+        before = next(a for a in list_alert_settings() if a["alert_type"] == alert_type)
+        minutes = before["escalate_after_minutes"] if escalate_after_minutes is None else escalate_after_minutes
+        esc_roles = before["escalate_to_roles"] if escalate_to_roles is None else _staff_roles(escalate_to_roles, "Escalations")
         conn().execute(
             "UPDATE alert_settings SET enabled = ?, roles = ?, escalate_after_minutes = ?, escalate_to_roles = ? "
             "WHERE alert_type = ?",
@@ -630,15 +631,15 @@ def create_staff_user(username: str, display_name: str, role: str, password_hash
 
 
 def update_user(user_id: int, changes: dict, actor: str) -> dict:
-    row = _user(user_id)
-    before = public_user(row)
-    new_role = changes.get("role", row["role"])
-    if new_role != row["role"]:
-        if Role(row["role"]) in DEVICE_ROLES or Role(new_role) in DEVICE_ROLES:
-            raise BadRequest("Roles can be changed between staff roles only; device accounts keep their role")
-        if row["role"] == "ADMIN" and row["active"] and _other_active_admins(user_id) == 0:
-            raise BadRequest("This is the last active admin; make someone else an admin first")
     with _tx():
+        row = _user(user_id)
+        before = public_user(row)
+        new_role = changes.get("role", row["role"])
+        if new_role != row["role"]:
+            if Role(row["role"]) in DEVICE_ROLES or Role(new_role) in DEVICE_ROLES:
+                raise BadRequest("Roles can be changed between staff roles only; device accounts keep their role")
+            if row["role"] == "ADMIN" and row["active"] and _other_active_admins(user_id) == 0:
+                raise BadRequest("This is the last active admin; make someone else an admin first")
         conn().execute(
             "UPDATE users SET role = ?, display_name = ? WHERE id = ?",
             (new_role, changes.get("display_name", row["display_name"]), user_id),
@@ -650,14 +651,14 @@ def update_user(user_id: int, changes: dict, actor: str) -> dict:
 
 
 def set_user_active(user_id: int, active: bool, acting_user_id: int, actor: str) -> dict:
-    row = _user(user_id)
-    before = public_user(row)
-    if not active:
-        if user_id == acting_user_id:
-            raise BadRequest("You cannot deactivate your own account")
-        if row["role"] == "ADMIN" and row["active"] and _other_active_admins(user_id) == 0:
-            raise BadRequest("This is the last active admin and cannot be deactivated")
     with _tx():
+        row = _user(user_id)
+        before = public_user(row)
+        if not active:
+            if user_id == acting_user_id:
+                raise BadRequest("You cannot deactivate your own account")
+            if row["role"] == "ADMIN" and row["active"] and _other_active_admins(user_id) == 0:
+                raise BadRequest("This is the last active admin and cannot be deactivated")
         conn().execute("UPDATE users SET active = ? WHERE id = ?", (int(active), user_id))
         after = public_user(_user(user_id))
         if after != before:
@@ -667,8 +668,8 @@ def set_user_active(user_id: int, active: bool, acting_user_id: int, actor: str)
 
 def reset_user_password(user_id: int, password_hash: str, actor: str) -> dict:
     """Set a temporary password. The user must change it at next sign-in. The password itself is never logged."""
-    before = public_user(_user(user_id))
     with _tx():
+        before = public_user(_user(user_id))
         set_password(user_id, password_hash, must_change=True)
         after = public_user(_user(user_id))
         audit(actor, "user", user_id, "reset_password", before, after)
@@ -712,10 +713,10 @@ def _install(install_id: int) -> dict:
 
 
 def set_install_blocked(install_id: int, blocked: bool, actor: str) -> dict:
-    row = _install(install_id)
-    if (row["blocked_at"] is not None) == blocked:
-        return next(i for i in list_installs() if i["id"] == install_id)  # already in that state: nothing to change or audit
     with _tx():
+        row = _install(install_id)
+        if (row["blocked_at"] is not None) == blocked:
+            return next(i for i in list_installs() if i["id"] == install_id)  # already in that state: nothing to change or audit
         conn().execute(
             "UPDATE app_installs SET blocked_at = ?, blocked_by = ? WHERE user_id = ?",
             (now_iso() if blocked else None, actor if blocked else None, install_id),

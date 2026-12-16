@@ -64,6 +64,52 @@ def create_user(args: argparse.Namespace) -> int:
     return 0
 
 
+def init_database(args: argparse.Namespace) -> int:
+    """Create the tables (and, on PostgreSQL, turn on Row Level Security for each) and the demo master data on a database
+    that is still empty. Safe to repeat. Never creates a user: use create-user for the first admin."""
+    init_db(seed=True)
+    print(f"Database ready ({_describe()}).")
+    return check_database(args)
+
+
+def _describe() -> str:
+    from . import db
+
+    return "PostgreSQL" + (f", schema {config.PG_SCHEMA}" if config.PG_SCHEMA else "") if db.is_postgres() else f"SQLite file {config.DB_PATH}"
+
+
+def check_database(args: argparse.Namespace) -> int:
+    """Report where the app's database is and, on PostgreSQL, that every table has Row Level Security on and that the
+    public API roles (anon, authenticated) hold no privilege on any of them. Exit status 1 if anything is open."""
+    from . import db
+
+    print(f"Database: {_describe()}")
+    if not db.is_postgres():
+        print("SQLite: nothing is served over a public API; the check applies to PostgreSQL.")
+        return 0
+    c = db.conn()
+    problems = []
+    tables = [r["tablename"] for r in c.execute("SELECT tablename FROM pg_tables WHERE schemaname = current_schema() ORDER BY 1").fetchall()]
+    for t in tables:
+        rls = c.execute("SELECT relrowsecurity AS on_ FROM pg_class WHERE oid = to_regclass(?)", (t,)).fetchone()["on_"]
+        if not rls:
+            problems.append(f"{t}: Row Level Security is OFF")
+        for role in ("anon", "authenticated"):
+            if c.execute("SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = ?) AS e", (role,)).fetchone()["e"] and c.execute(
+                "SELECT has_any_column_privilege(?, to_regclass(?), 'SELECT,INSERT,UPDATE,REFERENCES') AS p", (role, t)
+            ).fetchone()["p"]:
+                problems.append(f"{t}: role {role} has privileges")
+        n = c.execute("SELECT COUNT(*) AS n FROM pg_policies WHERE schemaname = current_schema() AND tablename = ?", (t,)).fetchone()["n"]
+        if n:
+            problems.append(f"{t}: has {n} policy(ies); the database must have none")
+    print(f"{len(tables)} tables checked.")
+    for p in problems:
+        print(f"OPEN: {p}", file=sys.stderr)
+    if not problems:
+        print("OK: every table has Row Level Security on, no policies, and no privileges for the public API roles.")
+    return 1 if problems else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.manage", description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -74,6 +120,8 @@ def main(argv: list[str] | None = None) -> int:
     cu.add_argument("--responder-id", type=int, help="RESPONDER accounts: the responder this device is bound to")
     cu.add_argument("--hospital-id", type=int, help="HOSPITAL accounts: the hospital this portal is bound to")
     cu.set_defaults(run=create_user)
+    sub.add_parser("init-db", help="create or update the tables (hosted: run once against the Supabase database, then check-database)").set_defaults(run=init_database)
+    sub.add_parser("check-database", help="show which database this is and prove every table is closed to the public API roles").set_defaults(run=check_database)
     args = parser.parse_args(argv)
     return args.run(args)
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api } from "../api";
+import { ApiError, api } from "../api";
 import { liveSla, overrideTargets } from "../flow";
 import { AVPU_LABEL, DECLINE_LABEL, EMERGENCY_LABEL, OUTCOME_LABEL, SEX_LABEL, STATUS_LABEL, TREATMENT_LABEL, actorLabel, ageLabel, clock, since } from "../format";
 import { http } from "../api";
@@ -243,7 +243,13 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
       setC(await fn());
       setNote("");
     } catch (e) {
-      onError((e as Error).message);
+      if (e instanceof ApiError && e.outcomeUnknown) {
+        // The connection dropped while saving: do not offer a blind retry; show what is really recorded.
+        onError("This may or may not have been saved. Refreshing the case; check it before trying again.");
+        await reload();
+      } else {
+        onError((e as Error).message);
+      }
     } finally {
       setBusy(false);
     }

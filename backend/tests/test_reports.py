@@ -9,9 +9,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app import escalation
-from app.db import clock_override, conn
-from helpers import SOS, H, case_in_state, fresh_client, responder_ids
+from app import config, escalation
+from app.db import clock_override, conn, is_postgres
+from helpers import SOS, H, case_in_state, fresh_client, insert_many, query_plan, responder_ids, table_columns
 
 UTC = timezone.utc
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -613,16 +613,13 @@ def test_a_year_of_cases_stays_fast_and_uses_the_indexes():
     for i in range(n):
         t = base + timedelta(minutes=87 * i)
         case_rows.append((f"EMT-PERF-{i}", stamp(t), area, "HIGH" if i % 3 else "NORMAL", "CLOSED"))
-    cols = [r["name"] for r in db.execute("PRAGMA table_info(cases)")]
+    cols = table_columns("cases")
     assert "code" in cols and "created_at" in cols and "area_id" in cols
-    notnull = [r["name"] for r in db.execute("PRAGMA table_info(cases)") if r["notnull"] and r["dflt_value"] is None and not r["pk"]]
-    extra = [k for k in notnull if k not in ("code", "created_at", "area_id", "priority", "status")]
+    extra = [k for k, required in cols.items() if required and k not in ("code", "created_at", "area_id", "priority", "status")]
     values = {"lat": 12.9, "lng": 77.6, "source": "APP", "description": ""}
-    col_list = ["code", "created_at", "area_id", "priority", "status", *extra]
-    ph = ",".join("?" * len(col_list))
-    for r in case_rows:
-        db.execute(f"INSERT INTO cases ({','.join(col_list)}) VALUES ({ph})", (*r, *[values.get(k, r[1] if k.endswith('_at') else 0) for k in extra]))
-    ids = [r["id"] for r in db.execute("SELECT id, created_at FROM cases WHERE code LIKE 'EMT-PERF-%' ORDER BY id")]
+    insert_many("cases", ["code", "created_at", "area_id", "priority", "status", *extra],
+                [(*r, *[values.get(k, r[1] if k.endswith('_at') else 0) for k in extra]) for r in case_rows])
+    ids = [r["id"] for r in db.execute("SELECT id, created_at FROM cases WHERE code LIKE 'EMT-PERF-%' ORDER BY id").fetchall()]
     stages = ["NEW", "TRIAGED", "BIKE_ASSIGNED", "BIKE_ON_SCENE", "CLOSED"]
     for k, cid in enumerate(ids):
         t = base + timedelta(minutes=87 * k)
@@ -630,19 +627,27 @@ def test_a_year_of_cases_stays_fast_and_uses_the_indexes():
         for j, st in enumerate(stages):
             event_rows.append((cid, stamp(t + timedelta(minutes=3 * j)), "system:perf", prev, st))
             prev = st
-    db.executemany("INSERT INTO case_events (case_id, at, actor, from_status, to_status) VALUES (?,?,?,?,?)", event_rows)
+    insert_many("case_events", ["case_id", "at", "actor", "from_status", "to_status"], event_rows)
     db.execute("COMMIT")
-    plan = " ".join(str(tuple(r)) for r in db.execute("EXPLAIN QUERY PLAN SELECT id FROM cases WHERE created_at >= ? AND created_at < ?", ("2025-08-01", "2025-09-01")))
-    assert "ix_cases_created" in plan
-    plan = " ".join(str(tuple(r)) for r in db.execute("EXPLAIN QUERY PLAN SELECT id FROM case_events WHERE at >= ? AND at < ? ORDER BY at DESC", ("2025-08-01", "2025-09-01")))
-    assert "ix_events_at" in plan
+    if is_postgres():  # the planner chooses by statistics, which autovacuum has not gathered yet for rows this new
+        db.execute("ANALYZE cases")
+        db.execute("ANALYZE case_events")
+    plan = query_plan("SELECT id FROM cases WHERE created_at >= ? AND created_at < ?", ("2025-08-01", "2025-09-01"))
+    assert "ix_cases_created" in plan, plan
+    plan = query_plan("SELECT id FROM case_events WHERE at >= ? AND at < ? ORDER BY at DESC", ("2025-08-01", "2025-09-01"))
+    assert "ix_events_at" in plan, plan
     year = {"from": "2025-07-01", "to": "2026-06-30"}
+    timings = {}
     for name in ("tat", "sla", "volume", "resources", "hospitals", "outcomes"):
         t0 = time.perf_counter()
         r = c.get(f"/api/reports/{name}", params=year, headers=H(c, "vikram"))
-        assert r.status_code == 200, (name, r.text)
-        assert time.perf_counter() - t0 < 8, name
+        took = time.perf_counter() - t0
+        assert r.status_code == 200, (name, round(took, 2), r.text)  # which report, how long, what the server said
+        timings[name] = round(took, 2)
+        assert took < 8 and took < config.PG_REQUEST_DEADLINE_SEC / 2, (name, took)  # well inside the request deadline
     assert rows(c.get("/api/reports/volume", params=year, headers=H(c, "vikram")).json(), "totals")[0]["total"] == n
     t0 = time.perf_counter()
     feed = audit(c, **{**year, "page": 3, "page_size": 50})
-    assert time.perf_counter() - t0 < 3 and feed["total"] >= n * 5 and len(feed["items"]) == 50
+    timings["audit"] = round(time.perf_counter() - t0, 2)
+    print("year-of-data timings (s):", timings)
+    assert timings["audit"] < 3 and feed["total"] >= n * 5 and len(feed["items"]) == 50

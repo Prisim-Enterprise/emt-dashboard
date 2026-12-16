@@ -591,14 +591,14 @@ def audit_feed(date_from: str | None, date_to: str | None, actor: str | None, ki
     start, end = _iso(f.start), _iso(f.end)
     case_id = None
     if case_code:
-        row = _one("SELECT id FROM cases WHERE code = ? COLLATE NOCASE", (case_code.strip(),))
+        row = _one("SELECT id FROM cases WHERE LOWER(code) = LOWER(?)", (case_code.strip(),))
         case_id = row["id"] if row else -1  # an unknown code matches nothing
     take = page * page_size
     items: list[dict] = []
     total = 0
 
     def actor_sql(col: str) -> tuple[str, list]:
-        return (f" AND {col} LIKE ? ESCAPE '\\'", [_like(actor)]) if actor else ("", [])
+        return (f" AND LOWER({col}) LIKE LOWER(?) ESCAPE '\\'", [_like(actor)]) if actor else ("", [])
 
     def run(count_sql: str, rows_sql: str, args: list, convert) -> None:
         nonlocal total
@@ -621,14 +621,15 @@ def audit_feed(date_from: str | None, date_to: str | None, actor: str | None, ki
     if kind in (None, "LOGIN", "LOGIN_FAILED") and case_id is None:
         a_sql, a_args = actor_sql("username")
         flt = {"LOGIN": " AND success = 1", "LOGIN_FAILED": " AND success = 0"}.get(kind or "", "")
-        where = f"at >= ? AND at < ?{a_sql}{flt}"
+        # The throttle-reset marker (dev reset) is bookkeeping for the registration limit, not a sign-in: it stays in the table only.
+        where = f"at >= ? AND at < ?{a_sql}{flt} AND reason <> 'REGISTRATION_THROTTLE_RESET'"
         run(f"SELECT COUNT(*) AS n FROM auth_events WHERE {where}",
             f"SELECT id, at, username, success, reason, ip FROM auth_events WHERE {where} ORDER BY at DESC, id DESC", [start, end, *a_args], _auth_item)
     for what, col in (("ALERT_ESCALATED", "escalated_at"), ("ALERT_ACKNOWLEDGED", "acknowledged_at")):
         if kind not in (None, what):
             continue
         if what == "ALERT_ESCALATED":  # raised by the system itself
-            a_sql, a_args = (" AND 'system:escalation' LIKE ? ESCAPE '\\'", [_like(actor)]) if actor else ("", [])
+            a_sql, a_args = (" AND 'system:escalation' LIKE LOWER(?) ESCAPE '\\'", [_like(actor)]) if actor else ("", [])
         else:
             a_sql, a_args = actor_sql("a.acknowledged_by")
         c_sql, c_args = ("", []) if case_id is None else (" AND a.case_id = ?", [case_id])

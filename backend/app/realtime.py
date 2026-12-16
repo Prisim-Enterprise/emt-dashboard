@@ -4,13 +4,20 @@ Each client is tied to its user's permissions and token expiry. A message is del
 allowed to read that kind of data, so a doctor (cases only) does not receive fleet or stats updates.
 """
 
+import asyncio
 import json
+import logging
 from datetime import datetime, timezone
 from typing import Callable
 
+import httpx
 from fastapi import WebSocket
 
+from . import config
+from .permissions import DEVICE_ROLES, Role, has_permission
 from .privacy import redact_case
+
+log = logging.getLogger("emt.realtime")
 
 # Permission needed to receive each message type. None = everyone connected. Unknown types are
 # deliverable to admins only (permission "*"), so a new message type is private until classified here.
@@ -65,6 +72,8 @@ class Hub:
         For a "case" message, `on_case` is the set of responder ids that are on the case right now. A responder device gets the
         message only if it is in that set, so one released (the bike at pickup, the ambulance at handover) stops receiving at once,
         although the case still names it as its bike or ambulance. Without `on_case` the case's own bike and ambulance ids are used."""
+        if broadcaster.enabled:  # hosted: the same audience rules, delivered through Supabase Realtime (see Broadcaster)
+            await broadcaster.send(plan(message, roles, on_case))
         data = json.dumps(message, default=str)
         masked: str | None = None  # the "case" message as seen by a role without clinical-view, built once if needed
         needed = MESSAGE_PERMISSION.get(message.get("type"), "*")
@@ -115,3 +124,166 @@ class Hub:
 
 
 hub = Hub()
+
+
+# ---------------------------------------------------------------- hosted: Supabase Realtime Broadcast on private channels
+#
+# A serverless function cannot hold WebSockets, so a message is published to private Realtime channels instead, and every
+# dashboard / app subscribes to the channels its own token allows. The filtering the Hub does per socket is done here, once,
+# by choosing the channel (and the payload) per audience:
+#
+#   emt:staff:<ROLE>      staff of that role, when the role may read this message type (clinical or masked copy per role)
+#   emt:responder:<id>    one responder device: its case while it is on it, and that case's chat
+#   emt:hospital:<id>     one hospital device: the chat of cases it is the destination of
+#   emt:install:<actor>   one customer-app install: its own cases, with the customer-screen fields only
+#
+# `GET /api/realtime/token` hands a signed-in user a short-lived token listing exactly the channels of their audience;
+# the Realtime authorization policy (docs/HOSTING.md) lets a client join a channel only if it is in that list.
+
+EVENT = "emt"
+STAFF_ROLES = tuple(r for r in Role if r not in DEVICE_ROLES)
+
+
+def staff_topic(role: str) -> str:
+    return f"emt:staff:{role}"
+
+
+def responder_topic(responder_id: int) -> str:
+    return f"emt:responder:{responder_id}"
+
+
+def hospital_topic(hospital_id: int) -> str:
+    return f"emt:hospital:{hospital_id}"
+
+
+def install_topic(actor: str) -> str:
+    return f"emt:install:{actor}"
+
+
+def plan(message: dict, roles: list[str] | None = None, on_case: set[int] | None = None) -> list[tuple[str, dict]]:
+    """Who receives `message`, as (channel, payload) pairs. Mirrors Hub.broadcast exactly: staff by permission (and `roles`),
+    a clinical-view-less role gets the masked case, a responder only while on the case, a hospital only its own chat,
+    a customer install only its own cases in the customer view."""
+    kind = message.get("type")
+    needed = MESSAGE_PERMISSION.get(kind, "*")
+    out: list[tuple[str, dict]] = []
+    masked: dict | None = None
+    for role in STAFF_ROLES:
+        if needed is not None and not has_permission(role, needed):
+            continue
+        if roles is not None and role.value not in roles:
+            continue
+        payload = message
+        if kind == "case" and "case" in message and not has_permission(role, "clinical.view"):
+            if masked is None:
+                masked = {**message, "case": redact_case(message["case"])}
+            payload = masked
+        out.append((staff_topic(role.value), payload))
+    if kind == "case":
+        case = message.get("case") or {}
+        allowed = on_case if on_case is not None else {case.get("bike_id"), case.get("ambulance_id")}
+        for rid in sorted(i for i in allowed if i):
+            out.append((responder_topic(rid), message))
+        if str(case.get("created_by") or "").startswith("user-app:"):  # raised from a customer app (not by a dispatcher)
+            from . import services as svc  # imported here: services does not depend on the hub, and this keeps it that way
+            out.append((install_topic(case["created_by"]), {"type": "case", "case": svc.customer_view(case)}))
+    elif kind == "chat":
+        for rid in {message.get("bike_id"), message.get("ambulance_id")}:
+            if rid:
+                out.append((responder_topic(rid), message))
+        if message.get("hospital_id"):
+            out.append((hospital_topic(message["hospital_id"]), message))
+    return out
+
+
+class Broadcaster:
+    """Publishes planned messages to Supabase Realtime over its REST API (no connection to hold open, so it works from a
+    serverless function). The secret key stays on the server. A failure is logged and never fails the API request that
+    caused it: the data is already saved, and a dashboard re-reads it when it reconnects."""
+
+    def __init__(self) -> None:
+        self._client: httpx.AsyncClient | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._injected = False
+        self.backoff = 0.25  # seconds between attempts (tests set 0)
+
+    @property
+    def enabled(self) -> bool:
+        return bool(config.SUPABASE_URL and config.SUPABASE_SECRET_KEY)
+
+    def set_client(self, client: httpx.AsyncClient | None) -> None:
+        """Tests inject a client with a mock transport."""
+        self._client = client
+        self._injected = client is not None
+
+    def _http(self) -> httpx.AsyncClient:
+        loop = asyncio.get_running_loop()
+        if not self._injected and (self._client is None or self._loop is not loop):  # a client belongs to one event loop
+            self._client = httpx.AsyncClient(timeout=5.0)
+            self._loop = loop
+        return self._client
+
+    async def send(self, items: list[tuple[str, dict]]) -> None:
+        if not items:
+            return
+        body = {"messages": [
+            {"topic": topic, "event": EVENT, "payload": json.loads(json.dumps(payload, default=str)), "private": True}
+            for topic, payload in items
+        ]}
+        headers = {"apikey": config.SUPABASE_SECRET_KEY, "Content-Type": "application/json"}
+        url = config.SUPABASE_URL.rstrip("/") + "/realtime/v1/api/broadcast"
+        for attempt in range(3):
+            try:
+                r = await self._http().post(url, headers=headers, json=body)
+                if r.status_code < 300:
+                    return
+                log.warning("realtime publish refused: HTTP %s", r.status_code)  # never log the body: it may echo what we sent
+                if r.status_code < 500:
+                    return
+            except httpx.HTTPError as e:
+                log.warning("realtime publish failed: %s", type(e).__name__)
+            await asyncio.sleep(self.backoff * (attempt + 1))
+
+
+broadcaster = Broadcaster()
+
+
+class RealtimeUnavailable(RuntimeError):
+    """Hosted live updates are not configured (no signing key)."""
+
+
+def topics_for(user) -> list[str]:
+    """The channels this signed-in user may join: exactly the audience plan() would put them in. None for a user who has no
+    live feed (a role without case access, or one still on a temporary password)."""
+    if user.must_change_password or user.blocked:
+        return []
+    if user.role == Role.RESPONDER and user.can("chat.scoped") and user.responder_id:
+        return [responder_topic(user.responder_id)]
+    if user.role == Role.HOSPITAL and user.can("chat.scoped") and user.hospital_id:
+        return [hospital_topic(user.hospital_id)]
+    if user.role == Role.USER_APP and user.can("cases.view_own"):
+        return [install_topic(user.actor)]
+    if user.can("cases.view") and user.role in STAFF_ROLES:
+        return [staff_topic(user.role.value)]
+    return []
+
+
+def mint_token(user, now: datetime | None = None) -> dict:
+    """A Realtime token for `user`: signed with our own ES256 key (the public half is registered in Supabase as a JWT signing key),
+    valid for config.REALTIME_TOKEN_TTL_SEC, carrying the channel list the authorization policy checks. Supabase Auth is not
+    involved: the user, their role and their access all come from our own database at the moment of the request."""
+    import base64
+
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    if not config.REALTIME_JWT_PRIVATE_JWK:
+        raise RealtimeUnavailable("Live updates are not configured on this server")
+    jwk = json.loads(config.REALTIME_JWT_PRIVATE_JWK)
+    key = ec.derive_private_key(int.from_bytes(base64.urlsafe_b64decode(jwk["d"] + "=" * (-len(jwk["d"]) % 4)), "big"), ec.SECP256R1())
+    topics = topics_for(user)
+    now = now or datetime.now(timezone.utc)
+    exp = int(now.timestamp()) + config.REALTIME_TOKEN_TTL_SEC
+    claims = {"aud": "authenticated", "role": "authenticated", "sub": str(user.id), "iat": int(now.timestamp()), "exp": exp, "topics": topics}
+    token = jwt.encode(claims, key, algorithm="ES256", headers={"kid": jwk["kid"]})
+    return {"token": token, "expires_in": config.REALTIME_TOKEN_TTL_SEC, "topics": topics}
