@@ -1,6 +1,6 @@
 import { getToken, logout, markMustChangePassword } from "./auth";
 import { API_BASE } from "./config";
-import type { AlertItem, AuditFeed, Report, Area, Case, ChatMessage, ChatThread, HistoryItem, Hospital, HospitalOptions, NearbyCase, PatientInput, Priority, Responder, Stats, Status } from "./types";
+import type { AlertItem, AuditFeed, BodyFinding, BodyRegion, Report, Area, Case, ChatMessage, ChatThread, HistoryItem, Hospital, HospitalOptions, NearbyCase, PatientInput, Priority, Responder, Stats, Status } from "./types";
 
 export class ApiError extends Error {
   /** `outcomeUnknown`: the connection dropped while the server was saving, so the change may or may not be recorded. Never retry blindly. */
@@ -126,6 +126,8 @@ export const api = {
   feedback: (id: number, rating: number, comment?: string) => post<Case>(`/cases/${id}/feedback`, { rating, comment }),
   patient: (id: number, b: PatientInput) => post<Case>(`/cases/${id}/patient`, b),
   guidance: (id: number, text: string) => post<Case>(`/cases/${id}/guidance`, { text }),
+  bodyMark: (id: number, b: { region: BodyRegion; finding: BodyFinding; note?: string }) => post<Case>(`/cases/${id}/body-marks`, b),
+  removeBodyMark: (id: number, markId: number) => req<Case>("DELETE", `/cases/${id}/body-marks/${markId}`),
   treatment: (id: number, status: string, text?: string) => post<Case>(`/cases/${id}/treatment`, { status, text }),
   chat: (id: number) => get<ChatThread>(`/cases/${id}/chat`),
   chatPost: (id: number, text: string) => post<ChatMessage>(`/cases/${id}/chat`, { text }),

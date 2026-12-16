@@ -157,6 +157,20 @@ CREATE TABLE IF NOT EXISTS case_guidance (
     at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_guidance_case ON case_guidance(case_id, at);
+-- Body areas a doctor marked on the patient's body figure (health data). A mark is never deleted: removing it
+-- sets removed_at / removed_by, so who marked and who corrected what stays on record.
+CREATE TABLE IF NOT EXISTS case_body_marks (
+    id INTEGER PRIMARY KEY,
+    case_id INTEGER NOT NULL REFERENCES cases(id),
+    region TEXT NOT NULL,                       -- body.Region
+    finding TEXT NOT NULL,                      -- body.Finding
+    note TEXT,
+    actor TEXT NOT NULL,
+    at TEXT NOT NULL,
+    removed_at TEXT,
+    removed_by TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_body_marks_case ON case_body_marks(case_id, at);
 -- The team chat thread of a case (one per case). Append-only: the triggers below refuse any edit or delete.
 -- sender_* come from the login; for a CALL row, call_with / call_outcome / text (the note) describe a call made outside the system.
 CREATE TABLE IF NOT EXISTS case_messages (
@@ -508,7 +522,7 @@ def lock_conn():
 
 # Bump when SCHEMA / AUTH_SCHEMA / migrate() change. A PostgreSQL database that already carries this version skips the DDL at
 # start-up (a serverless function cold-starts often, and 60 CREATE statements per start is wasted work and a race).
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"  # 3: case_body_marks
 _PG_LOCK = 7_243_001  # advisory-lock key that serialises schema creation between instances starting at the same time
 
 
@@ -559,7 +573,7 @@ def init_db(seed: bool = True) -> None:
 
 _RESET_TABLES = (
     "install_sos", "app_installs", "app_config", "case_duplicate_links", "hospital_prealerts", "responder_assignments",
-    "coverage_gaps", "chat_reads", "case_messages", "case_vitals", "case_guidance", "treatment_updates", "alerts",
+    "coverage_gaps", "chat_reads", "case_messages", "case_vitals", "case_guidance", "case_body_marks", "treatment_updates", "alerts",
     "case_tried_responders", "case_events", "users", "responders", "cases", "doctors", "hospital_specialties", "hospitals",
     "specialties", "ambulance_partners", "wards", "areas", "divisions", "sla_rules", "priority_rules", "settings",
     "alert_settings", "config_audit",
@@ -611,7 +625,7 @@ def reset_db() -> None:
     # describes the demo rows being wiped, and their ids restart from 1 (dev only; production has no reset).
     c.execute("PRAGMA foreign_keys = OFF")
     c.executescript(
-        "DROP TABLE IF EXISTS install_sos; DROP TABLE IF EXISTS app_installs; DROP TABLE IF EXISTS app_config; DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS responder_assignments; DROP TABLE IF EXISTS coverage_gaps; DROP TABLE IF EXISTS chat_reads; DROP TABLE IF EXISTS case_messages; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
+        "DROP TABLE IF EXISTS install_sos; DROP TABLE IF EXISTS app_installs; DROP TABLE IF EXISTS app_config; DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS responder_assignments; DROP TABLE IF EXISTS coverage_gaps; DROP TABLE IF EXISTS chat_reads; DROP TABLE IF EXISTS case_messages; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS case_body_marks; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
         "DROP TABLE IF EXISTS cases; DROP TABLE IF EXISTS doctors; DROP TABLE IF EXISTS hospital_specialties;"
         "DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS specialties; DROP TABLE IF EXISTS ambulance_partners;"
         "DROP TABLE IF EXISTS wards; DROP TABLE IF EXISTS areas; DROP TABLE IF EXISTS divisions;"

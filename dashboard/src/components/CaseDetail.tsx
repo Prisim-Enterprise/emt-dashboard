@@ -7,6 +7,7 @@ import { CloseCaseDialog } from "./CloseCaseDialog";
 import { ChatPanel } from "./ChatPanel";
 import { can, canMoveTo } from "../auth";
 import { ALERT_LABEL } from "../alerts";
+import { href } from "../router";
 import type { AlertItem, Case, ChatMessage, DuplicateLink, HistoryItem, Hospital, HospitalOptions, Me, PatientInput, Priority, Responder, Specialty, Status, Vitals } from "../types";
 
 interface Props {
@@ -197,7 +198,7 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
   const [tab, setTab] = useState<"case" | "chat">("case");
 
   // Live summary (from the WebSocket) wins when it's newer; the timeline comes from the fetched detail.
-  const c: Case = summary.updated_at > detail.updated_at ? { ...summary, events: detail.events, duplicate_links: detail.duplicate_links, merged_cases: detail.merged_cases, vitals: detail.vitals, guidance: detail.guidance, treatment_updates: detail.treatment_updates } : detail;
+  const c: Case = summary.updated_at > detail.updated_at ? { ...summary, events: detail.events, duplicate_links: detail.duplicate_links, merged_cases: detail.merged_cases, vitals: detail.vitals, guidance: detail.guidance, body_marks: detail.body_marks, treatment_updates: detail.treatment_updates } : detail;
   const setC = useCallback((x: Case) => setDetail((p) => newer(p, x)), []);
   const reload = useCallback(() => api.case(summary.id).then(setC).catch(() => undefined), [summary.id, setC]);
   useEffect(() => {
@@ -326,9 +327,14 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
             </div>
           )}
         </div>
-        <button className="icon" onClick={onClose} aria-label="Close">
-          ✕
-        </button>
+        <div className="row" style={{ flex: "none" }}>
+          {clinical && (
+            <a className="open-patient" href={href("case", String(c.id))}>Patient view ›</a>
+          )}
+          <button className="icon" onClick={onClose} aria-label="Close">
+            ✕
+          </button>
+        </div>
       </div>
 
       {can(user, "chat.view") && (

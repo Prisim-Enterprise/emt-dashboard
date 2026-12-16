@@ -237,6 +237,8 @@ def get_case(case_id: int, include_events: bool = True) -> dict:
             "JOIN hospitals h ON h.id = t.hospital_id WHERE t.case_id = ? ORDER BY t.at, t.id", (case_id,))
         case["vitals"] = _all("SELECT * FROM case_vitals WHERE case_id = ? ORDER BY taken_at DESC, id DESC", (case_id,))  # newest first
         case["guidance"] = _all("SELECT id, actor, text, at FROM case_guidance WHERE case_id = ? ORDER BY at, id", (case_id,))
+        case["body_marks"] = _all(  # the marks on the figure now; removed ones stay in the table for the record
+            "SELECT id, region, finding, note, actor, at FROM case_body_marks WHERE case_id = ? AND removed_at IS NULL ORDER BY at, id", (case_id,))
         case["duplicate_links"] = duplicate_links(case_id)
         case["merged_cases"] = _all("SELECT id, code, caller_name, caller_phone, description, created_at FROM cases WHERE duplicate_of = ? ORDER BY created_at", (case_id,))
     return case
@@ -1447,6 +1449,41 @@ def add_guidance(case_id: int, actor: str, text: str) -> dict:
         ts = now_iso()
         conn().execute("INSERT INTO case_guidance (case_id, actor, text, at) VALUES (?, ?, ?, ?)", (case_id, actor, text, ts))
         conn().execute("UPDATE cases SET updated_at = ? WHERE id = ?", (ts, case_id))
+    return get_case(case_id)
+
+
+def add_body_mark(case_id: int, actor: str, region: str, finding: str, note: str | None) -> dict:
+    """A doctor marks a body area on the patient's figure. The timeline records who, not what (health data)."""
+    with _tx():  # read and decide under the write lock, like every other change
+        case = get_case(case_id, include_events=False)
+        if not case["is_active"]:
+            raise BadRequest("Case is closed")
+        note = (note or "").strip() or None
+        ts = now_iso()
+        conn().execute(
+            "INSERT INTO case_body_marks (case_id, region, finding, note, actor, at) VALUES (?, ?, ?, ?, ?, ?)",
+            (case_id, region, finding, note, actor, ts),
+        )
+        conn().execute("UPDATE cases SET updated_at = ? WHERE id = ?", (ts, case_id))
+        _event(case_id, case["status"], case["status"], actor, "Body area marked", ts, "BODY_MARK")
+    return get_case(case_id)
+
+
+def remove_body_mark(case_id: int, mark_id: int, actor: str) -> dict:
+    """Take a mark off the figure. The row stays, with who removed it and when."""
+    with _tx():  # two doctors removing the same mark: the second one sees it removed and gets 400, not a second removal
+        case = get_case(case_id, include_events=False)
+        if not case["is_active"]:
+            raise BadRequest("Case is closed")
+        mark = _one("SELECT id, removed_at FROM case_body_marks WHERE id = ? AND case_id = ?", (mark_id, case_id))
+        if not mark:
+            raise NotFound(f"Body mark {mark_id} not found on this case")
+        if mark["removed_at"]:
+            raise BadRequest("This mark was already removed")
+        ts = now_iso()
+        conn().execute("UPDATE case_body_marks SET removed_at = ?, removed_by = ? WHERE id = ?", (ts, actor, mark_id))
+        conn().execute("UPDATE cases SET updated_at = ? WHERE id = ?", (ts, case_id))
+        _event(case_id, case["status"], case["status"], actor, "Body area mark removed", ts, "BODY_MARK")
     return get_case(case_id)
 
 
