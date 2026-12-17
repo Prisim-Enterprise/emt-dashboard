@@ -3,6 +3,7 @@
     cd backend
     python -m app.manage create-user --username priya --role ADMIN
     python -m app.manage check-db
+    python -m app.manage check-files
 
 Uses the same database as the API (EMT_DATABASE_URL, else EMT_DB_PATH, default backend/emt.db). If EMT_DATABASE_URL has
 no password in it, the database password is asked for the same private way. The password is asked for with
@@ -17,7 +18,9 @@ import sqlite3
 import sys
 from urllib.parse import quote, urlsplit
 
-from . import config
+import httpx
+
+from . import config, files
 from . import services as svc
 from .db import init_db, summary
 from .permissions import DEVICE_ROLES, Role
@@ -76,6 +79,17 @@ def check_db(args: argparse.Namespace) -> int:
     return 0
 
 
+def check_files(args: argparse.Namespace) -> int:
+    """Make sure the private bucket exists and works, with a made-up file. Asks for the secret key if it is not set."""
+    if not config.SUPABASE_SECRET_KEY and config.SUPABASE_URL:
+        config.SUPABASE_SECRET_KEY = getpass.getpass("Supabase secret key (nothing is shown while you type): ").strip()
+    if not config.SUPABASE_SECRET_KEY:
+        return _refuse("set EMT_SUPABASE_URL first (without it, files are kept in " + str(config.UPLOAD_DIR) + ")")
+    storage = files.SupabaseFiles(config.SUPABASE_URL, config.SUPABASE_SECRET_KEY, config.FILES_BUCKET)
+    print(f"Private bucket '{config.FILES_BUCKET}' {storage.check()}. Saving, opening and deleting a test file works.")
+    return 0
+
+
 def _ask_database_password() -> None:
     u = urlsplit(config.DATABASE_URL)
     if not u.hostname or not u.username or u.password or u.hostname in ("localhost", "127.0.0.1"):
@@ -96,11 +110,13 @@ def main(argv: list[str] | None = None) -> int:
     cu.add_argument("--hospital-id", type=int, help="HOSPITAL accounts: the hospital this portal is bound to")
     cu.set_defaults(run=create_user)
     sub.add_parser("check-db", help="connect to the database, create missing tables, show counts").set_defaults(run=check_db)
+    sub.add_parser("check-files", help="create or check the private file bucket").set_defaults(run=check_files)
     args = parser.parse_args(argv)
     try:
-        _ask_database_password()
+        if args.run is not check_files:
+            _ask_database_password()
         return args.run(args)
-    except (RuntimeError, sqlite3.OperationalError, OSError) as e:  # wrong address, password or certificate
+    except (RuntimeError, httpx.HTTPError, sqlite3.OperationalError, OSError) as e:  # wrong address, password or certificate
         return _refuse(str(e))
 
 

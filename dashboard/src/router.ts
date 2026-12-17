@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 
 /** Simple hash routing so a reload keeps the view: #/ops, #/admin/hospitals, #/reports/sla, #/audit. */
 export interface Route {
-  view: "ops" | "bookings" | "admin" | "reports" | "audit";
-  page: string; // sub-page for admin and reports, "" otherwise
+  view: "ops" | "bookings" | "patients" | "admin" | "reports" | "audit";
+  page: string; // sub-page for admin and reports, "case-<id>" for the patients of one SOS, "" otherwise
 }
 
 export function parseHash(hash: string): Route {
@@ -12,6 +12,7 @@ export function parseHash(hash: string): Route {
   if (view === "reports") return { view: "reports", page };
   if (view === "audit") return { view: "audit", page: "" };
   if (view === "bookings") return { view: "bookings", page: "" };
+  if (view === "patients") return { view: "patients", page };
   return { view: "ops", page: "" };
 }
 

@@ -6,6 +6,7 @@ import { http } from "../api";
 import { CloseCaseDialog } from "./CloseCaseDialog";
 import { ChatPanel } from "./ChatPanel";
 import { can, canMoveTo } from "../auth";
+import { href } from "../router";
 import { ALERT_LABEL } from "../alerts";
 import type { AlertItem, Case, ChatMessage, DuplicateLink, HistoryItem, Hospital, HospitalOptions, Me, PatientInput, Priority, Responder, Specialty, Status, Vitals } from "../types";
 
@@ -312,6 +313,7 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
           </div>
           <div className="muted small">
             {STATUS_LABEL[st]} · {c.area}{c.ward ? ` · ward ${c.ward_number} ${c.ward}` : ""} · SOS {since(c.created_at, now)} ago · via {c.source === "CALL" ? "phone" : "app"}
+            {c.source !== "CALL" && can(user, "patients.view") && <> · <a href={href("patients", `case-${c.id}`)}>Patient profiles and documents</a></>}
           </div>
           {c.auto_priority && (
             <div className="small auto-prio" data-testid="auto-priority">

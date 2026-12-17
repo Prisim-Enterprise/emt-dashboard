@@ -112,6 +112,8 @@ login success and failure is stored in the `auth_events` table.
 | `EMT_DB_PATH` | `backend/emt.db` | SQLite file (used when `EMT_DATABASE_URL` is not set). |
 | `EMT_DATABASE_URL` | none | PostgreSQL address, e.g. Supabase's **Session pooler** (port 5432): `postgresql://USER:PASSWORD@HOST:5432/postgres`. Holds the password: set it on the server only. Percent-encode special characters in the password. Tables go in the private schema `emt`, which Supabase's Data API does not serve; do not add `emt` to its exposed schemas. Run one server process. |
 | `EMT_DATABASE_CA` | none | The database's CA certificate file; Supabase's is in `backend/certs/supabase-ca-2021.crt` (public, not a secret). Required for any database that is not local. To connect and create the tables: `python -m app.manage check-db` in `backend` (it asks for the password if the address has none). Demo hospitals, vehicles and accounts are never added to a PostgreSQL database. |
+| `EMT_SUPABASE_SECRET_KEY` | none | The Supabase project's secret key (`sb_secret_...`). When set (with `EMT_SUPABASE_URL`), uploaded files go to a **private** Supabase Storage bucket instead of `EMT_UPLOAD_DIR`. It can read everything in the project: set it on the server only. Run `python -m app.manage check-files` once: it creates the bucket, refuses a public one and tries a made-up file. |
+| `EMT_FILES_BUCKET` | `emt-files` | The bucket's name. Supabase's database backups do not include these files: back the bucket up separately. |
 | `EMT_CORS_ORIGINS` | the Vite dev URLs | Comma-separated allowed browser origins. |
 
 Existing development databases upgrade in place: the new tables are created and demo accounts are added at the

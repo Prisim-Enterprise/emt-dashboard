@@ -460,6 +460,16 @@ CREATE TABLE IF NOT EXISTS record_access_log (
     actor TEXT NOT NULL,
     at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS ix_record_access_at ON record_access_log(at);
+-- Which staff member opened which patient's profile. Kept after the profile is gone; ids only, no names.
+CREATE TABLE IF NOT EXISTS patient_access_log (
+    id INTEGER PRIMARY KEY,
+    install_id INTEGER NOT NULL,
+    patient_id TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_patient_access_at ON patient_access_log(at);
 CREATE TABLE IF NOT EXISTS bookings (
     id TEXT PRIMARY KEY,
     install_id INTEGER NOT NULL REFERENCES users(id),
@@ -505,14 +515,21 @@ CREATE TABLE IF NOT EXISTS customer_notifications (
 );
 CREATE INDEX IF NOT EXISTS ix_customer_notifications ON customer_notifications(install_id, created_at);
 -- A family member's photo from the customer app's profile, so responders can recognise the patient. One per patient;
--- the file is under UPLOAD_DIR/patients/<install>/. Personal data: erased with "Delete my data".
+-- the file is patients/<install>/<stored_as> (app/files.py). Personal data: erased with "Delete my data".
 CREATE TABLE IF NOT EXISTS customer_patient_photos (
     install_id INTEGER NOT NULL REFERENCES users(id),
     patient_id TEXT NOT NULL,
     mime_type TEXT NOT NULL,
     size_bytes INTEGER NOT NULL,
     updated_at TEXT NOT NULL,
+    stored_as TEXT,                              -- file name; NULL = from before this column: <patient_id>.img
     PRIMARY KEY (install_id, patient_id)
+);
+-- Files whose row is gone but which still have to be removed from storage. Written in the same transaction as the
+-- delete, so "Delete my data" is finished even if the storage was unreachable at that moment.
+CREATE TABLE IF NOT EXISTS file_deletions (
+    path TEXT PRIMARY KEY,
+    at TEXT NOT NULL
 );
 -- The patient's photo as it was when the SOS was raised (copied from the profile, so later changes don't touch the
 -- case). Health data: staff with clinical view, and the responder or hospital on the case.
@@ -662,7 +679,7 @@ def reset_db() -> None:
     # describes the demo rows being wiped, and their ids restart from 1 (dev only; production has no reset).
     c.execute("PRAGMA foreign_keys = OFF")
     c.executescript(
-        "DROP TABLE IF EXISTS customer_items; DROP TABLE IF EXISTS customer_consent; DROP TABLE IF EXISTS customer_consent_log; DROP TABLE IF EXISTS customer_records; DROP TABLE IF EXISTS record_access_log; DROP TABLE IF EXISTS booking_events; DROP TABLE IF EXISTS bookings; DROP TABLE IF EXISTS customer_notifications; DROP TABLE IF EXISTS customer_devices; DROP TABLE IF EXISTS case_photos; DROP TABLE IF EXISTS case_patient_photos; DROP TABLE IF EXISTS customer_patient_photos; DROP TABLE IF EXISTS customer_accounts;"
+        "DROP TABLE IF EXISTS file_deletions; DROP TABLE IF EXISTS patient_access_log; DROP TABLE IF EXISTS customer_items; DROP TABLE IF EXISTS customer_consent; DROP TABLE IF EXISTS customer_consent_log; DROP TABLE IF EXISTS customer_records; DROP TABLE IF EXISTS record_access_log; DROP TABLE IF EXISTS booking_events; DROP TABLE IF EXISTS bookings; DROP TABLE IF EXISTS customer_notifications; DROP TABLE IF EXISTS customer_devices; DROP TABLE IF EXISTS case_photos; DROP TABLE IF EXISTS case_patient_photos; DROP TABLE IF EXISTS customer_patient_photos; DROP TABLE IF EXISTS customer_accounts;"
         "DROP TABLE IF EXISTS install_sos; DROP TABLE IF EXISTS app_installs; DROP TABLE IF EXISTS app_config; DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS responder_assignments; DROP TABLE IF EXISTS coverage_gaps; DROP TABLE IF EXISTS chat_reads; DROP TABLE IF EXISTS case_messages; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
         "DROP TABLE IF EXISTS cases; DROP TABLE IF EXISTS doctors; DROP TABLE IF EXISTS hospital_specialties;"
         "DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS specialties; DROP TABLE IF EXISTS ambulance_partners;"
@@ -740,6 +757,8 @@ def migrate(c: sqlite3.Connection) -> None:
             for col, decl in (("feedback_rating", "INTEGER CHECK (feedback_rating BETWEEN 1 AND 5)"), ("feedback_comment", "TEXT"),
                               ("feedback_at", "TEXT"), ("feedback_asked_at", "TEXT")):
                 _add_column(c, "bookings", col, decl)
+        if _columns(c, "customer_patient_photos"):
+            _add_column(c, "customer_patient_photos", "stored_as", "TEXT")
         if _columns(c, "customer_items"):
             _add_column(c, "customer_items", "created_at", "TEXT NOT NULL DEFAULT ''")
         # The caller's live position from the customer app, until someone is on scene.

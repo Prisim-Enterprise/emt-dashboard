@@ -175,9 +175,9 @@ def test_deleting_a_patient_or_the_account_removes_the_photo():
     assert c.get(f"{P}/me/patients/gone-1/photo", headers=h).status_code == 404
     assert c.get(f"{P}/me/patients/kept-2/photo", headers=h).status_code == 200
     folder = config.UPLOAD_DIR / "patients"
-    assert not any(folder.rglob("gone-1.img")) and any(folder.rglob("kept-2.img"))
+    assert not any(folder.rglob("gone-1-*")) and any(folder.rglob("kept-2-*"))
     assert c.delete(f"{P}/me", headers=h).status_code == 200
-    assert not any(folder.rglob("kept-2.img"))  # "Delete my data" removes the files too
+    assert not any(folder.rglob("kept-2-*"))  # "Delete my data" removes the files too
 
 
 # ---------------------------------------------------------------- bookings

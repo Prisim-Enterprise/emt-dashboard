@@ -28,6 +28,8 @@ MESSAGE_PERMISSION: dict[str, str | None] = {
     "alert": "alerts.view",
     # A customer booking changed; carries only its id, so the Bookings page re-fetches it.
     "booking": "bookings.view",
+    # Something in a customer's family profiles or shared documents changed; carries nothing else.
+    "patient": "patients.view",
     # A hospital's bed count changed: no case data in it.
     "hospital": "hospitals.view",
 }

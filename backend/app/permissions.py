@@ -77,6 +77,8 @@ ALL = "*"  # ADMIN holds every permission
 #   services.manage       PUT /services/{option}: change a bookable service's price, pause or resume it
 #   customer.self         /api/app/v1/...: the customer app's own profile, consent, records, bookings, notifications
 #                         and devices (USER_APP only; each install sees only its own data)
+#   patients.view         GET /patients...: customers' family profiles and the documents they chose to share with doctors
+#                         (health data; every opening is logged), WebSocket "patient"
 #   dev.reset             POST /dev/reset (also needs EMT_ENV=dev)
 PERMISSIONS: dict[Role, frozenset[str]] = {
     Role.ADMIN: frozenset({ALL}),
@@ -92,7 +94,7 @@ PERMISSIONS: dict[Role, frozenset[str]] = {
         "ops.view", "hospitals.view", "master.view", "alerts.view", "alerts.ack", "bookings.view", "bookings.manage",
         "services.manage",
     }),
-    Role.DOCTOR: frozenset({"cases.view", "alerts.view", "clinical.view", "guidance.give", "treatment.update", "chat.view", "chat.post", "chat.call"}),
+    Role.DOCTOR: frozenset({"cases.view", "patients.view", "alerts.view", "clinical.view", "guidance.give", "treatment.update", "chat.view", "chat.post", "chat.call"}),
     Role.AUDITOR: frozenset({"cases.view", "ops.view", "hospitals.view", "master.view", "config.audit_view", "alerts.view", "chat.view", "reports.view", "audit.view"}),
     Role.USER_APP: frozenset({"cases.create", "cases.view_own", "feedback.give", "patient.edit", "customer.self", "cases.caller"}),
     Role.RESPONDER: frozenset({

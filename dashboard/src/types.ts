@@ -352,7 +352,7 @@ export interface Report {
 }
 
 export type AuditType =
-  | "CASE_EVENT" | "CONFIG_CHANGE" | "LOGIN" | "LOGIN_FAILED" | "ALERT_ESCALATED" | "ALERT_ACKNOWLEDGED" | "REPORT_EXPORT";
+  | "CASE_EVENT" | "CONFIG_CHANGE" | "LOGIN" | "LOGIN_FAILED" | "ALERT_ESCALATED" | "ALERT_ACKNOWLEDGED" | "REPORT_EXPORT" | "PATIENT_ACCESS";
 export interface AuditItem {
   at: string; type: AuditType; actor: string; case_id: number | null; case_code: string | null; summary: string;
   detail: Record<string, unknown>;

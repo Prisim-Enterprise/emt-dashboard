@@ -83,6 +83,11 @@ SCRYPT_P = 1
 
 # Uploaded medical records. Kept outside the code folder in production (set EMT_UPLOAD_DIR); git-ignored in dev.
 UPLOAD_DIR = Path(os.environ.get("EMT_UPLOAD_DIR", Path(__file__).resolve().parent.parent / "uploads"))
+# With the project's secret key set, files go to a private Supabase Storage bucket instead of UPLOAD_DIR. The key can read
+# everything in the project: server environment only, never in the repo or an app.
+SUPABASE_SECRET_KEY = os.environ.get("EMT_SUPABASE_SECRET_KEY", "").strip()
+FILES_BUCKET = os.environ.get("EMT_FILES_BUCKET", "emt-files")
+FILE_DELETE_INTERVAL_SEC = 60  # how often deletions that could not be done at once are tried again
 MAX_RECORD_BYTES = 10 * 1024 * 1024
 MAX_EMERGENCY_CONTACTS = 5
 

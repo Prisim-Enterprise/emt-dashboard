@@ -5,27 +5,29 @@ Docs: http://127.0.0.1:8000/docs   (use "Authorize" with the token from POST /ap
 """
 
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import BackgroundTasks, Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import auth, config, escalation, privacy
+from . import auth, config, escalation, files, privacy
 from . import customer
 from . import services as svc
 from .admin_api import router as admin_router
 from .bookings_api import router as bookings_router
+from .patients_api import router as patients_router
 from .customer_api import P as CUSTOMER_PREFIX
 from .customer_api import router as customer_router
-from .customer_api import feedback_loop, send_new_notifications
+from .customer_api import feedback_loop, file_delete_loop, send_new_notifications
 from .auth import User, current_user, current_user_any, require
 from .config import CORS_ORIGINS
 from .db import init_db, reset_db
@@ -37,6 +39,7 @@ from .security import jwt_secret
 from .state_machine import TRANSITIONS, Priority, Status, TransitionError
 
 # Bengaluru bounding box, to reject obviously wrong coordinates.
+log = logging.getLogger("emt.main")
 LAT = dict(ge=12.70, le=13.25)
 LNG = dict(ge=77.30, le=77.90)
 
@@ -48,6 +51,7 @@ async def lifespan(_: FastAPI):
     tasks = [
         asyncio.create_task(escalation.loop(config.ESCALATION_INTERVAL_SEC)),
         asyncio.create_task(feedback_loop(config.FEEDBACK_ASK_INTERVAL_SEC)),
+        asyncio.create_task(file_delete_loop(config.FILE_DELETE_INTERVAL_SEC)),
     ] if config.ESCALATION_INTERVAL_SEC > 0 else []
     try:
         yield
@@ -60,7 +64,7 @@ app = FastAPI(title="EMT Central Dashboard API", version="0.2.0", lifespan=lifes
 app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["*"], allow_headers=["*"], expose_headers=["X-Must-Change-Password"])
 # Register the admin routes directly on the app instead of include_router(): newer FastAPI keeps an included router
 # as one opaque entry, which would hide these routes from the route-coverage tests (every route must need a token).
-for _route in [*admin_router.routes, *reports_router.routes, *customer_router.routes, *bookings_router.routes]:
+for _route in [*admin_router.routes, *reports_router.routes, *customer_router.routes, *bookings_router.routes, *patients_router.routes]:
     app.router.add_api_route(_route.path, _route.endpoint, methods=sorted(_route.methods), status_code=_route.status_code, name=_route.name)
 
 
@@ -115,6 +119,16 @@ async def _cf(request: Request, e: Exception):
 
 @app.exception_handler(customer.NotConfigured)
 async def _nc(request: Request, e: Exception):
+    return _error(request, 503, str(e))
+
+
+@app.exception_handler(files.Missing)
+async def _fm(request: Request, e: Exception):
+    return _error(request, 404, str(e))
+
+
+@app.exception_handler(files.Unavailable)
+async def _fu(request: Request, e: Exception):
     return _error(request, 503, str(e))
 
 
@@ -418,7 +432,7 @@ async def case_candidates(
 
 
 @app.post("/api/cases", status_code=201)
-async def create_case(body: SOSIn, user: User = Depends(require("cases.create", "cases.create_call"))):
+async def create_case(body: SOSIn, background: BackgroundTasks, user: User = Depends(require("cases.create", "cases.create_call"))):
     # The user app may only raise an app SOS; phone calls and a preset priority belong to the call-taker.
     if not user.can("cases.create_call") and (body.source != "APP" or body.priority is not None):
         raise HTTPException(403, "Your role may only create app SOS cases, without a priority")
@@ -426,7 +440,7 @@ async def create_case(body: SOSIn, user: User = Depends(require("cases.create", 
     data.pop("patient_ref")
     data["patient"] = body.patient.model_dump(exclude_unset=True) if body.patient else None
     if user.role == Role.USER_APP and svc.is_install(user.id):
-        return await _app_install_sos(data, user, body.patient_ref)
+        return await _app_install_sos(data, user, background, body.patient_ref)
     created = await push_case(svc.create_case(data, user.actor))
     await escalation.tick()  # a critical SOS alerts at once, not at the next pass
     if user.role == Role.USER_APP:  # the shared dev account: the customer screen needs only a few fields (see services.customer_view)
@@ -434,12 +448,12 @@ async def create_case(body: SOSIn, user: User = Depends(require("cases.create", 
     return created
 
 
-async def _app_install_sos(data: dict, user: User, patient_ref: str | None = None):
+async def _app_install_sos(data: dict, user: User, background: BackgroundTasks, patient_ref: str | None = None):
     """An SOS from a registered install: one open SOS at a time (a further one joins it), a per-hour limit that flags, never drops."""
     result = svc.app_sos(data, user.id, user.actor)
-    if patient_ref and not result["attached"] and customer.attach_patient_photo(result["case"]["id"], user.id, patient_ref):
-        result["case"] = svc.get_case(result["case"]["id"])
     case = await push_case(result["case"])
+    if patient_ref and not result["attached"]:  # after the answer: file storage must never hold up an SOS
+        background.add_task(_attach_patient_photo, case["id"], user.id, patient_ref)
     if result["flag"]:
         await escalation.publish(escalation.Changes(alerts=[("created", result["flag"])]))
     if not result["attached"]:
@@ -449,6 +463,17 @@ async def _app_install_sos(data: dict, user: User, patient_ref: str | None = Non
         out["message"] = "You already have an open emergency. Your message was added to it."
         return JSONResponse(out, status_code=200)
     return out
+
+
+async def _attach_patient_photo(case_id: int, install_id: int, patient_ref: str) -> None:
+    """The case reaches dispatch first; the photo follows as an update of it."""
+    try:
+        attached = await customer.attach_patient_photo(case_id, install_id, patient_ref)
+    except files.Unavailable:
+        log.warning("case %s goes without the patient's photo: file storage unavailable", case_id)
+        return
+    if attached:
+        await push_case(svc.get_case(case_id))
 
 
 @app.post("/api/cases/{case_id}/triage")
@@ -707,7 +732,7 @@ async def caller_location(case_id: int, body: CallerLocationIn, user: User = Dep
 async def add_case_photo(case_id: int, photo: UploadFile = File(...), user: User = Depends(require("cases.caller"))):
     """A photo of the scene or the injury from the caller's app (JPG or PNG, 5 MB, at most 3 per case)."""
     case = _own_case(case_id, user)
-    count = customer.add_case_photo(case, await photo.read(customer.MAX_CASE_PHOTO_BYTES + 1), user.actor)
+    count = await customer.add_case_photo(case, await photo.read(customer.MAX_CASE_PHOTO_BYTES + 1), user.actor)
     await push_case(svc.get_case(case_id))
     return {"ok": True, "photo_count": count}
 
@@ -718,10 +743,8 @@ async def case_photo(case_id: int, photo_id: int, user: User = Depends(require("
     case = svc.get_case(case_id, include_events=False)
     if not auth.can_view_case(user, case) or not auth.clinical_view(user, case):
         raise HTTPException(403, "Your role is not allowed to see this case's photos")
-    path, mime = customer.case_photo(case_id, photo_id)
-    if not path.exists():
-        raise HTTPException(404, "The photo file is missing")
-    return FileResponse(path, media_type=mime, headers={"Cache-Control": "private, no-store"})
+    data, mime = await customer.case_photo(case_id, photo_id)
+    return Response(data, media_type=mime, headers={"Cache-Control": "private, no-store"})
 
 
 @app.get("/api/cases/{case_id}/patient-photo")
@@ -731,8 +754,8 @@ async def case_patient_photo(case_id: int, user: User = Depends(require("cases.v
     case = svc.get_case(case_id, include_events=False)
     if not auth.can_view_case(user, case) or not auth.clinical_view(user, case):
         raise HTTPException(403, "Your role is not allowed to see this case's photos")
-    path, mime = customer.case_patient_photo(case_id)
-    return FileResponse(path, media_type=mime, headers={"Cache-Control": "private, no-store"})
+    data, mime = await customer.case_patient_photo(case_id)
+    return Response(data, media_type=mime, headers={"Cache-Control": "private, no-store"})
 
 
 @app.post("/api/cases/{case_id}/transition")

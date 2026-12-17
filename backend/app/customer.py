@@ -9,14 +9,17 @@ times in UTC, calendar dates as YYYY-MM-DD.
 import hashlib
 import hmac
 import json
+import logging
 import secrets
-import shutil
+import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from . import config
+from . import config, files
 from .db import conn, now_iso, parse_iso
 from .services import BadRequest, NotFound, _all, _one, _tx, create_install
+
+log = logging.getLogger(__name__)
 
 IST = timezone(timedelta(hours=5, minutes=30))
 KINDS = {"patient", "contact", "address"}
@@ -43,6 +46,33 @@ def parse_moment(value: str) -> datetime:
     if dt.tzinfo is None:
         raise BadRequest("Times must include a time zone (Z or +05:30)")
     return dt
+
+
+# ---------------------------------------------------------------- stored files
+
+def _forget_file(path: str) -> None:
+    """Queue a file for removal, in the caller's transaction if there is one. purge_files() does the work."""
+    conn().execute("INSERT OR IGNORE INTO file_deletions (path, at) VALUES (?, ?)", (path, now_iso()))
+
+
+async def purge_files() -> int:
+    """Remove queued files from storage. What fails stays queued for the next pass."""
+    done = 0
+    for row in _all("SELECT path FROM file_deletions ORDER BY at LIMIT 200"):
+        try:
+            await files.delete(row["path"])
+        except files.Unavailable:
+            log.warning("file storage unavailable: deletions stay queued")
+            break
+        conn().execute("DELETE FROM file_deletions WHERE path = ?", (row["path"],))
+        done += 1
+    return done
+
+
+def _require_active(install_id: int) -> None:
+    """Inside the saving transaction: the account may have been deleted while its file was uploading."""
+    if not _one("SELECT 1 AS x FROM users WHERE id = ? AND active = 1", (install_id,)):
+        raise NotFound("This account no longer exists")
 
 
 # ---------------------------------------------------------------- profile items (patients, contacts, addresses)
@@ -93,55 +123,68 @@ def _photo_mime(data: bytes) -> str:
     raise BadRequest("Only JPG or PNG photos can be added")
 
 
-def _patients_dir(install_id: int) -> Path:
-    return config.UPLOAD_DIR / "patients" / str(install_id)
+def _patient_photo_path(install_id: int, patient_id: str, stored_as: str | None) -> str:
+    return f"patients/{install_id}/{stored_as or patient_id + '.img'}"
 
 
-def _patient_photo_path(install_id: int, patient_id: str) -> Path:
-    return _patients_dir(install_id) / f"{patient_id}.img"
+def _patient_photo_row(install_id: int, patient_id: str) -> dict | None:
+    return _one("SELECT * FROM customer_patient_photos WHERE install_id = ? AND patient_id = ?", (install_id, patient_id))
 
 
-def put_patient_photo(install_id: int, patient_id: str, data: bytes) -> None:
+async def put_patient_photo(install_id: int, patient_id: str, data: bytes) -> None:
     """Create or replace. The patient may arrive after its photo (the phone sends both from its outbox), so it isn't required."""
     mime = _photo_mime(data)
-    path = _patient_photo_path(install_id, patient_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_bytes(data)
-    tmp.replace(path)
-    conn().execute(
-        "INSERT INTO customer_patient_photos (install_id, patient_id, mime_type, size_bytes, updated_at) VALUES (?, ?, ?, ?, ?) "
-        "ON CONFLICT (install_id, patient_id) DO UPDATE SET mime_type = excluded.mime_type, size_bytes = excluded.size_bytes, "
-        "updated_at = excluded.updated_at",
-        (install_id, patient_id, mime, len(data), now_iso()),
-    )
+    stored = f"{patient_id}-{secrets.token_hex(4)}.img"
+    path = _patient_photo_path(install_id, patient_id, stored)
+    await files.put(path, data, mime)
+    try:
+        with _tx():
+            _require_active(install_id)
+            old = _patient_photo_row(install_id, patient_id)
+            if old:
+                _forget_file(_patient_photo_path(install_id, patient_id, old["stored_as"]))
+            conn().execute(
+                "INSERT INTO customer_patient_photos (install_id, patient_id, mime_type, size_bytes, updated_at, stored_as) "
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (install_id, patient_id) DO UPDATE SET mime_type = excluded.mime_type, "
+                "size_bytes = excluded.size_bytes, updated_at = excluded.updated_at, stored_as = excluded.stored_as",
+                (install_id, patient_id, mime, len(data), now_iso(), stored),
+            )
+    except Exception:
+        _forget_file(path)
+        raise
 
 
-def patient_photo(install_id: int, patient_id: str) -> tuple[Path, str]:
-    row = _one("SELECT mime_type FROM customer_patient_photos WHERE install_id = ? AND patient_id = ?", (install_id, patient_id))
-    path = _patient_photo_path(install_id, patient_id)
-    if not row or not path.exists():
+async def patient_photo(install_id: int, patient_id: str) -> tuple[bytes, str]:
+    row = _patient_photo_row(install_id, patient_id)
+    if not row:
         raise NotFound("No photo for this patient")
-    return path, row["mime_type"]
+    try:
+        return await files.get(_patient_photo_path(install_id, patient_id, row["stored_as"])), row["mime_type"]
+    except files.Missing:
+        raise NotFound("No photo for this patient") from None
 
 
 def delete_patient_photo(install_id: int, patient_id: str) -> None:
-    """Idempotent."""
-    conn().execute("DELETE FROM customer_patient_photos WHERE install_id = ? AND patient_id = ?", (install_id, patient_id))
-    _patient_photo_path(install_id, patient_id).unlink(missing_ok=True)
+    """Idempotent. The file itself goes with the next purge_files()."""
+    with _tx():
+        row = _patient_photo_row(install_id, patient_id)
+        if row:
+            _forget_file(_patient_photo_path(install_id, patient_id, row["stored_as"]))
+            conn().execute("DELETE FROM customer_patient_photos WHERE install_id = ? AND patient_id = ?", (install_id, patient_id))
 
 
-def attach_patient_photo(case_id: int, install_id: int, patient_id: str) -> bool:
+def _case_patient_photo_path(case_id: int) -> str:
+    return f"cases/{case_id}/patient.img"
+
+
+async def attach_patient_photo(case_id: int, install_id: int, patient_id: str) -> bool:
     """Copy the patient's profile photo onto the SOS, so the responder can recognise them. False if there is none.
     A copy, not a link: deleting or changing the profile photo later doesn't change what the case shows."""
     try:
-        path, mime = patient_photo(install_id, patient_id)
+        data, mime = await patient_photo(install_id, patient_id)
     except NotFound:
         return False
-    data = path.read_bytes()
-    target = _case_photo_dir(case_id) / "patient.img"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(data)
+    await files.put(_case_patient_photo_path(case_id), data, mime)
     conn().execute(
         "INSERT INTO case_patient_photos (case_id, mime_type, size_bytes, at) VALUES (?, ?, ?, ?) "
         "ON CONFLICT (case_id) DO UPDATE SET mime_type = excluded.mime_type, size_bytes = excluded.size_bytes, at = excluded.at",
@@ -150,12 +193,14 @@ def attach_patient_photo(case_id: int, install_id: int, patient_id: str) -> bool
     return True
 
 
-def case_patient_photo(case_id: int) -> tuple[Path, str]:
+async def case_patient_photo(case_id: int) -> tuple[bytes, str]:
     row = _one("SELECT mime_type FROM case_patient_photos WHERE case_id = ?", (case_id,))
-    path = _case_photo_dir(case_id) / "patient.img"
-    if not row or not path.exists():
+    if not row:
         raise NotFound("This case has no patient photo")
-    return path, row["mime_type"]
+    try:
+        return await files.get(_case_patient_photo_path(case_id)), row["mime_type"]
+    except files.Missing:
+        raise NotFound("This case has no patient photo") from None
 
 
 # ---------------------------------------------------------------- consent
@@ -196,6 +241,10 @@ def delete_account(install_id: int) -> None:
     working (the app registers again as a new install). SOS cases stay: they are the control room's operational
     record. Safe to call again."""
     with _tx():
+        for r in _all("SELECT stored_as FROM customer_records WHERE install_id = ?", (install_id,)):
+            _forget_file(_record_path(install_id, r["stored_as"]))
+        for r in _all("SELECT patient_id, stored_as FROM customer_patient_photos WHERE install_id = ?", (install_id,)):
+            _forget_file(_patient_photo_path(install_id, r["patient_id"], r["stored_as"]))
         for table in ("customer_items", "customer_consent", "customer_records", "customer_notifications", "customer_devices",
                       "customer_patient_photos", "customer_accounts"):
             conn().execute(f"DELETE FROM {table} WHERE install_id = ?", (install_id,))
@@ -208,8 +257,6 @@ def delete_account(install_id: int) -> None:
             "INSERT INTO customer_consent_log (install_id, action, at) VALUES (?, 'ACCOUNT_DELETED', ?)", (install_id, now_iso())
         )
         conn().execute("UPDATE users SET active = 0 WHERE id = ? AND role = 'USER_APP'", (install_id,))
-    shutil.rmtree(_install_dir(install_id), ignore_errors=True)
-    shutil.rmtree(_patients_dir(install_id), ignore_errors=True)
 
 
 # ---------------------------------------------------------------- medical records
@@ -218,8 +265,8 @@ RECORD_TYPES = {"prescription", "labReport", "medicalReport", "scan", "bill", "o
 _MAGIC = {"application/pdf": (b"%PDF",), "image/jpeg": (b"\xff\xd8\xff",), "image/png": (b"\x89PNG\r\n\x1a\n",)}
 
 
-def _install_dir(install_id: int) -> Path:
-    return config.UPLOAD_DIR / "records" / str(install_id)
+def _record_path(install_id: int, stored_as: str) -> str:
+    return f"records/{install_id}/{stored_as}"
 
 
 def _record_out(r: dict) -> dict:
@@ -267,7 +314,7 @@ def _check_meta(meta: dict) -> dict:
     return {"patient_id": patient, "type": meta["type"], "title": title, "document_date": day, "notes": notes or None}
 
 
-def create_record(install_id: int, meta: dict, file_name: str, data: bytes) -> dict:
+async def create_record(install_id: int, meta: dict, file_name: str, data: bytes) -> dict:
     """Create-or-return: the phone retries offline uploads with the same id, so a repeat returns the stored record."""
     record_id = (meta.get("id") or "").strip()
     if not record_id or len(record_id) > 64 or not all(ch.isalnum() or ch in "-_" for ch in record_id):
@@ -283,30 +330,33 @@ def create_record(install_id: int, meta: dict, file_name: str, data: bytes) -> d
     mime = sniff_mime(data[:16])
     if not mime:
         raise BadRequest("Only JPG, PNG or PDF files can be uploaded")
-    folder = _install_dir(install_id)
-    folder.mkdir(parents=True, exist_ok=True)
     stored = f"{record_id}-{secrets.token_hex(4)}"
-    (folder / stored).write_bytes(data)
+    path = _record_path(install_id, stored)
+    await files.put(path, data, mime)
     name = Path(file_name or "document").name[:120] or "document"
     try:
         with _tx():
+            _require_active(install_id)
             conn().execute(
                 "INSERT INTO customer_records (install_id, id, patient_id, type, title, document_date, notes, file_name, "
                 "mime_type, size_bytes, stored_as, uploaded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (install_id, record_id, fields["patient_id"], fields["type"], fields["title"], fields["document_date"],
                  fields["notes"], name, mime, len(data), stored, now_iso()),
             )
-    except Exception:
-        (folder / stored).unlink(missing_ok=True)
+    except Exception as e:
+        _forget_file(path)
+        saved = _record(install_id, record_id)
+        if isinstance(e, sqlite3.IntegrityError) and saved:  # the phone sent it twice and the other one finished first
+            return _record_out(saved)
         raise
     return _record_out(_record(install_id, record_id))
 
 
-def record_file(install_id: int, record_id: str) -> tuple[Path, str, str]:
+async def record_file(install_id: int, record_id: str) -> tuple[bytes, str, str]:
     r = _record(install_id, record_id)
     if not r:
         raise NotFound("Record not found")
-    return _install_dir(install_id) / r["stored_as"], r["mime_type"], r["file_name"]
+    return await files.get(_record_path(install_id, r["stored_as"])), r["mime_type"], r["file_name"]
 
 
 def update_record(install_id: int, record_id: str, changes: dict, actor: str) -> dict:
@@ -347,7 +397,7 @@ def delete_record(install_id: int, record_id: str, actor: str) -> None:
             "INSERT INTO record_access_log (install_id, record_id, action, actor, at) VALUES (?, ?, 'DELETED', ?, ?)",
             (install_id, record_id, actor, now_iso()),
         )
-    (_install_dir(install_id) / r["stored_as"]).unlink(missing_ok=True)
+        _forget_file(_record_path(install_id, r["stored_as"]))
 
 
 # ---------------------------------------------------------------- notifications and devices
@@ -776,11 +826,11 @@ def caller_location(case: dict, lat: float, lng: float, accuracy: float | None) 
     return True
 
 
-def _case_photo_dir(case_id: int) -> Path:
-    return config.UPLOAD_DIR / "cases" / str(case_id)
+def _case_photo_path(case_id: int, stored_as: str) -> str:
+    return f"cases/{case_id}/{stored_as}"
 
 
-def add_case_photo(case: dict, data: bytes, actor: str) -> int:
+async def add_case_photo(case: dict, data: bytes, actor: str) -> int:
     """A photo from the caller's app, while the case is open. Returns how many the case now has."""
     if not case["is_active"]:
         raise Conflict("This emergency is already closed")
@@ -791,10 +841,9 @@ def add_case_photo(case: dict, data: bytes, actor: str) -> int:
     mime = sniff_mime(data[:16])
     if mime not in ("image/jpeg", "image/png"):
         raise BadRequest("Only JPG or PNG photos can be added")
-    folder = _case_photo_dir(case["id"])
-    folder.mkdir(parents=True, exist_ok=True)
     stored = secrets.token_hex(8)
-    (folder / stored).write_bytes(data)
+    path = _case_photo_path(case["id"], stored)
+    await files.put(path, data, mime)
     try:
         with _tx():
             count = _one("SELECT COUNT(*) AS n FROM case_photos WHERE case_id = ?", (case["id"],))["n"]
@@ -805,16 +854,114 @@ def add_case_photo(case: dict, data: bytes, actor: str) -> int:
                 (case["id"], stored, mime, len(data), actor, now_iso()),
             )
     except Exception:
-        (folder / stored).unlink(missing_ok=True)
+        _forget_file(path)
         raise
     return count + 1
 
 
-def case_photo(case_id: int, photo_id: int) -> tuple[Path, str]:
+async def case_photo(case_id: int, photo_id: int) -> tuple[bytes, str]:
     row = _one("SELECT stored_as, mime_type FROM case_photos WHERE case_id = ? AND id = ?", (case_id, photo_id))
     if not row:
         raise NotFound("Photo not found")
-    return _case_photo_dir(case_id) / row["stored_as"], row["mime_type"]
+    return await files.get(_case_photo_path(case_id, row["stored_as"])), row["mime_type"]
+
+
+# ---------------------------------------------------------------- patients: the doctors' side (dashboard)
+
+# Consent version 1 did not say that EMT doctors can see the profile, so those customers are not listed until they
+# accept the newer text. No consent row (withdrawn) = not listed either.
+_VISIBLE = ("FROM customer_items i JOIN customer_consent k ON k.install_id = i.install_id AND k.version <> '1' "
+            "JOIN users u ON u.id = i.install_id AND u.active = 1 WHERE i.kind = 'patient'")
+_PHONE = "(SELECT MAX(a.phone) FROM customer_accounts a WHERE a.install_id = i.install_id)"
+PATIENT_PAGE = 50
+_PROFILE_TEXT = ("id", "name", "relation", "gender", "dateOfBirth", "bloodGroup", "insuranceProvider", "insurancePolicyNumber")
+_PROFILE_LISTS = ("allergies", "conditions", "medicines")
+
+
+def _profile(data: str) -> dict:
+    """The known fields of a saved patient. The phone's JSON is kept as sent, so anything unexpected in it is left out."""
+    p = json.loads(data)
+    return {**{k: p[k] if isinstance(p.get(k), str) else None for k in _PROFILE_TEXT},
+            **{k: [x for x in p.get(k) or [] if isinstance(x, str)] for k in _PROFILE_LISTS}}
+
+
+_SEARCH_LIMIT = 500  # rows looked at per search, so a search can never hold up the event loop
+_SAME_VISIT = timedelta(minutes=10)
+
+
+def staff_list_patients(search: str | None = None, case_id: int | None = None, page: int = 1) -> dict:
+    """Newest change first. `search` is part of a name or of the account's phone number; `case_id` keeps the family of
+    the customer who raised that SOS."""
+    where, args = "", []
+    if case_id is not None:
+        where += " AND i.install_id IN (SELECT s.install_id FROM install_sos s WHERE s.case_id = ?)"
+        args.append(case_id)
+    cols = (f"SELECT i.install_id, i.data, i.updated_at, {_PHONE} AS phone, (SELECT COUNT(*) FROM customer_records r WHERE "
+            "r.install_id = i.install_id AND r.patient_id = i.id AND r.shared_with_doctors_at IS NOT NULL) AS shared ")
+    order = " ORDER BY i.updated_at DESC, i.install_id, i.id LIMIT ?"
+    text = (search or "").strip()
+    skip = (page - 1) * PATIENT_PAGE
+    if not text:
+        total = _one(f"SELECT COUNT(*) AS n {_VISIBLE}{where}", tuple(args))["n"]
+        rows = _all(cols + _VISIBLE + where + order + " OFFSET ?", (*args, PATIENT_PAGE, skip))
+    else:
+        like = "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        digits = "".join(ch for ch in text if ch.isdigit())
+        by_phone = len(digits) >= 4 and not any(ch.isalpha() for ch in text)
+        where += f" AND {_PHONE} LIKE ?" if by_phone else " AND i.data LIKE ? ESCAPE '\\'"
+        rows = _all(cols + _VISIBLE + where + order, (*args, f"%{digits[-10:]}%" if by_phone else like, _SEARCH_LIMIT))
+        if not by_phone:  # the saved JSON matched somewhere: keep names only, never "who has this condition?"
+            rows = [r for r in rows if text.lower() in (json.loads(r["data"]).get("name") or "").lower()]
+        total, rows = len(rows), rows[skip:skip + PATIENT_PAGE]
+    return {
+        "total": total, "page": page, "pages": max(1, -(-total // PATIENT_PAGE)),
+        "items": [{**{k: p.get(k) for k in ("id", "name", "relation", "gender", "dateOfBirth", "bloodGroup")},
+                   "installId": r["install_id"], "phone": r["phone"], "sharedRecords": r["shared"], "updatedAt": r["updated_at"]}
+                  for r in rows for p in [_profile(r["data"])]],
+    }
+
+
+def _visible_patient(install_id: int, patient_id: str) -> dict:
+    row = _one(f"SELECT i.data, i.updated_at, {_PHONE} AS phone {_VISIBLE} AND i.install_id = ? AND i.id = ?", (install_id, patient_id))
+    if not row:
+        raise NotFound("Patient not found")
+    return row
+
+
+def staff_get_patient(install_id: int, patient_id: str, actor: str) -> dict:
+    """Everything a doctor may see of one patient. The opening is logged, once per visit of a few minutes."""
+    row = _visible_patient(install_id, patient_id)
+    since = _iso(parse_iso(now_iso()) - _SAME_VISIT)
+    if not _one("SELECT 1 AS x FROM patient_access_log WHERE install_id = ? AND patient_id = ? AND actor = ? AND at >= ?",
+                (install_id, patient_id, actor, since)):
+        conn().execute("INSERT INTO patient_access_log (install_id, patient_id, actor, at) VALUES (?, ?, ?, ?)",
+                       (install_id, patient_id, actor, now_iso()))
+    family = {p["id"] for p in list_items(install_id, "patient")}
+    shared = [r for r in list_records(install_id) if r["sharedWithDoctorsAt"]]
+    return {
+        **_profile(row["data"]), "installId": install_id, "phone": row["phone"], "updatedAt": row["updated_at"],
+        "hasPhoto": _patient_photo_row(install_id, patient_id) is not None,
+        "emergencyContacts": list_items(install_id, "contact"), "addresses": list_items(install_id, "address"),
+        "records": [r for r in shared if r["patientId"] == patient_id],
+        "otherRecords": [r for r in shared if r["patientId"] not in family],  # kept after a family member was removed
+    }
+
+
+async def staff_patient_photo(install_id: int, patient_id: str) -> tuple[bytes, str]:
+    _visible_patient(install_id, patient_id)
+    return await patient_photo(install_id, patient_id)
+
+
+async def staff_record_file(install_id: int, record_id: str, actor: str) -> tuple[bytes, str, str]:
+    """A document, only while its owner shares it with doctors and their consent stands. Every opening is logged."""
+    r = _one("SELECT r.shared_with_doctors_at AS at FROM customer_records r JOIN customer_consent k ON k.install_id = r.install_id "
+             "AND k.version <> '1' JOIN users u ON u.id = r.install_id AND u.active = 1 WHERE r.install_id = ? AND r.id = ?", (install_id, record_id))
+    if not r or not r["at"]:
+        raise NotFound("This document is not shared with doctors")
+    out = await record_file(install_id, record_id)
+    conn().execute("INSERT INTO record_access_log (install_id, record_id, action, actor, at) VALUES (?, ?, 'OPENED', ?, ?)",
+                   (install_id, record_id, actor, now_iso()))
+    return out
 
 
 # ---------------------------------------------------------------- bookings: the staff side (dashboard)

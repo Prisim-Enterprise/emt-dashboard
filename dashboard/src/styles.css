@@ -395,6 +395,13 @@ ul.history { list-style: none; margin: 0; padding: 0; display: flex; flex-direct
 .bookings-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; }
 .bookings-layout:has(.booking-panel) { grid-template-columns: minmax(0, 1fr) 380px; }
 .booking-panel { position: sticky; top: 0; }
+.patient-panel { max-height: calc(100vh - 90px); overflow-y: auto; }
+.patient-photo { width: 120px; height: 120px; object-fit: cover; border-radius: 8px; }
+.patient-records { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.record-viewer { position: fixed; inset: 16px; z-index: 2000; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.record-viewer .row { display: flex; justify-content: space-between; align-items: center; }
+.record-viewer iframe { flex: 1; border: 0; background: #fff; }
+.record-viewer img { flex: 1; min-height: 0; object-fit: contain; }
 .booking-panel .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .booking-panel h4 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin: 4px 0 0; }
 .facts { display: grid; gap: 6px; margin: 0; font-size: 13px; }
