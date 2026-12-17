@@ -54,7 +54,7 @@ def test_me_returns_the_permissions_the_dashboard_uses():
     c = fresh_client()
     perms = lambda user: c.get("/api/me", headers=H(c, user)).json()["permissions"]  # noqa: E731
     assert perms("admin") == ["*"]
-    assert perms("dr.rao") == ["alerts.view", "body.mark", "cases.view", "chat.call", "chat.post", "chat.view", "clinical.view", "guidance.give", "treatment.update"]
+    assert perms("dr.rao") == ["alerts.view", "body.mark", "cases.view", "chat.call", "chat.post", "chat.view", "clinical.view", "guidance.give", "patients.view", "treatment.update"]
     assert "cases.create_call" in perms("asha") and "cases.triage" in perms("asha")
     assert "cases.triage" not in perms("vikram") and "cases.transition.handover_close" in perms("vikram")
     assert perms("auditor") == sorted(perms("auditor")) and not any("transition" in p for p in perms("auditor"))

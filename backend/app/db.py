@@ -1,7 +1,7 @@
 """SQLite storage using Python's built-in sqlite3.
 
 SQLAlchemy's compiled extension is blocked by Windows Application Control on the dev PC,
-so Phase 0 talks to SQLite directly. All SQL lives in this file and services.py; moving
+so Phase 0 talks to SQLite directly. All SQL lives in this file, services.py, master.py, reports.py and customer.py; moving
 to PostgreSQL + PostGIS later means replacing this layer, not the API.
 """
 
@@ -253,6 +253,14 @@ CREATE TABLE IF NOT EXISTS case_duplicate_links (
 );
 
 -- Editable rules, seeded from config.py. One SLA row per priority.
+-- Current price and on/off of each bookable service (codes in config.SERVICE_CATALOG). Seeded from config; staff edit
+-- it in the dashboard. A booking copies the price when it is made, so a later change never touches it.
+CREATE TABLE IF NOT EXISTS service_prices (
+    option TEXT PRIMARY KEY,
+    price_inr INTEGER NOT NULL CHECK (price_inr > 0),
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    updated_at TEXT
+);
 CREATE TABLE IF NOT EXISTS sla_rules (
     priority TEXT PRIMARY KEY CHECK (priority IN ('CRITICAL', 'HIGH', 'NORMAL')),
     assign_min REAL NOT NULL CHECK (assign_min > 0),
@@ -418,6 +426,167 @@ CREATE TABLE IF NOT EXISTS app_config (
 );
 """
 
+# Customer-app data, owned by one install (users.id of a USER_APP account). Ids of patients, contacts, addresses and
+# records are made on the phone (offline-first), so they are unique per install only.
+CUSTOMER_SCHEMA = """
+-- Patients, emergency contacts and saved addresses: the phone's own JSON copy, stored as sent.
+CREATE TABLE IF NOT EXISTS customer_items (
+    install_id INTEGER NOT NULL REFERENCES users(id),
+    kind TEXT NOT NULL CHECK (kind IN ('patient', 'contact', 'address')),
+    id TEXT NOT NULL,
+    data TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT '',         -- list order; '' = saved before this column existed
+    PRIMARY KEY (install_id, kind, id)
+);
+CREATE TABLE IF NOT EXISTS customer_consent (
+    install_id INTEGER PRIMARY KEY REFERENCES users(id),
+    version TEXT NOT NULL,
+    accepted_at TEXT NOT NULL,
+    recorded_at TEXT NOT NULL
+);
+-- Proof of consent: every acceptance and withdrawal. No foreign key: it must outlive the install's data.
+CREATE TABLE IF NOT EXISTS customer_consent_log (
+    id INTEGER PRIMARY KEY,
+    install_id INTEGER NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('ACCEPTED', 'WITHDRAWN', 'ACCOUNT_DELETED')),
+    version TEXT,
+    accepted_at TEXT,
+    at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS customer_records (
+    install_id INTEGER NOT NULL REFERENCES users(id),
+    id TEXT NOT NULL,
+    patient_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    document_date TEXT NOT NULL,
+    notes TEXT,
+    file_name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    stored_as TEXT NOT NULL,
+    uploaded_at TEXT NOT NULL,
+    shared_with_doctors_at TEXT,
+    PRIMARY KEY (install_id, id)
+);
+-- Every change to a record's doctor-sharing consent and every deletion. Kept after the record is gone.
+CREATE TABLE IF NOT EXISTS record_access_log (
+    id INTEGER PRIMARY KEY,
+    install_id INTEGER NOT NULL,
+    record_id TEXT NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('SHARED', 'UNSHARED', 'OPENED', 'DELETED')),
+    actor TEXT NOT NULL,
+    at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_record_access_at ON record_access_log(at);
+-- Which staff member opened which patient's profile. Kept after the profile is gone; ids only, no names.
+CREATE TABLE IF NOT EXISTS patient_access_log (
+    id INTEGER PRIMARY KEY,
+    install_id INTEGER NOT NULL,
+    patient_id TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_patient_access_at ON patient_access_log(at);
+CREATE TABLE IF NOT EXISTS bookings (
+    id TEXT PRIMARY KEY,
+    install_id INTEGER NOT NULL REFERENCES users(id),
+    reference TEXT NOT NULL UNIQUE,
+    option TEXT NOT NULL,
+    patient_id TEXT,
+    patient_name TEXT NOT NULL,
+    address TEXT NOT NULL,
+    slot_start TEXT NOT NULL,
+    slot_end TEXT NOT NULL,
+    price_inr INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('confirmed', 'cancelled')),
+    notes TEXT,
+    assigned_to TEXT,
+    payment_mode TEXT NOT NULL CHECK (payment_mode IN ('payNow', 'payLater')),
+    payment_status TEXT NOT NULL DEFAULT 'pending' CHECK (payment_status IN ('pending', 'paid', 'refundInitiated', 'refunded')),
+    payment TEXT,
+    order_id TEXT,
+    created_at TEXT NOT NULL,
+    cancelled_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_bookings_install ON bookings(install_id);
+-- Everything that happened to a booking and who did it (customer app or staff).
+CREATE TABLE IF NOT EXISTS booking_events (
+    id INTEGER PRIMARY KEY,
+    booking_id TEXT NOT NULL REFERENCES bookings(id),
+    action TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    note TEXT,
+    at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_booking_events ON booking_events(booking_id, at);
+CREATE INDEX IF NOT EXISTS ix_bookings_slot ON bookings(slot_start);
+CREATE TABLE IF NOT EXISTS customer_notifications (
+    id INTEGER PRIMARY KEY,
+    install_id INTEGER NOT NULL REFERENCES users(id),
+    type TEXT NOT NULL CHECK (type IN ('sos', 'booking', 'payment', 'record', 'general')),
+    title TEXT NOT NULL,
+    body TEXT,
+    route TEXT,
+    created_at TEXT NOT NULL,
+    read_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_customer_notifications ON customer_notifications(install_id, created_at);
+-- A family member's photo from the customer app's profile, so responders can recognise the patient. One per patient;
+-- the file is patients/<install>/<stored_as> (app/files.py). Personal data: erased with "Delete my data".
+CREATE TABLE IF NOT EXISTS customer_patient_photos (
+    install_id INTEGER NOT NULL REFERENCES users(id),
+    patient_id TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    updated_at TEXT NOT NULL,
+    stored_as TEXT,                              -- file name; NULL = from before this column: <patient_id>.img
+    PRIMARY KEY (install_id, patient_id)
+);
+-- Files whose row is gone but which still have to be removed from storage. Written in the same transaction as the
+-- delete, so "Delete my data" is finished even if the storage was unreachable at that moment.
+CREATE TABLE IF NOT EXISTS file_deletions (
+    path TEXT PRIMARY KEY,
+    at TEXT NOT NULL
+);
+-- The patient's photo as it was when the SOS was raised (copied from the profile, so later changes don't touch the
+-- case). Health data: staff with clinical view, and the responder or hospital on the case.
+CREATE TABLE IF NOT EXISTS case_patient_photos (
+    case_id INTEGER PRIMARY KEY REFERENCES cases(id),
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    at TEXT NOT NULL
+);
+-- Photos the caller added to their SOS from the app (at most 3 per case). Health data: staff with clinical view only.
+CREATE TABLE IF NOT EXISTS case_photos (
+    id INTEGER PRIMARY KEY,
+    case_id INTEGER NOT NULL REFERENCES cases(id),
+    stored_as TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    actor TEXT NOT NULL,
+    at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_case_photos ON case_photos(case_id);
+-- Push tokens (Firebase). Sending push needs the Firebase server credentials, which come later.
+CREATE TABLE IF NOT EXISTS customer_devices (
+    token TEXT PRIMARY KEY,
+    install_id INTEGER NOT NULL REFERENCES users(id),
+    platform TEXT NOT NULL,
+    app_env TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+-- A person signed in with phone OTP (Supabase Auth user id) and the one customer account that is theirs.
+CREATE TABLE IF NOT EXISTS customer_accounts (
+    supabase_user_id TEXT PRIMARY KEY,
+    install_id INTEGER NOT NULL UNIQUE REFERENCES users(id),
+    phone TEXT,
+    created_at TEXT NOT NULL,
+    last_login_at TEXT NOT NULL
+);
+"""
+
 # Demo master data. Areas are real Bengaluru localities with approximate centres;
 # hospital names, beds and fleet sizes are made up for the prototype.
 AREAS = [
@@ -497,7 +666,7 @@ def conn():
             # The adapter needs to know which tables return an id and which column each case-insensitive index protects.
             # Translating the schema is what records that, so do it for every process, not only the one that runs the DDL
             # (on an existing database, and so on almost every serverless instance, the DDL is skipped).
-            pg.translate_schema(SCHEMA + AUTH_SCHEMA)
+            pg.translate_schema(SCHEMA + AUTH_SCHEMA + CUSTOMER_SCHEMA)
             _conn = pg.PgConnection(config.DATABASE_URL, config.PG_SCHEMA)
         else:
             DB_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -522,7 +691,7 @@ def lock_conn():
 
 # Bump when SCHEMA / AUTH_SCHEMA / migrate() change. A PostgreSQL database that already carries this version skips the DDL at
 # start-up (a serverless function cold-starts often, and 60 CREATE statements per start is wasted work and a race).
-SCHEMA_VERSION = "3"  # 3: case_body_marks
+SCHEMA_VERSION = "4"  # 3: case_body_marks; 4: customer app (profile, records, bookings, inbox)
 _PG_LOCK = 7_243_001  # advisory-lock key that serialises schema creation between instances starting at the same time
 
 
@@ -537,7 +706,7 @@ def _create_pg_schema(c) -> None:
     c.execute("BEGIN")
     try:
         c.execute("SELECT pg_advisory_xact_lock(?)", (_PG_LOCK,))  # released at COMMIT; a second instance waits here, then finds the work done
-        c.executescript(pg.translate_schema(SCHEMA + AUTH_SCHEMA))
+        c.executescript(pg.translate_schema(SCHEMA + AUTH_SCHEMA + CUSTOMER_SCHEMA))
         c.execute("COMMIT")
     except BaseException:
         c.execute("ROLLBACK")
@@ -557,6 +726,7 @@ def init_db(seed: bool = True) -> None:
     else:
         c.executescript(SCHEMA)
         c.executescript(AUTH_SCHEMA)
+        c.executescript(CUSTOMER_SCHEMA)
         migrate(c)
     try:
         if seed and c.execute("SELECT COUNT(*) FROM areas").fetchone()[0] == 0:
@@ -572,6 +742,9 @@ def init_db(seed: bool = True) -> None:
 
 
 _RESET_TABLES = (
+    "booking_events", "bookings", "customer_items", "customer_consent", "customer_consent_log", "customer_records",
+    "record_access_log", "patient_access_log", "customer_notifications", "customer_patient_photos", "file_deletions",
+    "case_patient_photos", "case_photos", "customer_devices", "customer_accounts", "service_prices",
     "install_sos", "app_installs", "app_config", "case_duplicate_links", "hospital_prealerts", "responder_assignments",
     "coverage_gaps", "chat_reads", "case_messages", "case_vitals", "case_guidance", "case_body_marks", "treatment_updates", "alerts",
     "case_tried_responders", "case_events", "users", "responders", "cases", "doctors", "hospital_specialties", "hospitals",
@@ -625,11 +798,13 @@ def reset_db() -> None:
     # describes the demo rows being wiped, and their ids restart from 1 (dev only; production has no reset).
     c.execute("PRAGMA foreign_keys = OFF")
     c.executescript(
+        "DROP TABLE IF EXISTS file_deletions; DROP TABLE IF EXISTS patient_access_log; DROP TABLE IF EXISTS customer_items; DROP TABLE IF EXISTS customer_consent; DROP TABLE IF EXISTS customer_consent_log; DROP TABLE IF EXISTS customer_records; DROP TABLE IF EXISTS record_access_log; DROP TABLE IF EXISTS booking_events; DROP TABLE IF EXISTS bookings; DROP TABLE IF EXISTS customer_notifications; DROP TABLE IF EXISTS customer_devices; DROP TABLE IF EXISTS case_photos; DROP TABLE IF EXISTS case_patient_photos; DROP TABLE IF EXISTS customer_patient_photos; DROP TABLE IF EXISTS customer_accounts;"
+        "DROP TABLE IF EXISTS service_prices;"
         "DROP TABLE IF EXISTS install_sos; DROP TABLE IF EXISTS app_installs; DROP TABLE IF EXISTS app_config; DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS responder_assignments; DROP TABLE IF EXISTS coverage_gaps; DROP TABLE IF EXISTS chat_reads; DROP TABLE IF EXISTS case_messages; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS case_body_marks; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
         "DROP TABLE IF EXISTS cases; DROP TABLE IF EXISTS doctors; DROP TABLE IF EXISTS hospital_specialties;"
         "DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS specialties; DROP TABLE IF EXISTS ambulance_partners;"
         "DROP TABLE IF EXISTS wards; DROP TABLE IF EXISTS areas; DROP TABLE IF EXISTS divisions;"
-        "DROP TABLE IF EXISTS sla_rules; DROP TABLE IF EXISTS priority_rules; DROP TABLE IF EXISTS settings; DROP TABLE IF EXISTS alert_settings;"
+        "DROP TABLE IF EXISTS sla_rules; DROP TABLE IF EXISTS priority_rules; DROP TABLE IF EXISTS settings; DROP TABLE IF EXISTS alert_settings; DROP TABLE IF EXISTS service_prices;"
         "DROP TABLE IF EXISTS config_audit;"
     )
     c.execute("PRAGMA foreign_keys = ON")
@@ -693,6 +868,24 @@ def migrate(c: sqlite3.Connection) -> None:
             ("patient_sex", "TEXT CHECK (patient_sex IN ('M', 'F', 'OTHER'))"), ("patient_conditions", "TEXT"),
             ("patient_allergies", "TEXT"), ("patient_phone", "TEXT"), ("emergency_type", "TEXT"), ("auto_priority", "TEXT"),
         ):
+            _add_column(c, "cases", col, decl)
+        # Who is on each vehicle and how the caller reaches them (shared with the caller while the vehicle is coming).
+        _add_column(c, "responders", "crew_name", "TEXT")
+        _add_column(c, "responders", "contact_phone", "TEXT")
+        # Bookings: the customer's number (for the visit), who was assigned and how to reach them.
+        if _columns(c, "bookings"):  # the table comes with the customer schema; an older database may not have it yet
+            for col in ("contact_phone", "assigned_phone"):
+                _add_column(c, "bookings", col, "TEXT")
+            # The customer's rating after the visit, and when their inbox asked for it.
+            for col, decl in (("feedback_rating", "INTEGER CHECK (feedback_rating BETWEEN 1 AND 5)"), ("feedback_comment", "TEXT"),
+                              ("feedback_at", "TEXT"), ("feedback_asked_at", "TEXT")):
+                _add_column(c, "bookings", col, decl)
+        if _columns(c, "customer_patient_photos"):
+            _add_column(c, "customer_patient_photos", "stored_as", "TEXT")
+        if _columns(c, "customer_items"):
+            _add_column(c, "customer_items", "created_at", "TEXT NOT NULL DEFAULT ''")
+        # The caller's live position from the customer app, until someone is on scene.
+        for col, decl in (("caller_lat", "DOUBLE PRECISION"), ("caller_lng", "DOUBLE PRECISION"), ("caller_accuracy_m", "DOUBLE PRECISION"), ("caller_located_at", "TEXT")):
             _add_column(c, "cases", col, decl)
         c.execute("UPDATE cases SET created_by = (SELECT e.actor FROM case_events e WHERE e.case_id = cases.id ORDER BY e.id LIMIT 1) WHERE created_by IS NULL")
         _add_column(c, "case_events", "kind", "TEXT")
@@ -762,6 +955,8 @@ def seed_rules(c: sqlite3.Connection) -> None:
         ("shift1_start_hour", 6), ("shift2_start_hour", 14), ("shift3_start_hour", 22),  # report shifts, IST hours (placeholder: 06-14, 14-22, 22-06)
     ):
         c.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT DO NOTHING", (key, value))
+    for option, (_, price, *_) in config.SERVICE_CATALOG.items():
+        c.execute("INSERT INTO service_prices (option, price_inr, active) VALUES (?, ?, 1) ON CONFLICT DO NOTHING", (option, price))
     for alert_type, roles in ALERT_DEFAULTS.items():
         c.execute(
             "INSERT INTO alert_settings (alert_type, enabled, roles, escalate_after_minutes, escalate_to_roles) "
@@ -815,6 +1010,8 @@ def _seed(c: sqlite3.Connection) -> None:
                 partner_id if partner else None,
             ),
         )
+    # Demo crew and a clearly fake number on every vehicle (real ones are entered on the Fleet page).
+    c.execute("UPDATE responders SET crew_name = 'Demo crew ' || code, contact_phone = ?", (DEMO_PHONE,))
     c.execute("COMMIT")
 
 

@@ -11,6 +11,7 @@ const TYPES: { key: AuditType; label: string }[] = [
   { key: "ALERT_ESCALATED", label: "Alerts escalated" },
   { key: "ALERT_ACKNOWLEDGED", label: "Alerts acknowledged" },
   { key: "REPORT_EXPORT", label: "Report exports" },
+  { key: "PATIENT_ACCESS", label: "Patient files opened" },
 ];
 const PAGE_SIZE = 50;
 
@@ -67,6 +68,7 @@ function Detail({ item }: { item: AuditItem }) {
     const parts = Object.entries(f).filter(([, v]) => v !== null && v !== "").map(([k, v]) => `${k.replaceAll("_", " ")}: ${String(v)}`);
     return <span>{String(d.report)} · {String(d.rows)} rows{parts.length ? ` · ${parts.join(", ")}` : ""}</span>;
   }
+  if (item.type === "PATIENT_ACCESS") return <span className="muted">customer account {String(d.account)} · {d.document ? `document ${String(d.document)}` : `patient ${String(d.profile)}`}</span>;
   if (item.type === "LOGIN_FAILED" || item.type === "LOGIN") return <span className="muted">{d.ip ? `from ${String(d.ip)}` : ""}</span>;
   if (item.type === "ALERT_ESCALATED" || item.type === "ALERT_ACKNOWLEDGED") return <span className="muted">level {String(d.escalation_level)}</span>;
   return null;

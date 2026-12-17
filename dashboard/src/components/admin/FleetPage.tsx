@@ -91,14 +91,16 @@ function VehicleForm({ existing, areas, partners, onClose, onSaved }: {
 }) {
   const [v, setV] = useState({
     type: existing?.type ?? "BIKE", code: existing?.code ?? "", area_id: existing ? String(existing.area_id) : "",
-    registration_no: existing?.registration_no ?? "", ambulance_level: existing?.ambulance_level ?? "",
+    registration_no: existing?.registration_no ?? "", crew_name: existing?.crew_name ?? "", contact_phone: existing?.contact_phone ?? "",
+    ambulance_level: existing?.ambulance_level ?? "",
     operator: existing?.operator ?? "OWN", partner_id: existing?.partner_id ? String(existing.partner_id) : "",
   });
-  const s = useSubmit(["code", "area_id", "registration_no", "ambulance_level", "operator", "partner_id", "type"]);
+  const s = useSubmit(["code", "area_id", "registration_no", "crew_name", "contact_phone", "ambulance_level", "operator", "partner_id", "type"]);
   const set = (k: keyof typeof v) => (e: { target: { value: string } }) => setV({ ...v, [k]: e.target.value });
   const amb = v.type === "AMBULANCE";
   const save = async () => {
-    const common = { code: v.code, area_id: v.area_id ? Number(v.area_id) : undefined, registration_no: v.registration_no.trim() || null };
+    const common = { code: v.code, area_id: v.area_id ? Number(v.area_id) : undefined, registration_no: v.registration_no.trim() || null,
+      crew_name: v.crew_name.trim() || null, contact_phone: v.contact_phone.trim() || null };
     const ambFields = amb
       ? { ambulance_level: v.ambulance_level || null, operator: v.operator, ...(v.operator === "PARTNER" && v.partner_id ? { partner_id: Number(v.partner_id) } : {}) } // OWN: the server clears the partner itself
       : {};
@@ -125,6 +127,10 @@ function VehicleForm({ existing, areas, partners, onClose, onSaved }: {
           </select>
         </Field>
         <Field label="Registration number" error={s.fields.registration_no}><input value={v.registration_no} onChange={set("registration_no")} placeholder="KA-01-AB-1234" /></Field>
+      </div>
+      <div className="two">
+        <Field label="Crew name" error={s.fields.crew_name} hint="Shown to the caller while this vehicle is on its way"><input value={v.crew_name} onChange={set("crew_name")} /></Field>
+        <Field label="Contact number" error={s.fields.contact_phone} hint="The caller can call this while the vehicle is on its way"><input value={v.contact_phone} onChange={set("contact_phone")} placeholder="98450 00000" /></Field>
       </div>
       {amb && (
         <div className="two">

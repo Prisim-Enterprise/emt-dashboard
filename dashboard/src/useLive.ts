@@ -12,6 +12,8 @@ type Msg =
   | { type: "config"; entity: string; action: string; id: number | string | null }
   | { type: "hospital"; hospital: Hospital }
   | { type: "chat"; case_id: number; message: ChatMessage }
+  | { type: "booking"; id: string }
+  | { type: "patient" }
   | { type: "reset" };
 
 export interface Live {
@@ -30,6 +32,10 @@ export interface Live {
   lastCaseUpdate: Case | null;
   /** Bumps every time an admin changes master data or rules; screens that show it refetch when it changes. */
   configVersion: number;
+  /** Bumps when a customer booking changes (created, paid, assigned, cancelled); the Bookings page refetches. */
+  bookingsVersion: number;
+  /** Bumps when a customer changes a family profile or a shared document; the Patients page refetches. */
+  patientsVersion: number;
   /** Unread chat messages per case id (only cases with some). */
   unread: Map<number, number>;
   /** The newest chat message pushed live. */
@@ -62,6 +68,8 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
   const [liveError, setLiveError] = useState<string | null>(null);
   const [lastCaseUpdate, setLastCaseUpdate] = useState<Case | null>(null);
   const [configVersion, setConfigVersion] = useState(0);
+  const [bookingsVersion, setBookingsVersion] = useState(0);
+  const [patientsVersion, setPatientsVersion] = useState(0);
   const [unread, setUnread] = useState(new Map<number, number>());
   const [lastChat, setLastChat] = useState<ChatMessage | null>(null);
   const visibleChat = useRef<number | null>(null);
@@ -171,6 +179,10 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
             if (seeOps) api.stats().then(setStats).catch(() => undefined);
             setConfigVersion((v) => v + 1);
           }, 400);
+        } else if (msg.type === "booking") {
+          setBookingsVersion((v) => v + 1);
+        } else if (msg.type === "patient") {
+          setPatientsVersion((v) => v + 1);
         } else if (msg.type === "reset") {
           loadAll().catch(() => undefined);
         }
@@ -210,7 +222,7 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
     }
   }, []);
 
-  return { cases, responders, hospitals, areas, stats, alerts, applyAlert, connected, liveError, lastCaseUpdate, configVersion, unread, lastChat, setChatVisible };
+  return { cases, responders, hospitals, areas, stats, alerts, applyAlert, connected, liveError, lastCaseUpdate, configVersion, bookingsVersion, patientsVersion, unread, lastChat, setChatVisible };
 }
 
 /** Re-renders every second so timers and SLA countdowns stay live. */

@@ -180,7 +180,7 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261211-0001",
+  "code": "EMT-261217-0001",
   "status": "NEW",
   "priority": "HIGH",
   "created_at": "2026-12-11T11:03:47.823+00:00",
@@ -207,7 +207,7 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261211-0001",
+  "code": "EMT-261217-0001",
   "status": "NEW",
   "priority": "HIGH",
   "created_at": "2026-12-11T11:03:47.823+00:00",
@@ -233,13 +233,18 @@ Authorization: Bearer <token>
 [
   {
     "id": 1,
-    "code": "EMT-261211-0001",
+    "code": "EMT-261217-0001",
     "status": "BIKE_ON_SCENE",
     "priority": "HIGH",
     "created_at": "2026-12-11T11:03:47.823+00:00",
     "bike": {
       "code": "B-JAY-2",
-      "eta_min": null
+      "eta_min": null,
+      "crew_name": "Demo crew B-JAY-2",
+      "contact_phone": "080-0000-0000",
+      "registration_no": null,
+      "lat": null,
+      "lng": null
     },
     "ambulance": null
   }
@@ -260,13 +265,18 @@ Authorization: Bearer <token>
 ```json
 {
   "id": 1,
-  "code": "EMT-261211-0001",
+  "code": "EMT-261217-0001",
   "status": "BIKE_ON_SCENE",
   "priority": "HIGH",
   "created_at": "2026-12-11T11:03:47.823+00:00",
   "bike": {
     "code": "B-JAY-2",
-    "eta_min": null
+    "eta_min": null,
+    "crew_name": "Demo crew B-JAY-2",
+    "contact_phone": "080-0000-0000",
+    "registration_no": null,
+    "lat": null,
+    "lng": null
   },
   "ambulance": null
 }
@@ -320,6 +330,21 @@ Content-Type: application/json
 ```
 
 
+#### `POST /api/cases/{case_id}/caller-cancel`
+
+The caller cancels their own SOS (no body). Allowed until a responder has reached the patient; after that, or once the case is over, `409` with a `detail` to show. The reply is the customer view with `status: CANCELLED`. The dispatcher sees the cancellation at once, marked as done by the caller.
+
+
+#### `POST /api/cases/{case_id}/caller-location`
+
+The caller's live position while they wait: `lat`, `lng` (inside Bengaluru) and optional `accuracy` in metres. Send it every 10 s or so after a move. Once a responder is on scene, or the case is over, the reply is `{"ok": true, "ignored": true}`: stop sending. The dispatcher's map shows it as the caller's position, separate from the SOS location.
+
+
+#### `POST /api/cases/{case_id}/photos`
+
+A photo of the scene or injury: multipart field `photo`, JPG or PNG (checked by content), 5 MB, at most 3 per case (`409` after that), only while the case is open. Reply `201` with `photo_count`. The app can never read photos back; only staff with clinical view and the responder or hospital on the case can (`GET /api/cases/{case_id}/photos/{photo_id}`).
+
+
 #### `GET /api/me`
 
 Who this token is: the install's account, its role and its permissions. Useful to check a stored token still works.
@@ -341,9 +366,9 @@ Authorization: Bearer <token>
   "actor": "user-app:install-7d228fca",
   "must_change_password": false,
   "permissions": [
+    "cases.caller",
     "cases.create",
-    "cases.view_own",
-    "... 2 more"
+    "... 4 more"
   ]
 }
 ```
@@ -614,8 +639,8 @@ Content-Type: application/json
 ### 1.5 Live updates
 
 Connect to `wss://<host>/ws?token=<token>` (the token goes in the query string because browsers and many mobile socket libraries cannot set headers on a WebSocket).
-The app receives **only `case` messages, only for cases its install created, and only the customer fields**. It never receives chat, alerts, responders,
-stats, hospital beds or configuration messages. The server sends nothing else and ignores anything the app sends (a periodic ping text is fine as a keep-alive).
+The app receives **`case` messages, only for cases its install created, and only the customer fields**, and **`notification` messages, only for its own inbox**
+(section "Customer app"). It never receives chat, alerts, responders, stats, hospital beds or configuration messages. The server sends nothing else and ignores anything the app sends (a periodic ping text is fine as a keep-alive).
 
 A `case` message when a bike has been assigned:
 
@@ -624,13 +649,18 @@ A `case` message when a bike has been assigned:
   "type": "case",
   "case": {
     "id": 1,
-    "code": "EMT-261211-0001",
+    "code": "EMT-261217-0001",
     "status": "BIKE_ASSIGNED",
     "priority": "HIGH",
     "created_at": "2026-12-11T11:03:47.823+00:00",
     "bike": {
       "code": "B-JAY-3",
-      "eta_min": 1.9
+      "eta_min": 1.9,
+      "crew_name": "Demo crew B-JAY-3",
+      "contact_phone": "080-0000-0000",
+      "registration_no": null,
+      "lat": 12.930675309139938,
+      "lng": 77.58804078769815
     },
     "ambulance": null
   }
@@ -663,8 +693,34 @@ socket, so it publishes the same messages (same JSON, same filtering) to private
 
 * Any case another install, a call-taker or a dispatcher created, in any call or on the live feed.
 * Caller or patient details of any case (including its own: it sent them, the API never returns them), clinical data, vitals, the case history or timeline, chat, internal notes.
-* A responder's phone number, its position, or which hospital the patient is going to. It sees a bike or ambulance `code` and an ETA, nothing else.
+* Which hospital the patient is going to, or anything about a responder beyond the vehicle on its own case. While its case is open, each assigned
+  vehicle (`bike`, `ambulance`) carries `code`, `eta_min`, `crew_name`, `contact_phone` and `registration_no`, plus `lat` and `lng` until that vehicle
+  has arrived (then `null`). Once the case is over only `code` and `eta_min` (null) remain.
 * Priorities set by others beyond the case's own `priority` field, SLA figures, alerts, other cases' duplicates, reports, the audit log, master data, other installs.
+
+### 1.7 Customer data beyond the SOS (`/api/app/v1`)
+
+Profile, consent, "Delete my data", medical records, bookings, payments, notifications and push devices. These follow the customer app's own
+contract (EMT USER APP repo, `docs/API_CONTRACT.md` sections 2, 3, 5, 6 and 7) path for path, so the app's `API_BASE_URL` is `<dashboard>/api/app/v1`.
+Same install token as above. Only `USER_APP` accounts may call them (staff get `403`), and each install sees only its own data. Field names are camelCase,
+times are UTC with a zone (a time without one is refused), lists are `{ "data": [...] }`, and errors carry `message` (shown to the user) next to `detail`.
+Tests: `backend/tests/test_customer_app.py`, `backend/tests/test_supabase_sign_in.py`.
+
+| Area | Endpoints (all under `/api/app/v1`) |
+|---|---|
+| Phone sign-in | `POST /auth/supabase` `{ "accessToken": "<Supabase Auth access token>" }`, sent with the install's own token, after the app signs in by phone OTP through Supabase Auth. The token is checked against the project's public keys (ES256, `EMT_SUPABASE_URL`; nothing secret on this server). Returns `{ install_id, access_token, token_type, expires_at, phone, switched }`: use that `access_token` from then on, for REST, `/ws` and SOS alike. A first sign-in claims the install it comes from (what was saved before signing in stays); the same person on another phone gets their own account back (`switched: true`); another person on a phone that is already someone's gets a new account. A refused token: `403`; not set up: `503`. On sign-out the app drops the token and registers again. Bookings then carry the verified number |
+| Account | `DELETE /me` erases the install's profile, consent, records, inbox and devices, removes personal details from its bookings, unlinks the phone sign-in, and switches the install off (its token stops working). SOS cases stay. `GET`, `PUT` and `DELETE /me/consent`; every change is kept in a consent log |
+| Profile | `GET /me/patients`, `PUT /me/patients/{id}`, `DELETE /me/patients/{id}`; the same for `/me/emergency-contacts` (at most 5, 10-digit mobiles) and `/me/addresses`. Ids come from the phone; `PUT` is create-or-replace and `DELETE` succeeds if already gone. A family member's photo: `PUT /me/patients/{id}/photo` (multipart `photo`, JPG or PNG checked by content, 1 MB, create-or-replace), `GET` (raw image, `404` if none), `DELETE`; deleting the patient or the account deletes it. An SOS with `patient_ref` (that family member's id) gets a copy of the photo for the crew (`GET /api/cases/{id}/patient-photo`, clinical view and the responder or hospital on the case only) |
+| Records | `GET /records`; `POST /records` (multipart `id, patientId, type, title, documentDate, notes, file`; create-or-return by id; JPG, PNG or PDF checked by content; 10 MB); `GET /records/{id}/file`; `PATCH /records/{id}` (sharing consent, logged, or an edit); `DELETE /records/{id}` |
+| Services | `GET /services`: `{ data: [{ option, category, priceInr, priceUnit: "visit\|day", durationMinutes, active, updatedAt }] }`, every service in display order, paused ones too (`active: false`, the app hides them). Staff change prices and pause services on the Bookings page (`GET /api/services`, `PUT /api/services/{option}` `{ priceInr?, active? }`, permission `services.manage`: Admin and Operations; audited) |
+| Bookings | `GET /bookings/slots?option=&date=` (the day in IST; fixed windows, at least an hour ahead, a week at most; empty for a paused service), `POST /bookings` (price copied from the current catalog; `expectedPriceInr`, if sent, must match it or `409`; a paused service: `409`; later price changes never touch a booking), `GET /bookings`, `PATCH /bookings/{id}` (reschedule), `POST /bookings/{id}/cancel` (no change within 2 hours of the start: `409`), `POST /bookings/{id}/payment/order`, `POST /bookings/{id}/payment/verify`, `POST /bookings/{id}/feedback` `{ rating: 1-5, comment? }` (once, after the visit is over; otherwise `409`; returns the booking). A booking carries `feedback: { rating, comment, at }` or `null`; staff see it on the Bookings page |
+| Inbox | `GET /notifications` (newest first; booking, payment and SOS events add entries). SOS entries (`type: "sos"`): received, responder on the way, responder arrived, ambulance on the way, on the way to hospital, reached the hospital, completed, cancelled, joined with another report; never clinical detail or the hospital's name; `route` is `/tracking/{case id}` while open and `/cases/{case id}` once over. An assignment the crew has not accepted yet adds none. When a visit ends, "How was our service?" asks for a rating, once (not for funeral services), `POST /notifications/{id}/read`, `POST /notifications/read-all`. Each new entry is also sent at once on the install's live feed (`/ws`) as `{ "type": "notification", "notification": { id, type, createdAt, title, body, route, read } }`, the same shape as the list. Nothing is replayed: load the list after every (re)connect |
+| Push | `POST /me/devices` (upsert), `DELETE /me/devices/{token}` |
+
+**Doctors' side (dashboard).** `GET /api/patients?q=&case_id=&page=`, `GET /api/patients/{install}/{patient}`, `.../photo` and `GET /api/patients/{install}/records/{id}/file` need `patients.view` (doctors and admins). They show customers whose consent version is 2 or later, and only documents whose `sharedWithDoctorsAt` is set; anything else is `404`. Every profile or document opened is in the audit log (`PATIENT_ACCESS`). Files answer `503` while the file storage is unreachable: try again later.
+
+Not yet: confirmed prices (the starting ones in `config.SERVICE_CATALOG` are placeholders until operations sets the real ones on the Bookings page), Razorpay orders, webhooks and refunds (only test payments,
+and only in dev), sending push (needs the Firebase server credentials), encryption of stored files.
 
 ---
 
@@ -905,8 +961,10 @@ Content-Type: application/json
   "operator": "OWN",
   "partner_id": null,
   "active": 1,
+  "crew_name": "Demo crew B-JAY-2",
+  "contact_phone": "080-0000-0000",
   "area": "Jayanagar",
-  "case_code": "EMT-261211-0001",
+  "case_code": "EMT-261217-0001",
   "partner": null,
   "location_age_sec": 0,
   "stale": false
@@ -945,6 +1003,8 @@ Content-Type: application/json
   "operator": "OWN",
   "partner_id": null,
   "active": 1,
+  "crew_name": "Demo crew B-JAY-2",
+  "contact_phone": "080-0000-0000",
   "area": "Jayanagar",
   "case_code": null,
   "partner": null,
@@ -980,6 +1040,8 @@ Content-Type: application/json
   "operator": "OWN",
   "partner_id": null,
   "active": 1,
+  "crew_name": "Demo crew B-JAY-2",
+  "contact_phone": "080-0000-0000",
   "area": "Jayanagar",
   "case_code": null,
   "partner": null,
@@ -1016,8 +1078,10 @@ Authorization: Bearer <token>
     "operator": "OWN",
     "partner_id": null,
     "active": 1,
+    "crew_name": "Demo crew B-JAY-2",
+    "contact_phone": "080-0000-0000",
     "area": "Jayanagar",
-    "case_code": "EMT-261211-0001",
+    "case_code": "EMT-261217-0001",
     "partner": null,
     "location_age_sec": 0,
     "stale": false
@@ -1121,7 +1185,7 @@ Authorization: Bearer <token>
 [
   {
     "id": 1,
-    "code": "EMT-261211-0001",
+    "code": "EMT-261217-0001",
     "status": "BIKE_ASSIGNED",
     "priority": "HIGH",
     "source": "APP",
@@ -1159,6 +1223,10 @@ Authorization: Bearer <token>
     "patient_phone": null,
     "emergency_type": "BREATHING_DIFFICULTY",
     "auto_priority": "HIGH",
+    "caller_lat": null,
+    "caller_lng": null,
+    "caller_accuracy_m": null,
+    "caller_located_at": null,
     "area": "Jayanagar",
     "ward": null,
     "ward_number": null,
@@ -1202,7 +1270,7 @@ Authorization: Bearer <token>
 ```json
 {
   "id": 1,
-  "code": "EMT-261211-0001",
+  "code": "EMT-261217-0001",
   "status": "BIKE_ASSIGNED",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
@@ -1229,9 +1297,18 @@ Authorization: Bearer <token>
     },
     "... 4 earlier"
   ],
-  "...": "46 more fields"
+  "...": "51 more fields"
 }
 ```
+
+
+#### `GET /api/cases/{case_id}/photos/{photo_id}`
+
+A photo the caller added from the customer app (raw JPG or PNG). The case lists them in `caller_photos` (`id`, `mime_type`, `size_bytes`, `at`). Only while you are on the case.
+
+#### `GET /api/cases/{case_id}/patient-photo`
+
+The patient's photo from the caller's family profile (raw JPG or PNG), copied when the SOS was raised, so the crew can recognise them. The case has `patient_photo` (`mime_type`, `size_bytes`, `at`) when there is one, else `null` (and this route is `404`). Only while you are on the case.
 
 
 #### `POST /api/cases/{case_id}/transition`
@@ -1253,7 +1330,7 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261211-0001",
+  "code": "EMT-261217-0001",
   "status": "TRIAGED",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
@@ -1278,7 +1355,7 @@ Content-Type: application/json
     },
     "... 5 earlier"
   ],
-  "...": "48 more fields"
+  "...": "53 more fields"
 }
 ```
 
@@ -1296,7 +1373,7 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261211-0001",
+  "code": "EMT-261217-0001",
   "status": "BIKE_EN_ROUTE",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
@@ -1323,7 +1400,7 @@ Content-Type: application/json
     },
     "... 7 earlier"
   ],
-  "...": "46 more fields"
+  "...": "51 more fields"
 }
 ```
 
@@ -1341,7 +1418,7 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261211-0001",
+  "code": "EMT-261217-0001",
   "status": "BIKE_ON_SCENE",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
@@ -1368,7 +1445,7 @@ Content-Type: application/json
     },
     "... 8 earlier"
   ],
-  "...": "46 more fields"
+  "...": "51 more fields"
 }
 ```
 
@@ -1387,7 +1464,7 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261211-0001",
+  "code": "EMT-261217-0001",
   "status": "AMBULANCE_REQUESTED",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
@@ -1432,7 +1509,7 @@ Content-Type: application/json
     },
     "... 12 earlier"
   ],
-  "...": "44 more fields"
+  "...": "49 more fields"
 }
 ```
 
@@ -1470,7 +1547,7 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261211-0001",
+  "code": "EMT-261217-0001",
   "status": "BIKE_ON_SCENE",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
@@ -1514,7 +1591,7 @@ Content-Type: application/json
     },
     "... 9 earlier"
   ],
-  "...": "45 more fields"
+  "...": "50 more fields"
 }
 ```
 
@@ -1555,7 +1632,7 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261211-0001",
+  "code": "EMT-261217-0001",
   "status": "BIKE_ON_SCENE",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
@@ -1582,7 +1659,7 @@ Content-Type: application/json
     },
     "... 9 earlier"
   ],
-  "...": "46 more fields"
+  "...": "51 more fields"
 }
 ```
 
@@ -1606,7 +1683,7 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261211-0001",
+  "code": "EMT-261217-0001",
   "status": "BIKE_ON_SCENE",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
@@ -1651,7 +1728,7 @@ Content-Type: application/json
     },
     "... 10 earlier"
   ],
-  "...": "44 more fields"
+  "...": "49 more fields"
 }
 ```
 
@@ -1924,7 +2001,7 @@ Nothing else: no other cases, no responders, stats, alerts, hospital beds or con
   "type": "case",
   "case": {
     "id": 1,
-    "code": "EMT-261211-0001",
+    "code": "EMT-261217-0001",
     "status": "BIKE_ASSIGNED",
     "priority": "HIGH",
     "description": "Elderly man collapsed, struggling to breathe",
@@ -1951,7 +2028,7 @@ Nothing else: no other cases, no responders, stats, alerts, hospital beds or con
       },
       "... 6 earlier"
     ],
-    "...": "46 more fields"
+    "...": "51 more fields"
   }
 }
 ```
@@ -2029,6 +2106,8 @@ same locations as section 0. The endpoints it may call are exactly the rider app
 | `GET /api/hospitals` | Destination hospital, beds and specialties (read only) |
 | `GET /api/cases` | The case it is on |
 | `GET /api/cases/{case_id}` | The full case (patient, vitals, assessment, destination hospital) |
+| `GET /api/cases/{case_id}/photos/{photo_id}` | A photo the caller added from the app |
+| `GET /api/cases/{case_id}/patient-photo` | The patient's photo from the caller's family profile (`404` if none) |
 | `POST /api/cases/{case_id}/transition` | Accept, decline, pick up, arrive |
 | `POST /api/cases/{case_id}/vitals` | Vitals during transport |
 | `POST /api/cases/{case_id}/patient` | Patient details |
@@ -2047,7 +2126,7 @@ same locations as section 0. The endpoints it may call are exactly the rider app
   "type": "case",
   "case": {
     "id": 1,
-    "code": "EMT-261211-0001",
+    "code": "EMT-261217-0001",
     "status": "AMBULANCE_ASSIGNED",
     "priority": "HIGH",
     "description": "Elderly man collapsed, struggling to breathe",
@@ -2113,7 +2192,7 @@ same locations as section 0. The endpoints it may call are exactly the rider app
       },
       "... 14 earlier"
     ],
-    "...": "39 more fields"
+    "...": "44 more fields"
   }
 }
 ```
@@ -2136,7 +2215,7 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261211-0001",
+  "code": "EMT-261217-0001",
   "status": "AMBULANCE_EN_ROUTE",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
@@ -2202,7 +2281,7 @@ Content-Type: application/json
     },
     "... 15 earlier"
   ],
-  "...": "39 more fields"
+  "...": "44 more fields"
 }
 ```
 
@@ -2238,8 +2317,10 @@ Content-Type: application/json
   "operator": "OWN",
   "partner_id": null,
   "active": 1,
+  "crew_name": "Demo crew AMB-01",
+  "contact_phone": "080-0000-0000",
   "area": "Jayanagar",
-  "case_code": "EMT-261211-0001",
+  "case_code": "EMT-261217-0001",
   "partner": null,
   "location_age_sec": 0,
   "stale": false
@@ -2264,7 +2345,7 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261211-0001",
+  "code": "EMT-261217-0001",
   "status": "PATIENT_PICKED_UP",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
@@ -2330,7 +2411,7 @@ Content-Type: application/json
     },
     "... 16 earlier"
   ],
-  "...": "39 more fields"
+  "...": "44 more fields"
 }
 ```
 
@@ -2352,7 +2433,7 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261211-0001",
+  "code": "EMT-261217-0001",
   "status": "AT_HOSPITAL",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
@@ -2418,7 +2499,7 @@ Content-Type: application/json
     },
     "... 17 earlier"
   ],
-  "...": "39 more fields"
+  "...": "44 more fields"
 }
 ```
 
@@ -2443,6 +2524,8 @@ apps above never call them.
 | `GET /api/cases` | The cases routed to this hospital |
 | `GET /api/realtime/token` | Token and channels for the hosted live feed (its channel is `emt:hospital:<id>`; steps in section 2.5) |
 | `GET /api/cases/{case_id}` | One such case, in full (it receives the patient) |
+| `GET /api/cases/{case_id}/photos/{photo_id}` | A photo the caller added from the app |
+| `GET /api/cases/{case_id}/patient-photo` | The patient's photo from the caller's family profile (`404` if none) |
 | `POST /api/cases/{case_id}/prealert/accept` | Accept the pre-alert (the ambulance is on its way) |
 | `POST /api/cases/{case_id}/prealert/decline` | Decline it (`reason`: `NO_BEDS`, `NO_SPECIALIST` or `OTHER`); dispatch picks another hospital |
 | `POST /api/cases/{case_id}/transition` | Only `HANDED_OVER`, only for its own cases |
@@ -2461,7 +2544,7 @@ Authorization: Bearer <token>
 ```json
 {
   "id": 1,
-  "code": "EMT-261211-0001",
+  "code": "EMT-261217-0001",
   "status": "AT_HOSPITAL",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
@@ -2527,7 +2610,7 @@ Authorization: Bearer <token>
     },
     "... 18 earlier"
   ],
-  "...": "39 more fields"
+  "...": "44 more fields"
 }
 ```
 
@@ -2547,7 +2630,7 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261211-0001",
+  "code": "EMT-261217-0001",
   "status": "HANDED_OVER",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
@@ -2613,7 +2696,7 @@ Content-Type: application/json
     },
     "... 19 earlier"
   ],
-  "...": "39 more fields"
+  "...": "44 more fields"
 }
 ```
 
@@ -2634,7 +2717,7 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261211-0001",
+  "code": "EMT-261217-0001",
   "status": "HANDED_OVER",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
@@ -2711,7 +2794,7 @@ Content-Type: application/json
     },
     "... 19 earlier"
   ],
-  "...": "38 more fields"
+  "...": "43 more fields"
 }
 ```
 

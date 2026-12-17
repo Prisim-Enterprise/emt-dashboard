@@ -2,8 +2,11 @@
 
     cd backend
     python -m app.manage create-user --username priya --role ADMIN
+    python -m app.manage init-db
+    python -m app.manage check-database
+    python -m app.manage check-files
 
-Uses the same database as the API (EMT_DB_PATH, default backend/emt.db). The password is asked for with
+Uses the same database as the API (DATABASE_URL, else EMT_DB_PATH, default backend/emt.db). The password is asked for with
 getpass (typed twice, not echoed); there is deliberately no password argument, so it never lands in shell
 history or a process list.
 """
@@ -11,9 +14,12 @@ history or a process list.
 import argparse
 import getpass
 import re
+import sqlite3
 import sys
 
-from . import config
+import httpx
+
+from . import config, files
 from . import services as svc
 from .db import init_db
 from .permissions import DEVICE_ROLES, Role
@@ -110,6 +116,17 @@ def check_database(args: argparse.Namespace) -> int:
     return 1 if problems else 0
 
 
+def check_files(args: argparse.Namespace) -> int:
+    """Make sure the private bucket exists and works, with a made-up file. Asks for the secret key if it is not set."""
+    if not config.SUPABASE_SECRET_KEY and config.SUPABASE_URL:
+        config.SUPABASE_SECRET_KEY = getpass.getpass("Supabase secret key (nothing is shown while you type): ").strip()
+    if not config.SUPABASE_SECRET_KEY:
+        return _refuse("set SUPABASE_URL first (without it, files are kept in " + str(config.UPLOAD_DIR) + ")")
+    storage = files.SupabaseFiles(config.SUPABASE_URL.rstrip("/"), config.SUPABASE_SECRET_KEY, config.FILES_BUCKET)
+    print(f"Private bucket '{config.FILES_BUCKET}' {storage.check()}. Saving, opening and deleting a test file works.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.manage", description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -122,8 +139,12 @@ def main(argv: list[str] | None = None) -> int:
     cu.set_defaults(run=create_user)
     sub.add_parser("init-db", help="create or update the tables (hosted: run once against the Supabase database, then check-database)").set_defaults(run=init_database)
     sub.add_parser("check-database", help="show which database this is and prove every table is closed to the public API roles").set_defaults(run=check_database)
+    sub.add_parser("check-files", help="create or check the private file bucket").set_defaults(run=check_files)
     args = parser.parse_args(argv)
-    return args.run(args)
+    try:
+        return args.run(args)
+    except (RuntimeError, httpx.HTTPError, sqlite3.OperationalError, OSError) as e:  # wrong address, password or certificate
+        return _refuse(str(e))
 
 
 if __name__ == "__main__":

@@ -23,7 +23,9 @@ API project (Vercel, **Production** scope only; see "Previews" in section 6):
 | `EMT_JWT_SECRET` | **yes** | Signs the password-login tokens. 32+ random characters, never reused |
 | `DATABASE_URL` | **yes** | Supabase connection string, **transaction pooler, port 6543**, `?sslmode=require`. Carries the database password |
 | `SUPABASE_URL` | no | `https://<project ref>.supabase.co` |
-| `SUPABASE_SECRET_KEY` | **yes** | Supabase secret key (`sb_secret_...`). Publishes live updates from the server. Never in a browser |
+| `SUPABASE_SECRET_KEY` | **yes** | Supabase secret key (`sb_secret_...`). Publishes live updates from the server and stores customers' uploaded files. Never in a browser |
+| `EMT_SUPABASE_URL` | no | Only when the customer app signs in with a different Supabase project from `SUPABASE_URL` |
+| `EMT_FILES_BUCKET` | no | Private bucket for uploaded files (default `emt-files`) |
 | `REALTIME_JWT_PRIVATE_JWK` | **yes** | The private ES256 signing key (JWK as JSON) whose public half is registered in Supabase. Signs the Realtime tokens |
 | `EMT_ESCALATION_SECRET` | **yes** | Shared secret of `POST /api/internal/escalate`. 32+ random characters |
 | `EMT_CORS_ORIGINS` | no | The dashboard's own `https://` address (comma-separated for more than one). The API refuses to start with a wildcard, an `http://` origin or none |
@@ -45,7 +47,7 @@ On this PC, set a value for one PowerShell session only, for example `$env:DATAB
 ## 2. The database
 
 * The tables are defined once, in SQLite syntax, in `backend/app/db.py`; `backend/app/pg.py` translates them to PostgreSQL (identity ids, `LOWER()` unique
-  indexes instead of `COLLATE NOCASE`, a trigger function that keeps chat append-only). `services.py`, `master.py` and `reports.py` run unchanged on both.
+  indexes instead of `COLLATE NOCASE`, a trigger function that keeps chat append-only). `services.py`, `master.py`, `customer.py` and `reports.py` run unchanged on both.
   Write portable SQL there: `ON CONFLICT` instead of `INSERT OR ...`, `CASE` instead of two-argument `MAX`/`MIN`, `LOWER(x) = LOWER(?)` for case-insensitive matches.
 * **Connection pooler.** Serverless functions open many short connections, so the API uses the Supabase pooler in *transaction* mode (port 6543). In that mode
   there is no session state and no prepared statements: `pg8000` runs in autocommit mode and the app's own `BEGIN` / `COMMIT` statements delimit each
@@ -56,6 +58,11 @@ On this PC, set a value for one PowerShell session only, for example `$env:DATAB
 * **Demo data.** Production gets only the demo master data (areas, hospitals named "(demo)", a fleet), clearly marked; no demo accounts, no patients.
   Replace it through the admin screens when operations confirms the real data.
 * **Migrations.** A change to a table bumps `SCHEMA_VERSION` in `db.py` and adds an idempotent step to `migrate()`; the next start applies it under an advisory lock.
+
+* **Uploaded files.** Customers' documents and photos go to a **private** Supabase Storage bucket, never the function's disk: the API refuses to start on Vercel without
+  `SUPABASE_URL` and `SUPABASE_SECRET_KEY`. Run `python -m app.manage check-files` once: it creates the bucket, refuses a public one and tries a made-up file. Database backups do not include the bucket.
+  **Vercel limits a request body to about 4.5 MB**, while the API accepts records up to 10 MB: on Vercel, larger uploads fail until uploads go straight to storage.
+* **Customer app chores.** Asking for a rating, sending new inbox entries and deleting removed files run in `customer_chores()`, on the escalation schedule (section 5).
 
 ## 3. Nothing is readable with the public key
 
@@ -76,7 +83,7 @@ messages to prove they agree:
 | `emt:staff:<ROLE>` | staff of that role | the message types the role may read; a clinical copy or a masked copy per role |
 | `emt:responder:<id>` | one responder device | its case (full), only while it is on it, and that case's chat |
 | `emt:hospital:<id>` | one hospital device | the chat of cases it is the destination of |
-| `emt:install:<actor>` | one customer install | its own cases, customer fields only |
+| `emt:install:<actor>` | one customer install | its own cases, customer fields only, and its inbox entries |
 
 * **Token.** After a normal login the client calls `GET /api/realtime/token`. The API signs a token with our own ES256 key (`aud` and `role` `authenticated`, `exp` 5 minutes,
   a `topics` claim listing the client's channels). Supabase verifies it with the public half, registered under Settings > JWT Keys. The Realtime policy (`supabase/01_realtime_policies.sql`)

@@ -139,3 +139,23 @@ def test_the_pass_commits_as_it_goes_and_only_an_open_transaction_is_rolled_back
     assert c.get(f"/api/cases/{two['id']}").json()["description"] == SOS["description"]
     with svc.exclusive() as again:
         assert again.acquired
+
+
+def test_the_schedule_also_asks_for_ratings_and_survives_a_failure(secret, monkeypatch):
+    """Hosted there are no loops: the customer app's chores ride on this call, and must never break the escalation."""
+    from app import customer
+    from app.db import clock_override
+    from test_booking_feedback import AFTER
+    from test_bookings_staff import NOW, book, inbox, install
+
+    c = fresh_client()
+    h = install(c)
+    with clock_override(NOW):
+        book(c, h)
+    with clock_override(AFTER):
+        with monkeypatch.context() as m:
+            m.setattr(customer, "ask_for_feedback", lambda: 1 / 0)
+            assert call(c).status_code == 200
+        assert "How was our service?" not in inbox(c, h)
+        assert call(c).status_code == 200 and call(c).status_code == 200
+        assert inbox(c, h).count("How was our service?") == 1

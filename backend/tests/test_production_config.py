@@ -27,6 +27,10 @@ def test_a_hosted_function_without_a_database_url_refuses_to_start(production, m
     with pytest.raises(RuntimeError, match="DATABASE_URL"):
         config.validate_production()
     monkeypatch.setattr(config, "DATABASE_URL", "postgresql://u@h:6543/postgres")
+    with pytest.raises(RuntimeError, match="SUPABASE_SECRET_KEY"):  # customers' documents would be lost with the function's disk
+        config.validate_production()
+    monkeypatch.setattr(config, "SUPABASE_URL", "https://test-project.supabase.invalid")
+    monkeypatch.setattr(config, "SUPABASE_SECRET_KEY", "test-only")
     config.validate_production()
 
 

@@ -72,11 +72,17 @@ def validate_production() -> None:
             raise RuntimeError("EMT_CORS_ORIGINS must list https:// origins only (no wildcard)")
     if os.environ.get("VERCEL") and not DATABASE_URL:
         raise RuntimeError("DATABASE_URL is not set: a hosted server cannot use the SQLite file")
+    if os.environ.get("VERCEL") and not (SUPABASE_URL and SUPABASE_SECRET_KEY):
+        raise RuntimeError("SUPABASE_URL and SUPABASE_SECRET_KEY are needed: a hosted server cannot keep customers' documents on its own disk")
 
 
 JWT_SECRET_FILE = Path(__file__).resolve().parent.parent / ".jwt_secret"  # dev only; git-ignored
 TOKEN_TTL_HOURS = 12
 
+# How often finished visits are checked for "How was our service?" inbox entries. Runs only when the escalation loop does.
+FEEDBACK_ASK_INTERVAL_SEC = 60
+# A visit that ended longer ago than this is not asked about (the server was off, or the booking is from before this existed).
+FEEDBACK_ASK_WITHIN_HOURS = 48
 # How often the escalation loop runs (seconds). 0 turns it off (tests drive it by hand).
 ESCALATION_INTERVAL_SEC = float(os.environ.get("EMT_ESCALATION_INTERVAL_SEC", 5))
 
@@ -141,3 +147,60 @@ REGISTRATION_WINDOW_MIN = 10
 SCRYPT_N = int(os.environ.get("EMT_SCRYPT_N", 2**14))
 SCRYPT_R = 8
 SCRYPT_P = 1
+
+# ---------------------------------------------------------------- customer app: profile, records, bookings
+
+# Uploaded medical records. Kept outside the code folder in production (set EMT_UPLOAD_DIR); git-ignored in dev.
+UPLOAD_DIR = Path(os.environ.get("EMT_UPLOAD_DIR", Path(__file__).resolve().parent.parent / "uploads"))
+# Hosted (SUPABASE_SECRET_KEY above is set) files go to a private Supabase Storage bucket instead: a serverless function keeps no files.
+FILES_BUCKET = os.environ.get("EMT_FILES_BUCKET", "emt-files")
+FILE_DELETE_INTERVAL_SEC = 60  # how often deletions that could not be done at once are tried again
+MAX_RECORD_BYTES = 10 * 1024 * 1024
+MAX_EMERGENCY_CONTACTS = 5
+
+# Bookable services: code -> (kind, starting price in rupees, slot length in hours, first hour, last hour) in India time.
+# The list order is the display order. The price here only seeds the service_prices table: after that staff change
+# prices and pause services in the dashboard (Bookings, Services and prices). PLACEHOLDER prices from the customer app
+# until operations confirms the catalog.
+SERVICE_CATALOG: dict[str, tuple[str, int, int, int, int]] = {
+    "generalPhysician": ("doctorVisit", 799, 2, 8, 20),
+    "doctorFollowUp": ("doctorVisit", 599, 2, 8, 20),
+    "injection": ("nurseVisit", 499, 2, 8, 20),
+    "woundDressing": ("nurseVisit", 399, 2, 8, 20),
+    "elderCare": ("nurseVisit", 999, 2, 8, 20),
+    "firstAid": ("responderCare", 299, 2, 8, 20),
+    "sampleCollection": ("responderCare", 199, 2, 8, 20),
+    "vitalsCheck": ("responderCare", 249, 2, 8, 20),
+    "basicAmbulance": ("ambulance", 1499, 1, 6, 22),
+    "advancedAmbulance": ("ambulance", 2999, 1, 6, 22),
+    "dischargeDrop": ("ambulance", 1299, 1, 6, 22),
+    "neonatalAmbulance": ("ambulance", 3999, 1, 6, 22),
+    "hearseVan": ("deceasedCare", 2499, 1, 0, 24),
+    "freezerBox": ("deceasedCare", 2999, 1, 0, 24),
+}
+# Length of one visit in minutes (GET /services), and services charged per day instead of per visit.
+SERVICE_DURATION_MIN = {
+    "generalPhysician": 45, "doctorFollowUp": 30, "injection": 45, "woundDressing": 30, "elderCare": 240, "firstAid": 30,
+    "sampleCollection": 20, "vitalsCheck": 20, "basicAmbulance": 60, "advancedAmbulance": 60, "dischargeDrop": 60,
+    "neonatalAmbulance": 60, "hearseVan": 60, "freezerBox": 1440,
+}
+SERVICE_PER_DAY = {"freezerBox"}
+MAX_SERVICE_PRICE_INR = 100_000
+BOOKING_MIN_LEAD_MIN = 60        # a slot must start at least this long from now
+BOOKING_DAYS_AHEAD = 7
+BOOKING_CHANGE_CUTOFF_MIN = 120  # no cancel or reschedule this close to the start (the app says: call support)
+REFUND_SETTLE_DAYS = 5           # test payments: a refund reads as completed after this long
+
+# Razorpay. Until both are set, only test payments work, and only in dev.
+RAZORPAY_KEY_ID = os.environ.get("EMT_RAZORPAY_KEY_ID", "")
+RAZORPAY_KEY_SECRET = os.environ.get("EMT_RAZORPAY_KEY_SECRET", "")
+
+# ---------------------------------------------------------------- Supabase sign-in (customer app)
+# The customer app signs in with phone OTP through Supabase Auth and swaps the Supabase access token for a
+# dashboard token at POST /api/app/v1/auth/supabase. Only the project URL is needed: tokens are checked against
+# the project's public signing keys (JWKS), never with a secret. EMT_SUPABASE_URL names the project the app signs in with;
+# without it the hosting project (SUPABASE_URL) is used. Both empty = Supabase sign-in is off (503).
+LOGIN_SUPABASE_URL = (os.environ.get("EMT_SUPABASE_URL", "").strip() or SUPABASE_URL).rstrip("/")
+SUPABASE_AUDIENCE = "authenticated"
+SUPABASE_JWKS_TTL_SEC = 600          # signing keys are fetched again after this long, or at once for an unknown key id
+SUPABASE_CLOCK_SKEW_SEC = 30
