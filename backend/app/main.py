@@ -25,6 +25,7 @@ from .admin_api import router as admin_router
 from .bookings_api import router as bookings_router
 from .customer_api import P as CUSTOMER_PREFIX
 from .customer_api import router as customer_router
+from .customer_api import send_new_notifications
 from .auth import User, current_user, current_user_any, require
 from .config import CORS_ORIGINS
 from .db import init_db, reset_db
@@ -121,6 +122,7 @@ async def push_case(case: dict) -> dict:
         if rid:
             await hub.broadcast({"type": "responder", "responder": svc.get_responder(rid)})
     await hub.broadcast({"type": "stats", "stats": svc.stats()})
+    await send_new_notifications()  # a new status also adds an entry to the caller's inbox
     return case
 
 

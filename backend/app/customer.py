@@ -367,6 +367,40 @@ def notify(install_id: int, type_: str, title: str, body: str | None = None, rou
     _unsent.append(cur.lastrowid)
 
 
+# What the caller reads in their inbox when their SOS moves on. {code} is the vehicle. Nothing clinical and no hospital
+# name (the same limits as services.customer_view). An assignment is left out: the crew can still decline it.
+_SOS_ENTRIES: dict[str, tuple[str, str]] = {
+    "NEW": ("SOS received", "The control room has your SOS and is arranging help."),
+    "BIKE_EN_ROUTE": ("Responder on the way", "Bike responder {code} is coming to you."),
+    "BIKE_ON_SCENE": ("Responder has arrived", "Bike responder {code} has reached you."),
+    "AMBULANCE_EN_ROUTE": ("Ambulance on the way", "Ambulance {code} is coming to you."),
+    "PATIENT_PICKED_UP": ("On the way to hospital", "The patient is in ambulance {code}."),
+    "AT_HOSPITAL": ("Reached the hospital", "Ambulance {code} has reached the hospital."),
+    "CLOSED": ("Emergency completed", "Tap to see the summary and rate the service."),
+    "CLOSED_NO_TRANSPORT": ("Emergency completed", "Tap to see the summary and rate the service."),
+    "CANCELLED": ("SOS cancelled", "If you still need help, send a new SOS."),
+    "DUPLICATE": ("SOS joined with another report", "Someone else reported the same emergency. Help is being handled under that report."),
+}
+_SOS_OVER = {"CLOSED", "CLOSED_NO_TRANSPORT", "CANCELLED", "DUPLICATE"}
+
+
+def notify_sos(case: dict, status: str) -> None:
+    """Called by services on every status change, inside its transaction. Only for an SOS raised by an install that is
+    still active: staff cases have nobody to tell, and "Delete my data" must stay deleted."""
+    entry = _SOS_ENTRIES.get(status)
+    role, _, username = (case.get("created_by") or "").partition(":")
+    if not entry or role != "user-app":
+        return
+    install = _one("SELECT u.id FROM users u JOIN app_installs i ON i.user_id = u.id WHERE u.username = ? AND u.active = 1", (username,))
+    if not install:
+        return
+    vehicle_id = case.get("bike_id") if status.startswith("BIKE") else case.get("ambulance_id")
+    vehicle = _one("SELECT code FROM responders WHERE id = ?", (vehicle_id,)) if vehicle_id else None
+    title, body = entry
+    body = " ".join(body.format(code=vehicle["code"] if vehicle else "").split()).replace(" .", ".")
+    notify(install["id"], "sos", title, body, f"/{'cases' if status in _SOS_OVER else 'tracking'}/{case['id']}")
+
+
 def _notification_out(r: dict) -> dict:
     return {"id": str(r["id"]), "type": r["type"], "createdAt": r["created_at"], "title": r["title"], "body": r["body"],
             "route": r["route"], "read": r["read_at"] is not None}

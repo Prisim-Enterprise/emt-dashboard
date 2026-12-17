@@ -190,3 +190,77 @@ def test_the_admin_sets_the_crew_name_and_contact_number_on_a_vehicle():
     assert (got["crew_name"], got["contact_phone"]) == ("Demo Rider", "9000000002")
     assert c.patch(f"/api/admin/responders/{rid}", json={"contact_phone": "call me"}, headers=admin).status_code == 422
     assert c.patch(f"/api/admin/responders/{rid}", json={"contact_phone": None}, headers=admin).status_code == 200
+
+
+# ---------------------------------------------------------------- the caller's inbox
+
+def inbox(c: TestClient, h: dict) -> list[dict]:
+    """Oldest first."""
+    return c.get("/api/app/v1/notifications", headers=h).json()["data"][::-1]
+
+
+def test_each_step_of_an_sos_goes_to_the_callers_inbox_without_clinical_or_hospital_detail():
+    c = fresh_client()
+    h, other = install(c), install(c)
+    cid = app_sos(c, h)
+    advance(c, cid, "CLOSED")
+    got = inbox(c, h)
+    assert [n["title"] for n in got] == [
+        "SOS received", "Responder on the way", "Responder has arrived", "Ambulance on the way", "On the way to hospital",
+        "Reached the hospital", "Emergency completed",
+    ]
+    assert {n["type"] for n in got} == {"sos"}
+    assert [n["route"] for n in got] == [f"/tracking/{cid}"] * 6 + [f"/cases/{cid}"]
+    case = staff_case(c, cid)
+    codes = {r["id"]: r["code"] for r in c.get("/api/responders", headers=H(c, "admin")).json()}
+    assert codes[case["bike_id"]] in got[1]["body"] and codes[case["ambulance_id"]] in got[3]["body"]
+    text = " ".join(n["title"] + n["body"] for n in got)
+    hospitals = [x["name"] for x in c.get("/api/hospitals", headers=H(c, "admin")).json()]
+    assert hospitals and not any(name in text for name in hospitals)
+    assert inbox(c, other) == []
+
+
+def test_cancelled_and_merged_sos_tell_the_caller():
+    c = fresh_client()
+    h, other = install(c), install(c)
+    cid = app_sos(c, h)
+    assert c.post(f"/api/cases/{cid}/transition", json={"to": "CANCELLED", "note": "Prank call, internal note"}, headers=H(c, "asha")).status_code == 200
+    last = inbox(c, h)[-1]
+    assert (last["title"], last["route"]) == ("SOS cancelled", f"/cases/{cid}") and "internal" not in last["body"]
+    first, second = app_sos(c, h), app_sos(c, other)
+    assert c.post(f"/api/cases/{second}/merge", json={"into_case_id": first}, headers=H(c, "asha")).status_code == 200
+    assert inbox(c, other)[-1]["title"] == "SOS joined with another report"
+    assert inbox(c, h)[-1]["title"] == "SOS received"  # the case it was joined to is not touched
+
+
+def test_a_second_sos_joining_the_open_one_and_a_refused_step_add_no_entry():
+    c = fresh_client()
+    h = install(c)
+    cid = app_sos(c, h)
+    assert c.post("/api/cases", json=SOS, headers=h).status_code == 200  # attached
+    assert c.post(f"/api/cases/{cid}/transition", json={"to": "AT_HOSPITAL"}, headers=H(c, "asha")).status_code >= 400
+    assert [n["title"] for n in inbox(c, h)] == ["SOS received"]
+
+
+def test_sos_entries_arrive_live():
+    c = fresh_client()
+    h = install(c)
+    with c.websocket_connect(f"/ws?token={h['Authorization'].split()[1]}") as ws:
+        cid = app_sos(c, h)
+        advance(c, cid, "BIKE_EN_ROUTE")
+        titles = []
+        while len(titles) < 2:
+            m = ws.receive_json()
+            if m["type"] == "notification":
+                titles.append(m["notification"]["title"])
+    assert titles == ["SOS received", "Responder on the way"]
+
+
+def test_after_delete_my_data_the_case_goes_on_but_writes_nothing_to_the_erased_inbox():
+    from app.db import conn
+    c = fresh_client()
+    h = install(c)
+    cid = app_sos(c, h)
+    assert c.delete("/api/app/v1/me", headers=h).status_code == 200
+    advance(c, cid, "BIKE_ON_SCENE")
+    assert conn().execute("SELECT COUNT(*) FROM customer_notifications").fetchone()[0] == 0

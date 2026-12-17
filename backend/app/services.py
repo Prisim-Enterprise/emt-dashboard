@@ -331,6 +331,12 @@ def _event(case_id: int, from_s: str | None, to_s: str, actor: str, note: str | 
     )
 
 
+def _tell_caller(case: dict, status: S) -> None:
+    """The new status goes to the caller's inbox in the customer app."""
+    from . import customer  # imported here: customer builds on this module
+    customer.notify_sos(case, status.value)
+
+
 def _release(responder_id: int | None) -> None:
     if responder_id:
         conn().execute(
@@ -392,6 +398,7 @@ def _move(case: dict, target: Status, actor: str, note: str | None = None, *, ev
     cols = ", ".join(f"{k} = ?" for k in sets)
     conn().execute(f"UPDATE cases SET {cols} WHERE id = ?", (*sets.values(), case["id"]))
     _event(case["id"], current.value, target.value, actor, note, ts, event_kind, event_ref)
+    _tell_caller({**case, **sets}, target)
 
 
 class _tx:
@@ -442,6 +449,7 @@ def create_case(data: dict, actor: str) -> dict:
         code = f"EMT-{datetime.now(timezone.utc):%y%m%d}-{case_id:04d}"
         conn().execute("UPDATE cases SET code = ? WHERE id = ?", (code, case_id))
         _event(case_id, None, S.NEW.value, actor, f"SOS via {data.get('source', 'APP')}", ts)
+        _tell_caller({"id": case_id, "created_by": actor}, S.NEW)
         if auto:
             label = EMERGENCY_LABEL[etype]
             _event(case_id, S.NEW.value, S.NEW.value, AUTO_ACTOR, f"Auto: {auto} ({label.lower()}). Rule: {label} = {auto}", ts, "AUTO_PRIORITY")
