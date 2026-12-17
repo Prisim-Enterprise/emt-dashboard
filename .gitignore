@@ -9,3 +9,7 @@ dashboard/dist/
 .claude/settings.local.json
 
 backend/.jwt_secret
+backend/.jwt_secret
+.env
+*.env
+backend/uploads/

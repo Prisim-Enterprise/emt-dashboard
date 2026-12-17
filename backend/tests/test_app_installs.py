@@ -348,14 +348,18 @@ def test_the_customer_feed_carries_only_its_own_cases_in_customer_fields():
         assert c.post(f"/api/cases/{theirs['id']}/transition", json={"to": "CANCELLED"}, headers=asha).status_code == 200
         got_b = read_until(wb, lambda m: m["type"] == "case" and m["case"]["status"] == "CANCELLED")
     for got, own in ((got_a, mine), (got_b, theirs)):
-        assert got and {m["type"] for m in got} == {"case"}                                  # no chat, alert, responder, stats, config, hospital
-        assert {m["case"]["id"] for m in got} == {own["id"]}                                # only its own case
-        assert all(set(m["case"]) == CUSTOMER_FIELDS for m in got)
+        assert got and {m["type"] for m in got} == {"case", "notification"}                  # no chat, alert, responder, stats, config, hospital
+        cases = [m["case"] for m in got if m["type"] == "case"]
+        assert {x["id"] for x in cases} == {own["id"]}                                      # only its own case
+        assert all(set(x) == CUSTOMER_FIELDS for x in cases)
+        assert {m["notification"]["route"] for m in got if m["type"] == "notification"} == {f"/tracking/{own['id']}"}  # and its own inbox
         text = json.dumps(got)
-        for leaked in (SECRET, "9845011111", "9845022222", "Ravi", "Demo Patient", "phone", "caller", "patient", "vitals", "guidance", "hospital", "created_by", "events"):
+        for leaked in (SECRET, "9845011111", "9845022222", "Ravi", "Demo Patient", "caller", "patient", "vitals", "guidance", "hospital", "created_by", "events"):
             assert leaked not in text, leaked
-    assert any(m["case"]["bike"] for m in got_a)                       # the assigned bike shows, by code and ETA only
-    assert all(set(m["case"]["bike"]) == {"code", "eta_min"} for m in got_a if m["case"]["bike"])
+    got_a = [m for m in got_a if m["type"] == "case"]
+    assert any(m["case"]["bike"] for m in got_a)                       # the assigned bike shows: code, ETA, crew and contact
+    open_bike = {"code", "eta_min", "crew_name", "contact_phone", "registration_no", "lat", "lng"}
+    assert all(set(m["case"]["bike"]) == open_bike for m in got_a if m["case"]["bike"] and m["case"]["status"] != "CANCELLED")
     assert got_a[-1]["case"]["status"] == "CANCELLED"
 
 

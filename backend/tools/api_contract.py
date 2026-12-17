@@ -363,6 +363,9 @@ def render(rec: Recording) -> str:
     x5 = _ep(rec, "GET", "/api/cases/{case_id}", "One case this install created, in the customer view. A case someone else created is `403`.", "customer_case")
     x6 = _ep(rec, "POST", "/api/cases/{case_id}/patient", "Add or change patient details on a case this install created, while it is open. Only the fields sent change. The reply is `OKJSON`: the app never gets the case record back.", "customer_patient")
     x7 = _ep(rec, "POST", "/api/cases/{case_id}/feedback", "Rate a case this install created, after it is closed. `rating` 1 to 5, optional `comment` (up to 1000 characters). Before closure: `400`.", "feedback")
+    x7a = _ep(rec, "POST", "/api/cases/{case_id}/caller-cancel", "The caller cancels their own SOS (no body). Allowed until a responder has reached the patient; after that, or once the case is over, `409` with a `detail` to show. The reply is the customer view with `status: CANCELLED`. The dispatcher sees the cancellation at once, marked as done by the caller.")
+    x7b = _ep(rec, "POST", "/api/cases/{case_id}/caller-location", "The caller's live position while they wait: `lat`, `lng` (inside Bengaluru) and optional `accuracy` in metres. Send it every 10 s or so after a move. Once a responder is on scene, or the case is over, the reply is `{\"ok\": true, \"ignored\": true}`: stop sending. The dispatcher's map shows it as the caller's position, separate from the SOS location.")
+    x7c = _ep(rec, "POST", "/api/cases/{case_id}/photos", "A photo of the scene or injury: multipart field `photo`, JPG or PNG (checked by content), 5 MB, at most 3 per case (`409` after that), only while the case is open. Reply `201` with `photo_count`. The app can never read photos back; only staff with clinical view and the responder or hospital on the case can (`GET /api/cases/{case_id}/photos/{photo_id}`).")
     x8 = _ep(rec, "GET", "/api/me", "Who this token is: the install's account, its role and its permissions. Useful to check a stored token still works.", "me_customer")
     x9 = _ep(rec, "POST", "/api/me/password", "Not used by installs (they have no password). It exists on the API for every account type.")
     x10 = _ep(rec, "GET", "/api/meta", "The status and priority names and the lifecycle table (section 0), so the app need not hard-code them.", "meta")
@@ -395,6 +398,7 @@ def render(rec: Recording) -> str:
     x29 = _ep(rec, "GET", "/api/responders", "A responder device gets a list holding only its own record (position, status, current case).", "responders_list")
     x30 = _ep(rec, "GET", "/api/hospitals", "The hospitals, their beds and specialties (read only), for showing where a patient is going.", "hospitals_list")
     x31 = _ep(rec, "GET", "/api/cases", "The case you are on, as a list of zero or one. Use it after reconnecting.", "responder_cases")
+    x32a = _ep(rec, "GET", "/api/cases/{case_id}/photos/{photo_id}", "A photo the caller added from the customer app (raw JPG or PNG). The case lists them in `caller_photos` (`id`, `mime_type`, `size_bytes`, `at`). Only while you are on the case.")
     x32 = _ep(rec, "GET", "/api/cases/{case_id}", "The full case you are on: caller and patient details, vitals, assessment, timeline, chat. Only while you are assigned to it; anything else is `403`.", "responder_case")
     x33 = _ep(rec, "POST", "/api/cases/{case_id}/transition", "Move the case along the lifecycle. A rider may make only the moves in the table below; any other target is `403`, an edge the lifecycle does not have is `409`.", "decline", "accept", "on_scene", "request_ambulance")
     x34 = _ep(rec, "POST", "/api/cases/{case_id}/vitals", "Record one vitals reading for the case you are on. Every field is optional but at least one measurement is needed (`400` otherwise); blood pressure needs both values. `taken_at` is when it was measured (default now, never more than 5 minutes ahead). Units: temperature in °C, glucose in mg/dL, `avpu` one of A, V, P, U.", "vitals", "err_400_responder")
@@ -533,6 +537,9 @@ An admin can **block** an install. From then on every call from it, including `r
 {x5}
 {x6}
 {x7}
+{x7a}
+{x7b}
+{x7c}
 {x8}
 {x9}
 {x10}
@@ -561,8 +568,31 @@ Nothing is replayed after a reconnect, so call `GET /api/cases` once when the fe
 
 * Any case another install, a call-taker or a dispatcher created, in any call or on the live feed.
 * Caller or patient details of any case (including its own: it sent them, the API never returns them), clinical data, vitals, the case history or timeline, chat, internal notes.
-* A responder's phone number, its position, or which hospital the patient is going to. It sees a bike or ambulance `code` and an ETA, nothing else.
+* Which hospital the patient is going to, or anything about a responder beyond the vehicle on its own case. While its case is open, each assigned
+  vehicle (`bike`, `ambulance`) carries `code`, `eta_min`, `crew_name`, `contact_phone` and `registration_no`, plus `lat` and `lng` until that vehicle
+  has arrived (then `null`). Once the case is over only `code` and `eta_min` (null) remain.
 * Priorities set by others beyond the case's own `priority` field, SLA figures, alerts, other cases' duplicates, reports, the audit log, master data, other installs.
+
+### 1.7 Customer data beyond the SOS (`/api/app/v1`)
+
+Profile, consent, "Delete my data", medical records, bookings, payments, notifications and push devices. These follow the customer app's own
+contract (EMT USER APP repo, `docs/API_CONTRACT.md` sections 2, 3, 5, 6 and 7) path for path, so the app's `API_BASE_URL` is `<dashboard>/api/app/v1`.
+Same install token as above. Only `USER_APP` accounts may call them (staff get `403`), and each install sees only its own data. Field names are camelCase,
+times are UTC with a zone (a time without one is refused), lists are `{{ "data": [...] }}`, and errors carry `message` (shown to the user) next to `detail`.
+Tests: `backend/tests/test_customer_app.py`, `backend/tests/test_supabase_sign_in.py`.
+
+| Area | Endpoints (all under `/api/app/v1`) |
+|---|---|
+| Phone sign-in | `POST /auth/supabase` `{{ "accessToken": "<Supabase Auth access token>" }}`, sent with the install's own token, after the app signs in by phone OTP through Supabase Auth. The token is checked against the project's public keys (ES256, `EMT_SUPABASE_URL`; nothing secret on this server). Returns `{{ install_id, access_token, token_type, expires_at, phone, switched }}`: use that `access_token` from then on, for REST, `/ws` and SOS alike. A first sign-in claims the install it comes from (what was saved before signing in stays); the same person on another phone gets their own account back (`switched: true`); another person on a phone that is already someone's gets a new account. A refused token: `403`; not set up: `503`. On sign-out the app drops the token and registers again. Bookings then carry the verified number |
+| Account | `DELETE /me` erases the install's profile, consent, records, inbox and devices, removes personal details from its bookings, unlinks the phone sign-in, and switches the install off (its token stops working). SOS cases stay. `GET`, `PUT` and `DELETE /me/consent`; every change is kept in a consent log |
+| Profile | `GET /me/patients`, `PUT /me/patients/{{id}}`, `DELETE /me/patients/{{id}}`; the same for `/me/emergency-contacts` (at most 5, 10-digit mobiles) and `/me/addresses`. Ids come from the phone; `PUT` is create-or-replace and `DELETE` succeeds if already gone |
+| Records | `GET /records`; `POST /records` (multipart `id, patientId, type, title, documentDate, notes, file`; create-or-return by id; JPG, PNG or PDF checked by content; 10 MB); `GET /records/{{id}}/file`; `PATCH /records/{{id}}` (sharing consent, logged, or an edit); `DELETE /records/{{id}}` |
+| Bookings | `GET /bookings/slots?option=&date=` (the day in IST; fixed windows, at least an hour ahead, a week at most), `POST /bookings` (price set by the server), `GET /bookings`, `PATCH /bookings/{{id}}` (reschedule), `POST /bookings/{{id}}/cancel` (no change within 2 hours of the start: `409`), `POST /bookings/{{id}}/payment/order`, `POST /bookings/{{id}}/payment/verify` |
+| Inbox | `GET /notifications` (newest first; booking and payment events add entries), `POST /notifications/{{id}}/read`, `POST /notifications/read-all` |
+| Push | `POST /me/devices` (upsert), `DELETE /me/devices/{{token}}` |
+
+Not yet: real prices (placeholders in `config.SERVICE_CATALOG` until operations confirms them), Razorpay orders, webhooks and refunds (only test payments,
+and only in dev), sending push (needs the Firebase server credentials), staff screens for bookings and for records shared with doctors, encryption of stored files.
 
 ---
 
@@ -599,6 +629,7 @@ must change that password (`POST /api/me/password`); until then every other call
 {x30}
 {x31}
 {x32}
+{x32a}
 {x33}
 Moves a field app may make (`backend/app/auth.py`, `FIELD_MOVES`):
 
@@ -663,6 +694,7 @@ same locations as section 0. The endpoints it may call are exactly the rider app
 | `GET /api/hospitals` | Destination hospital, beds and specialties (read only) |
 | `GET /api/cases` | The case it is on |
 | `GET /api/cases/{{case_id}}` | The full case (patient, vitals, assessment, destination hospital) |
+| `GET /api/cases/{{case_id}}/photos/{{photo_id}}` | A photo the caller added from the app |
 | `POST /api/cases/{{case_id}}/transition` | Accept, decline, pick up, arrive |
 | `POST /api/cases/{{case_id}}/vitals` | Vitals during transport |
 | `POST /api/cases/{{case_id}}/patient` | Patient details |
@@ -706,6 +738,7 @@ apps above never call them.
 | `GET /api/cases` | The cases routed to this hospital |
 | `GET /api/realtime/token` | Token and channels for the hosted live feed (its channel is `emt:hospital:<id>`; steps in section 2.5) |
 | `GET /api/cases/{{case_id}}` | One such case, in full (it receives the patient) |
+| `GET /api/cases/{{case_id}}/photos/{{photo_id}}` | A photo the caller added from the app |
 | `POST /api/cases/{{case_id}}/prealert/accept` | Accept the pre-alert (the ambulance is on its way) |
 | `POST /api/cases/{{case_id}}/prealert/decline` | Decline it (`reason`: `NO_BEDS`, `NO_SPECIALIST` or `OTHER`); dispatch picks another hospital |
 | `POST /api/cases/{{case_id}}/transition` | Only `HANDED_OVER`, only for its own cases |

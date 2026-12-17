@@ -33,6 +33,10 @@ MESSAGE_PERMISSION: dict[str, str | None] = {
     "config": "cases.view",
     # An alert goes only to clients whose role is one of the alert's recipients (see Hub.broadcast roles=).
     "alert": "alerts.view",
+    # A customer booking changed; carries only its id, so the Bookings page re-fetches it.
+    "booking": "bookings.view",
+    # Something in a customer's family profiles or shared documents changed; carries nothing else.
+    "patient": "patients.view",
     # A hospital's bed count changed: no case data in it.
     "hospital": "hospitals.view",
 }
@@ -63,6 +67,22 @@ class Hub:
                     await ws.close(code=code)
                 except Exception:
                     pass
+
+    async def send_to_install(self, install_id: int, message: dict) -> None:
+        """A message for one customer-app install only (its new inbox entry). Never reaches staff or other installs."""
+        if broadcaster.enabled:  # hosted: the install's own private channel
+            from . import services as svc
+            await broadcaster.send([(install_topic(f"user-app:{svc.get_user(install_id)['username']}"), message)])
+        data = json.dumps(message, default=str)
+        now = datetime.now(timezone.utc)
+        for ws, client in list(self.clients.items()):
+            customer_actor, user_id, expires = client[5], client[6], client[1]
+            if customer_actor is None or user_id != install_id or now >= expires:
+                continue
+            try:
+                await ws.send_text(data)
+            except Exception:
+                self.clients.pop(ws, None)
 
     def disconnect(self, ws: WebSocket) -> None:
         self.clients.pop(ws, None)
@@ -135,7 +155,7 @@ hub = Hub()
 #   emt:staff:<ROLE>      staff of that role, when the role may read this message type (clinical or masked copy per role)
 #   emt:responder:<id>    one responder device: its case while it is on it, and that case's chat
 #   emt:hospital:<id>     one hospital device: the chat of cases it is the destination of
-#   emt:install:<actor>   one customer-app install: its own cases, with the customer-screen fields only
+#   emt:install:<actor>   one customer-app install: its own cases, with the customer-screen fields only, and its inbox entries
 #
 # `GET /api/realtime/token` hands a signed-in user a short-lived token listing exactly the channels of their audience;
 # the Realtime authorization policy (docs/HOSTING.md) lets a client join a channel only if it is in that list.

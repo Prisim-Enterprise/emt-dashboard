@@ -239,6 +239,8 @@ def get_case(case_id: int, include_events: bool = True) -> dict:
         case["guidance"] = _all("SELECT id, actor, text, at FROM case_guidance WHERE case_id = ? ORDER BY at, id", (case_id,))
         case["body_marks"] = _all(  # the marks on the figure now; removed ones stay in the table for the record
             "SELECT id, region, finding, note, actor, at FROM case_body_marks WHERE case_id = ? AND removed_at IS NULL ORDER BY at, id", (case_id,))
+        case["caller_photos"] = _all("SELECT id, mime_type, size_bytes, at FROM case_photos WHERE case_id = ? ORDER BY id", (case_id,))
+        case["patient_photo"] = _one("SELECT mime_type, size_bytes, at FROM case_patient_photos WHERE case_id = ?", (case_id,))
         case["duplicate_links"] = duplicate_links(case_id)
         case["merged_cases"] = _all("SELECT id, code, caller_name, caller_phone, description, created_at FROM cases WHERE duplicate_of = ? ORDER BY created_at", (case_id,))
     return case
@@ -339,6 +341,12 @@ def _event(case_id: int, from_s: str | None, to_s: str, actor: str, note: str | 
     )
 
 
+def _tell_caller(case: dict, status: S) -> None:
+    """The new status goes to the caller's inbox in the customer app."""
+    from . import customer  # imported here: customer builds on this module
+    customer.notify_sos(case, status.value)
+
+
 def _release(responder_id: int | None) -> None:
     if responder_id:
         conn().execute(
@@ -400,6 +408,7 @@ def _move(case: dict, target: Status, actor: str, note: str | None = None, *, ev
     cols = ", ".join(f"{k} = ?" for k in sets)
     conn().execute(f"UPDATE cases SET {cols} WHERE id = ?", (*sets.values(), case["id"]))
     _event(case["id"], current.value, target.value, actor, note, ts, event_kind, event_ref)
+    _tell_caller({**case, **sets}, target)
 
 
 # PostgreSQL advisory-lock keys.
@@ -552,6 +561,7 @@ def create_case(data: dict, actor: str) -> dict:
         code = f"EMT-{datetime.now(timezone.utc):%y%m%d}-{case_id:04d}"
         conn().execute("UPDATE cases SET code = ? WHERE id = ?", (code, case_id))
         _event(case_id, None, S.NEW.value, actor, f"SOS via {data.get('source', 'APP')}", ts)
+        _tell_caller({"id": case_id, "created_by": actor}, S.NEW)
         if auto:
             label = EMERGENCY_LABEL[etype]
             _event(case_id, S.NEW.value, S.NEW.value, AUTO_ACTOR, f"Auto: {auto} ({label.lower()}). Rule: {label} = {auto}", ts, "AUTO_PRIORITY")
@@ -1595,17 +1605,24 @@ def app_sos(data: dict, user_id: int, actor: str) -> dict:
 
 
 def customer_view(case: dict) -> dict:
-    """The only case data the customer app gets: code, status, priority, created time and the assigned bike/ambulance
-    (code and ETA only). No caller or patient data, no responder phone, no other cases, no clinical or hospital detail."""
+    """The only case data the customer app gets: code, status, priority, created time and the assigned bike/ambulance.
+    While the case is open the caller also gets the vehicle's crew name, contact number and registration, and its position
+    until it arrives (decided 15 Dec 2026, so the caller can call and watch help coming). After the case ends: the code only.
+    No caller or patient data, no other cases, no clinical or hospital detail."""
     def vehicle(rid: int | None, kind: str) -> dict | None:
         if not rid:
             return None
-        r = _one("SELECT code, lat, lng FROM responders WHERE id = ?", (rid,))
+        r = _one("SELECT code, lat, lng, crew_name, contact_phone, registration_no FROM responders WHERE id = ?", (rid,))
         if not r:
             return None
         arrived = case["status"] in ("BIKE_ON_SCENE", "AMBULANCE_REQUESTED", "AMBULANCE_ASSIGNED", "AMBULANCE_EN_ROUTE", "PATIENT_PICKED_UP", "AT_HOSPITAL", "HANDED_OVER") if kind == "BIKE" else case["status"] in ("PATIENT_PICKED_UP", "AT_HOSPITAL", "HANDED_OVER")
-        eta = None if arrived or not case["is_active"] else eta_minutes(haversine_km(case["lat"], case["lng"], r["lat"], r["lng"]), kind)
-        return {"code": r["code"], "eta_min": eta}
+        coming = case["is_active"] and not arrived
+        eta = eta_minutes(haversine_km(case["lat"], case["lng"], r["lat"], r["lng"]), kind) if coming else None
+        out = {"code": r["code"], "eta_min": eta}
+        if case["is_active"]:
+            out.update(crew_name=r["crew_name"], contact_phone=r["contact_phone"], registration_no=r["registration_no"])
+            out.update(lat=r["lat"] if coming else None, lng=r["lng"] if coming else None)
+        return out
 
     return {
         "id": case["id"], "code": case["code"], "status": case["status"], "priority": case["priority"], "created_at": case["created_at"],

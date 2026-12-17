@@ -574,7 +574,7 @@ def log_export(actor: str, report: str, filters: dict, rows: int) -> None:
 
 # ---------------------------------------------------------------- audit-log feed
 
-AUDIT_TYPES = ("CASE_EVENT", "CONFIG_CHANGE", "LOGIN", "LOGIN_FAILED", "ALERT_ESCALATED", "ALERT_ACKNOWLEDGED", "REPORT_EXPORT")
+AUDIT_TYPES = ("CASE_EVENT", "CONFIG_CHANGE", "LOGIN", "LOGIN_FAILED", "ALERT_ESCALATED", "ALERT_ACKNOWLEDGED", "REPORT_EXPORT", "PATIENT_ACCESS")
 
 
 def _like(text: str) -> str:
@@ -644,6 +644,15 @@ def audit_feed(date_from: str | None, date_to: str | None, actor: str | None, ki
         run(f"SELECT COUNT(*) AS n FROM export_log WHERE {where}",
             f"SELECT * FROM export_log WHERE {where} ORDER BY at DESC, id DESC", [start, end, *a_args], _export_item)
 
+    if kind in (None, "PATIENT_ACCESS") and case_id is None:
+        a_sql, a_args = actor_sql("actor")
+        where = f"at >= ? AND at < ?{a_sql}"
+        run(f"SELECT COUNT(*) AS n FROM patient_access_log WHERE {where}",
+            f"SELECT * FROM patient_access_log WHERE {where} ORDER BY at DESC, id DESC", [start, end, *a_args], lambda r: _access_item(r, 7, "profile", r["patient_id"]))
+        where += " AND action = 'OPENED'"
+        run(f"SELECT COUNT(*) AS n FROM record_access_log WHERE {where}",
+            f"SELECT * FROM record_access_log WHERE {where} ORDER BY at DESC, id DESC", [start, end, *a_args], lambda r: _access_item(r, 8, "document", r["record_id"]))
+
     items.sort(key=lambda i: (i["at"], i["_order"]), reverse=True)
     page_items = items[(page - 1) * page_size: page * page_size]
     for i in page_items:
@@ -686,6 +695,12 @@ def _alert_item(r: dict, what: str) -> dict:
 def _export_item(r: dict) -> dict:
     return {"at": r["at"], "_order": (6, r["id"]), "type": "REPORT_EXPORT", "actor": r["actor"], "case_id": None, "case_code": None,
             "summary": f"Exported {r['report']} as CSV", "detail": {"report": r["report"], "filters": json.loads(r["filters"]), "rows": r["row_count"]}}
+
+
+def _access_item(r: dict, order: int, what: str, ident: str) -> dict:
+    """Ids only: the audit log never shows a patient's name."""
+    return {"at": r["at"], "_order": (order, r["id"]), "type": "PATIENT_ACCESS", "actor": r["actor"], "case_id": None, "case_code": None,
+            "summary": f"Opened a patient {what}", "detail": {"account": r["install_id"], what: ident}}
 
 
 def audit_csv(feed: dict) -> str:

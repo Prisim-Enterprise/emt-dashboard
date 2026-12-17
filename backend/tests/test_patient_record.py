@@ -337,10 +337,11 @@ def test_the_sos_response_to_the_user_app_has_only_the_customer_screen_fields():
     assert set(r.json()) == {"id", "code", "status", "priority", "created_at", "bike", "ambulance"}
     assert r.json()["status"] == "NEW" and r.json()["bike"] is None and r.json()["ambulance"] is None
     assert "Ravi" not in r.text and "9845011111" not in r.text and "Demo Patient" not in r.text and SECRET not in r.text
-    # the same fields once a bike is assigned: only code and ETA
+    # once a bike is coming: its code, ETA, crew, contact number, registration and position (decided 15 Dec 2026)
     case = case_in_state(c, "BIKE_EN_ROUTE")
     view = __import__("app.services", fromlist=["x"]).customer_view(get(c, case["id"]))
-    assert set(view["bike"]) == {"code", "eta_min"} and view["ambulance"] is None
+    assert set(view["bike"]) == {"code", "eta_min", "crew_name", "contact_phone", "registration_no", "lat", "lng"}
+    assert view["ambulance"] is None
     # an earlier case from the same phone is not leaked, and the app still cannot read case records
     c.post("/api/cases", json={**SOS, "caller_phone": "9845011111"}, headers=app)
     again = c.post("/api/cases", json={**SOS, "caller_phone": "9845011111"}, headers=app).json()

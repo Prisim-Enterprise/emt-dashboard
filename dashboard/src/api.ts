@@ -72,6 +72,15 @@ async function download(path: string): Promise<void> {
   URL.revokeObjectURL(url);
 }
 
+/** A file the server only gives with the token (a caller's photo), as a temporary object URL. Revoke it when done. */
+export async function blobUrl(path: string): Promise<string> {
+  const token = getToken();
+  const res = await fetch(`/api${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  if (res.status === 401) logout("Your session has ended or expired. Please sign in again.");
+  if (!res.ok) throw new ApiError(res.statusText, res.status);
+  return URL.createObjectURL(await res.blob());
+}
+
 const get = <T>(p: string) => req<T>("GET", p);
 const post = <T>(p: string, b: unknown = {}) => req<T>("POST", p, b);
 

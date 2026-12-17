@@ -13,14 +13,24 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import auth, config, escalation, privacy
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from . import auth, config, escalation, files, privacy
+from . import customer
 from . import services as svc
 from .admin_api import router as admin_router
+from .bookings_api import router as bookings_router
+from .patients_api import router as patients_router
+from .customer_api import P as CUSTOMER_PREFIX
+from .customer_api import router as customer_router
+from .customer_api import customer_chores, feedback_loop, file_delete_loop, send_new_notifications
 from .auth import User, current_user, current_user_any, require
 from .config import CORS_ORIGINS
 from .db import init_db, reset_db
@@ -46,11 +56,15 @@ async def lifespan(_: FastAPI):
     config.validate_db_limits()
     config.validate_production()
     init_db()
-    task = asyncio.create_task(escalation.loop(config.ESCALATION_INTERVAL_SEC)) if config.ESCALATION_INTERVAL_SEC > 0 else None
+    tasks = [
+        asyncio.create_task(escalation.loop(config.ESCALATION_INTERVAL_SEC)),
+        asyncio.create_task(feedback_loop(config.FEEDBACK_ASK_INTERVAL_SEC)),
+        asyncio.create_task(file_delete_loop(config.FILE_DELETE_INTERVAL_SEC)),
+    ] if config.ESCALATION_INTERVAL_SEC > 0 else []
     try:
         yield
     finally:
-        if task:
+        for task in tasks:
             task.cancel()
 
 
@@ -88,37 +102,81 @@ async def _security_headers(request: Request, call_next):
 
 # Register the admin routes directly on the app instead of include_router(): newer FastAPI keeps an included router
 # as one opaque entry, which would hide these routes from the route-coverage tests (every route must need a token).
-for _route in [*admin_router.routes, *reports_router.routes]:
+for _route in [*admin_router.routes, *reports_router.routes, *customer_router.routes, *bookings_router.routes, *patients_router.routes]:
     app.router.add_api_route(_route.path, _route.endpoint, methods=sorted(_route.methods), status_code=_route.status_code, name=_route.name)
 
 
+def _error(request: Request, status: int, detail, headers: dict | None = None) -> JSONResponse:
+    # "detail" as before; customer-app paths also carry "message", the text the customer app shows to the user.
+    content = {"detail": detail}
+    if request.url.path.startswith(CUSTOMER_PREFIX):
+        content["message"] = detail if isinstance(detail, str) else "Something went wrong. Please try again."
+    return JSONResponse(status_code=status, content=content, headers=headers)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http(request: Request, e: StarletteHTTPException):
+    return _error(request, e.status_code, e.detail, getattr(e, "headers", None))
+
+
+@app.exception_handler(RequestValidationError)
+async def _invalid(request: Request, e: RequestValidationError):
+    if request.url.path.startswith(CUSTOMER_PREFIX):
+        return JSONResponse(status_code=422, content={"detail": jsonable_errors(e), "message": "Some details are missing or not valid."})
+    return JSONResponse(status_code=422, content={"detail": jsonable_errors(e)})
+
+
+def jsonable_errors(e: RequestValidationError) -> list:
+    return jsonable_encoder(e.errors())
+
+
 @app.exception_handler(svc.NotFound)
-async def _nf(_: Request, e: Exception):
-    return JSONResponse(status_code=404, content={"detail": str(e)})
+async def _nf(request: Request, e: Exception):
+    return _error(request, 404, str(e))
 
 
 @app.exception_handler(TransitionError)
-async def _tr(_: Request, e: Exception):
-    return JSONResponse(status_code=409, content={"detail": str(e)})
+async def _tr(request: Request, e: Exception):
+    return _error(request, 409, str(e))
 
 
 @app.exception_handler(svc.Unavailable)
 async def _un(request: Request, e: Exception):
     if isinstance(e, svc.Busy):
         request.state.failure_reason = "lock_wait"
-    return JSONResponse(status_code=409, content={"detail": str(e)})
+    return _error(request, 409, str(e))
 
 
 @app.exception_handler(svc.BadRequest)
-async def _br(_: Request, e: Exception):
-    return JSONResponse(status_code=400, content={"detail": str(e)})
+async def _br(request: Request, e: Exception):
+    return _error(request, 400, str(e))
+
+
+@app.exception_handler(customer.Conflict)
+async def _cf(request: Request, e: Exception):
+    return _error(request, 409, str(e))
+
+
+@app.exception_handler(customer.NotConfigured)
+async def _nc(request: Request, e: Exception):
+    return _error(request, 503, str(e))
+
+
+@app.exception_handler(files.Missing)
+async def _fm(request: Request, e: Exception):
+    return _error(request, 404, str(e))
+
+
+@app.exception_handler(files.Unavailable)
+async def _fu(request: Request, e: Exception):
+    return _error(request, 503, str(e))
 
 
 @app.exception_handler(DeadlineExceeded)
 async def _slow(request: Request, e: DeadlineExceeded):
     """Out of time for the database: the transaction was rolled back, nothing is half-saved. The caller may simply try again."""
     request.state.failure_reason = e.reason
-    return JSONResponse(status_code=503, content={"detail": "The system is busy; try again"}, headers={"Retry-After": "2"})
+    return _error(request, 503, "The system is busy; try again", {"Retry-After": "2"})
 
 
 @app.exception_handler(OutcomeUnknown)
@@ -147,6 +205,7 @@ async def push_case(case: dict) -> dict:
         if rid:
             await hub.broadcast({"type": "responder", "responder": svc.get_responder(rid)})
     await hub.broadcast({"type": "stats", "stats": svc.stats()})
+    await send_new_notifications()  # a new status also adds an entry to the caller's inbox
     return case
 
 
@@ -218,6 +277,8 @@ class SOSIn(BaseModel):
     priority: Priority | None = None
     emergency_type: EmergencyType | None = None  # optional; when sent (and no priority), the rules set the starting priority
     patient: PatientIn | None = None
+    # Customer app: the id of the family member in the app's profile. Their profile photo is copied onto the case.
+    patient_ref: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class RegisterIn(BaseModel):
@@ -444,14 +505,15 @@ async def case_candidates(
 
 
 @app.post("/api/cases", status_code=201)
-async def create_case(body: SOSIn, user: User = Depends(require("cases.create", "cases.create_call"))):
+async def create_case(body: SOSIn, background: BackgroundTasks, user: User = Depends(require("cases.create", "cases.create_call"))):
     # The user app may only raise an app SOS; phone calls and a preset priority belong to the call-taker.
     if not user.can("cases.create_call") and (body.source != "APP" or body.priority is not None):
         raise HTTPException(403, "Your role may only create app SOS cases, without a priority")
     data = body.model_dump()
+    data.pop("patient_ref")
     data["patient"] = body.patient.model_dump(exclude_unset=True) if body.patient else None
     if user.role == Role.USER_APP and svc.is_install(user.id):
-        return await _app_install_sos(data, user)
+        return await _app_install_sos(data, user, background, body.patient_ref)
     created = await push_case(svc.create_case(data, user.actor))
     await escalation.tick()  # a critical SOS alerts at once, not at the next pass
     if user.role == Role.USER_APP:  # the shared dev account: the customer screen needs only a few fields (see services.customer_view)
@@ -459,10 +521,12 @@ async def create_case(body: SOSIn, user: User = Depends(require("cases.create", 
     return created
 
 
-async def _app_install_sos(data: dict, user: User):
+async def _app_install_sos(data: dict, user: User, background: BackgroundTasks, patient_ref: str | None = None):
     """An SOS from a registered install: one open SOS at a time (a further one joins it), a per-hour limit that flags, never drops."""
     result = svc.app_sos(data, user.id, user.actor)
     case = await push_case(result["case"])
+    if patient_ref and not result["attached"]:  # after the answer: file storage must never hold up an SOS
+        background.add_task(_attach_patient_photo, case["id"], user.id, patient_ref)
     if result["flag"]:
         await escalation.publish(escalation.Changes(alerts=[("created", result["flag"])]))
     if not result["attached"]:
@@ -472,6 +536,17 @@ async def _app_install_sos(data: dict, user: User):
         out["message"] = "You already have an open emergency. Your message was added to it."
         return JSONResponse(out, status_code=200)
     return out
+
+
+async def _attach_patient_photo(case_id: int, install_id: int, patient_ref: str) -> None:
+    """The case reaches dispatch first; the photo follows as an update of it."""
+    try:
+        attached = await customer.attach_patient_photo(case_id, install_id, patient_ref)
+    except files.Unavailable:
+        log.warning("case %s goes without the patient's photo: file storage unavailable", case_id)
+        return
+    if attached:
+        await push_case(svc.get_case(case_id))
 
 
 @app.post("/api/cases/{case_id}/triage")
@@ -722,6 +797,72 @@ async def feedback(case_id: int, body: FeedbackIn, user: User = Depends(require(
     return done
 
 
+# ---------------------------------------------------------------- the caller's own SOS (customer app)
+
+class CallerLocationIn(BaseModel):
+    lat: float = Field(**LAT)
+    lng: float = Field(**LNG)
+    accuracy: float | None = Field(default=None, ge=0, le=10000)
+
+
+def _own_case(case_id: int, user: User) -> dict:
+    case = svc.get_case(case_id, include_events=False)
+    if case["created_by"] != user.actor:
+        raise HTTPException(403, "You can only change an emergency you raised")
+    return case
+
+
+@app.post("/api/cases/{case_id}/caller-cancel")
+async def caller_cancel(case_id: int, user: User = Depends(require("cases.caller"))):
+    """The caller cancels their own SOS from the app, until a responder has reached them. The dispatcher sees it at once."""
+    with svc._tx():
+        before = _own_case(case_id, user)
+        customer.caller_can_cancel(before)
+        done = svc.transition(case_id, Status.CANCELLED, user.actor, "Cancelled by the caller in the app")
+    return svc.customer_view(await push_case_and_released(before, done))
+
+
+@app.post("/api/cases/{case_id}/caller-location")
+async def caller_location(case_id: int, body: CallerLocationIn, user: User = Depends(require("cases.caller"))):
+    """The caller's live position (the app sends it every 10 s or so while they wait). Ignored once someone is on scene."""
+    with svc._tx():
+        saved = customer.caller_location(_own_case(case_id, user), body.lat, body.lng, body.accuracy)
+    if saved:
+        await push_case(svc.get_case(case_id))
+        return {"ok": True}
+    return {"ok": True, "ignored": True}
+
+
+@app.post("/api/cases/{case_id}/photos", status_code=201)
+async def add_case_photo(case_id: int, photo: UploadFile = File(...), user: User = Depends(require("cases.caller"))):
+    """A photo of the scene or the injury from the caller's app (JPG or PNG, 5 MB, at most 3 per case)."""
+    case = _own_case(case_id, user)
+    count = await customer.add_case_photo(case, await photo.read(customer.MAX_CASE_PHOTO_BYTES + 1), user.actor)
+    await push_case(svc.get_case(case_id))
+    return {"ok": True, "photo_count": count}
+
+
+@app.get("/api/cases/{case_id}/photos/{photo_id}")
+async def case_photo(case_id: int, photo_id: int, user: User = Depends(require("cases.view", "cases.view_scoped"))):
+    """A caller's photo. Health data: only for staff with clinical view, and the responder or hospital on the case."""
+    case = svc.get_case(case_id, include_events=False)
+    if not auth.can_view_case(user, case) or not auth.clinical_view(user, case):
+        raise HTTPException(403, "Your role is not allowed to see this case's photos")
+    data, mime = await customer.case_photo(case_id, photo_id)
+    return Response(data, media_type=mime, headers={"Cache-Control": "private, no-store"})
+
+
+@app.get("/api/cases/{case_id}/patient-photo")
+async def case_patient_photo(case_id: int, user: User = Depends(require("cases.view", "cases.view_scoped"))):
+    """The patient's photo from the caller's family profile, copied when the SOS was raised. Health data: staff with
+    clinical view, and the responder or hospital on the case."""
+    case = svc.get_case(case_id, include_events=False)
+    if not auth.can_view_case(user, case) or not auth.clinical_view(user, case):
+        raise HTTPException(403, "Your role is not allowed to see this case's photos")
+    data, mime = await customer.case_patient_photo(case_id)
+    return Response(data, media_type=mime, headers={"Cache-Control": "private, no-store"})
+
+
 @app.post("/api/cases/{case_id}/transition")
 async def transition(
     case_id: int,
@@ -847,6 +988,7 @@ async def internal_escalate(_: None = Depends(escalation_secret)):
         end_deadline(token)
     if changes:
         await escalation.publish(changes)
+    await customer_chores()  # a serverless function runs no loops of its own, so these ride on the same schedule
     return {"skipped": False, "cases": sorted(changes.cases), "alerts": [{"event": e, "id": a["id"], "type": a["alert_type"]} for e, a in changes.alerts]}
 
 

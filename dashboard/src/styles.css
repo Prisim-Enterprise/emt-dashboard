@@ -636,3 +636,31 @@ ul.history { list-style: none; margin: 0; padding: 0; display: flex; flex-direct
   .app { height: calc(100vh / 1.9); }
   .login-page { min-height: calc(100vh / 1.9); }
 }
+/* Photos the caller added from the customer app */
+.caller-photos { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.caller-photo { width: 96px; height: 96px; object-fit: cover; border-radius: 12px; border: 1px solid var(--line); }
+
+/* Bookings page */
+.bookings { margin: 0 auto; width: 100%; max-width: 1440px; }
+.bookings-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; }
+.bookings-layout:has(.booking-panel) { grid-template-columns: minmax(0, 1fr) 380px; }
+.booking-panel { position: sticky; top: 0; }
+.patient-panel { max-height: calc(100vh - 90px); overflow-y: auto; }
+.patient-photo { width: 120px; height: 120px; object-fit: cover; border-radius: var(--radius-sm); }
+.patient-records { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.record-viewer { position: fixed; inset: 16px; z-index: 2000; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-lg); padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+.record-viewer .row { display: flex; justify-content: space-between; align-items: center; }
+.record-viewer iframe { flex: 1; border: 0; background: #fff; }
+.record-viewer img { flex: 1; min-height: 0; object-fit: contain; }
+.booking-panel .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.booking-panel h4 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin: 4px 0 0; }
+.facts { display: grid; gap: 6px; margin: 0; font-size: 13px; }
+.facts div { display: grid; grid-template-columns: 120px 1fr; gap: 8px; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; }
+.table tr.clickable { cursor: pointer; }
+.table tr.clickable:hover td { background: var(--panel-2); }
+.table tbody tr.selected td { background: var(--brand-soft); }
+.pill.booking-confirmed { background: var(--normal-soft); color: #22579f; margin-left: 0; }
+.pill.booking-completed { background: var(--good-soft); color: #18703f; margin-left: 0; }
+.pill.booking-cancelled { background: #eceff1; color: #4b5960; margin-left: 0; }

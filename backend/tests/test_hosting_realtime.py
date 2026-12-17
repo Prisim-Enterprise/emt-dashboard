@@ -267,3 +267,28 @@ def test_a_failing_publish_never_fails_the_api_call(supabase):
 
 def test_without_supabase_settings_nothing_is_published():
     assert realtime.broadcaster.enabled is False
+
+
+# ---------------------------------------------------------------- the customer app on a hosted server
+
+def test_an_inbox_entry_is_published_to_its_own_install_only(supabase):
+    from app import customer
+    from app.customer_api import send_new_notifications
+    from test_bookings_staff import install
+
+    c = fresh_client()
+    mine, _other = install(c), install(c)
+    me = c.get("/api/me", headers=mine).json()
+    customer.take_new_notifications()  # drop what signing up may have written
+    supabase.requests.clear()
+    customer.notify(svc.find_user(me["username"])["id"], "booking", "A title", "A body", "/booking/x")
+    asyncio.run(send_new_notifications())
+    sent = [m for m in supabase.messages() if m["payload"]["type"] == "notification"]
+    assert [m["topic"] for m in sent] == [realtime.install_topic(f"user-app:{me['username']}")]
+    assert sent[0]["private"] is True and sent[0]["payload"]["notification"]["title"] == "A title"
+
+
+def test_booking_and_patient_changes_reach_only_staff_who_may_read_them():
+    for kind, permission in (("booking", "bookings.view"), ("patient", "patients.view")):
+        topics = {t for t, _ in realtime.plan({"type": kind})}
+        assert topics == {f"emt:staff:{r.value}" for r in STAFF if has_permission(r, permission)}

@@ -6,3 +6,5 @@ httpx>=0.27
 pg8000>=1.31
 PyJWT>=2.8        # password-login tokens (HS256) and the Realtime tokens (ES256)
 cryptography>=42  # ES256 signing of Realtime tokens only (compiled; loads on this PC, and Vercel installs a wheel)
+python-multipart>=0.0.9   # pure Python; file uploads for the customer app (medical records)
+ecdsa>=0.19   # pure Python; checks the customer app\'s Supabase sign-in tokens

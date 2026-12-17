@@ -109,7 +109,11 @@ login success and failure is stored in the `auth_events` table.
 | `EMT_JWT_SECRET` | none | Token signing key, 32+ characters. In dev only, if unset, one is generated into `backend/.jwt_secret` (git-ignored) and reused. |
 | `EMT_DEV_PASSWORD` | `change-me-dev` | Password given to the demo accounts when they are seeded (dev only). Never a real credential. |
 | `EMT_SCRYPT_N` | `16384` | Password hashing cost (stored inside each hash, so it can be raised later). Tests set it very low. |
-| `EMT_DB_PATH` | `backend/emt.db` | SQLite file. |
+| `EMT_DB_PATH` | `backend/emt.db` | SQLite file (used when `DATABASE_URL` is not set). |
+| `DATABASE_URL` | none | PostgreSQL address, with its password: on the server only. See [docs/HOSTING.md](docs/HOSTING.md). |
+| `EMT_SUPABASE_URL` | `SUPABASE_URL` | The Supabase project the customer app signs in with by phone OTP. Set it when that is a different project from the one hosting the database. Sign-in is off when neither is set. |
+| `SUPABASE_SECRET_KEY` | none | The Supabase project's secret key (`sb_secret_...`). When set (with `SUPABASE_URL`), uploaded files go to a **private** Supabase Storage bucket instead of `EMT_UPLOAD_DIR`. It can read everything in the project: set it on the server only. Run `python -m app.manage check-files` once: it creates the bucket, refuses a public one and tries a made-up file. |
+| `EMT_FILES_BUCKET` | `emt-files` | The bucket's name. Supabase's database backups do not include these files: back the bucket up separately. |
 | `EMT_CORS_ORIGINS` | the Vite dev URLs | Comma-separated allowed browser origins. |
 
 Existing development databases upgrade in place: the new tables are created and demo accounts are added at the

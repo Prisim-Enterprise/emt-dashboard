@@ -27,7 +27,7 @@ Name = Field(min_length=1, max_length=120)
 Phone = Field(default=None, max_length=20)
 
 STAFF = Literal["ADMIN", "DISPATCH", "OPERATIONS", "DOCTOR", "AUDITOR"]
-NULLABLE = {"phone", "contact", "registration_no", "boundary"}  # may be cleared by sending null; others may not
+NULLABLE = {"phone", "contact", "registration_no", "boundary", "crew_name", "contact_phone"}  # may be cleared by sending null; others may not
 
 view = require("master.view")
 manage = require("master.manage")
@@ -144,6 +144,8 @@ class ResponderIn(BaseModel):
     code: str = Field(min_length=2, max_length=20, pattern=r"^[A-Za-z0-9][A-Za-z0-9-]*$")
     area_id: int
     registration_no: str | None = Field(default=None, max_length=20)
+    crew_name: str | None = Field(default=None, max_length=80)        # shared with the caller while the vehicle is coming
+    contact_phone: str | None = Field(default=None, max_length=20, pattern=r"^[0-9+][0-9 -]{5,19}$")
     ambulance_level: Literal["BLS", "ALS"] | None = None  # ambulances only
     operator: Literal["OWN", "PARTNER"] = "OWN"            # ambulances only
     partner_id: int | None = None
@@ -155,6 +157,8 @@ class ResponderPatch(BaseModel):
     code: str | None = Field(default=None, min_length=2, max_length=20, pattern=r"^[A-Za-z0-9][A-Za-z0-9-]*$")
     area_id: int | None = None
     registration_no: str | None = Field(default=None, max_length=20)
+    crew_name: str | None = Field(default=None, max_length=80)        # shared with the caller while the vehicle is coming
+    contact_phone: str | None = Field(default=None, max_length=20, pattern=r"^[0-9+][0-9 -]{5,19}$")
     ambulance_level: Literal["BLS", "ALS"] | None = None
     operator: Literal["OWN", "PARTNER"] | None = None
     partner_id: int | None = None

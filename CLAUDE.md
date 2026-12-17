@@ -33,7 +33,9 @@ or already known to load.
 - Every change to a case goes through `services._move()` inside `_tx()`, so it is validated and logged as a
   `case_events` row with the actor. Never update `cases.status` directly.
 - All SQL lives in `backend/app/db.py` (with its PostgreSQL half `backend/app/pg.py`), `backend/app/services.py` (cases, fleet reads), `backend/app/master.py`
-  (master data, rules, user admin) and `backend/app/reports.py`. It runs on SQLite (local, tests) and Supabase Postgres (hosted): write portable SQL (`ON CONFLICT`, `CASE` not two-argument `MAX`/`MIN`, `LOWER(x) = LOWER(?)`), and define tables only in `db.py`.
+  (master data, rules, user admin), `backend/app/customer.py` (customer-app profile, records, bookings, inbox) and `backend/app/reports.py`. It runs on SQLite (local, tests) and Supabase Postgres (hosted): write portable SQL (`ON CONFLICT`, `CASE` not two-argument `MAX`/`MIN`, `LOWER(x) = LOWER(?)`), and define tables only in `db.py`.
+- Customer-app functions that check something and then save it carry `@_atomic` (customer.py): hosted, several instances write at once, so the check must happen inside the transaction.
+- Uploaded files go through `backend/app/files.py` (local folder, or a private Supabase bucket). Its calls are async so a slow transfer never holds up the event loop: never call them inside `_tx()`. To delete a file, queue it with `customer._forget_file` in the same transaction; `purge_files` removes it and retries.
   Every admin write goes through `master.py` inside one transaction together with its `config_audit` row.
 - Endpoints that change data broadcast over the WebSocket hub (`push_case`, `hub.broadcast`) so every
   dashboard stays live. The dashboard never polls for cases.

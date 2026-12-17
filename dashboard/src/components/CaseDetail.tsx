@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ApiError, api } from "../api";
+import { ApiError, api, blobUrl } from "../api";
 import { liveSla, overrideTargets } from "../flow";
 import { AVPU_LABEL, DECLINE_LABEL, EMERGENCY_LABEL, OUTCOME_LABEL, SEX_LABEL, STATUS_LABEL, TREATMENT_LABEL, actorLabel, ageLabel, clock, since } from "../format";
 import { http } from "../api";
@@ -319,6 +319,7 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
           </div>
           <div className="muted small">
             {STATUS_LABEL[st]} · {c.area}{c.ward ? ` · ward ${c.ward_number} ${c.ward}` : ""} · SOS {since(c.created_at, now)} ago · via {c.source === "CALL" ? "phone" : "app"}
+            {c.source !== "CALL" && can(user, "patients.view") && <> · <a href={href("patients", `case-${c.id}`)}>Patient profiles and documents</a></>}
           </div>
           {c.auto_priority && (
             <div className="small auto-prio" data-testid="auto-priority">
@@ -362,6 +363,8 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
           {c.hospital_name && <>· 🏥 {c.hospital_name}</>}
         </div>
       </section>
+
+      <CallerAppSection c={c} now={now} clinical={clinical} />
 
       {!clinical && (
         <section>
@@ -855,5 +858,67 @@ function FeedbackForm({ busy, onSave }: { busy: boolean; onSave: (rating: number
         <button disabled={busy || !rating} onClick={() => onSave(Number(rating), comment || undefined)}>Save</button>
       </div>
     </div>
+  );
+}
+
+function metresBetween(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const r = 6371000, rad = Math.PI / 180;
+  const a = Math.sin(((lat2 - lat1) * rad) / 2) ** 2 + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(((lng2 - lng1) * rad) / 2) ** 2;
+  return 2 * r * Math.asin(Math.sqrt(a));
+}
+
+/** What the customer app sent: the patient's profile photo, the caller's live position and photos. */
+function CallerAppSection({ c, now, clinical }: { c: Case; now: number; clinical: boolean }) {
+  const photos = clinical ? c.caller_photos ?? [] : [];
+  const patientPhoto = clinical ? c.patient_photo ?? null : null;
+  const located = c.caller_lat != null && c.caller_lng != null && c.caller_located_at;
+  if (!located && !photos.length && !patientPhoto) return null;
+  const moved = located ? Math.round(metresBetween(c.lat, c.lng, c.caller_lat!, c.caller_lng!)) : 0;
+  const ageMin = located ? Math.floor((now - Date.parse(c.caller_located_at!)) / 60000) : 0;
+  return (
+    <section>
+      <h3>From the caller's app</h3>
+      {patientPhoto && (
+        <div className="small">
+          Patient (from their family profile, to recognise them)
+          <div className="caller-photos"><CallerPhoto caseId={c.id} path={`/cases/${c.id}/patient-photo`} at={patientPhoto.at} /></div>
+        </div>
+      )}
+      {located && (
+        <div className="small">
+          Live position{" "}
+          <a href={`https://www.google.com/maps?q=${c.caller_lat},${c.caller_lng}`} target="_blank" rel="noreferrer">
+            {c.caller_lat!.toFixed(5)}, {c.caller_lng!.toFixed(5)}
+          </a>
+          {c.caller_accuracy_m != null && <> (±{Math.round(c.caller_accuracy_m)} m)</>}
+          <span className="muted"> · {ageMin < 1 ? "just now" : `${ageMin} min ago`} · {moved < 30 ? "at the SOS location" : `${moved} m from the SOS location`}</span>
+        </div>
+      )}
+      {photos.length > 0 && (
+        <div className="caller-photos">
+          {photos.map((p) => <CallerPhoto key={p.id} caseId={c.id} path={`/cases/${c.id}/photos/${p.id}`} at={p.at} />)}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function CallerPhoto({ caseId, path, at }: { caseId: number; path: string; at: string }) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let made: string | null = null;
+    let live = true;
+    blobUrl(path)
+      .then((u) => { made = u; if (live) setUrl(u); else URL.revokeObjectURL(u); })
+      .catch(() => live && setFailed(true));
+    return () => { live = false; if (made) URL.revokeObjectURL(made); };
+  }, [caseId, path]);
+  if (failed) return <span className="muted small">Photo unavailable</span>;
+  if (!url) return <span className="muted small">Loading photo…</span>;
+  return (
+    <a href={url} target="_blank" rel="noreferrer" title={`Sent ${clock(at)}`}>
+      <img src={url} alt={`Photo from the caller, sent ${clock(at)}`} className="caller-photo" />
+    </a>
   );
 }
