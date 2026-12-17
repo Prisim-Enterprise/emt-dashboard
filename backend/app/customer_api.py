@@ -200,8 +200,16 @@ async def delete_record(record_id: str, user: User = Depends(install)):
 # ---------------------------------------------------------------- bookings and payments
 
 async def booking_changed(booking_id: str) -> None:
-    """Tell open dashboards (staff with bookings.view) to refresh this booking. Carries the id only."""
+    """Tell open dashboards (staff with bookings.view) to refresh this booking (carries the id only), and send the
+    customer's new inbox entries to their app's open live feed."""
     await hub.broadcast({"type": "booking", "id": booking_id})
+    await send_new_notifications()
+
+
+async def send_new_notifications() -> None:
+    """Each new inbox entry goes live to its own install: {"type": "notification", "notification": <inbox entry>}."""
+    for install_id, entry in cus.take_new_notifications():
+        await hub.send_to_install(install_id, {"type": "notification", "notification": entry})
 
 
 class SlotIn(BaseModel):

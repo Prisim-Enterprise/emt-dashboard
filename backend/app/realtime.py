@@ -59,6 +59,19 @@ class Hub:
                 except Exception:
                     pass
 
+    async def send_to_install(self, install_id: int, message: dict) -> None:
+        """A message for one customer-app install only (its new inbox entry). Never reaches staff or other installs."""
+        data = json.dumps(message, default=str)
+        now = datetime.now(timezone.utc)
+        for ws, client in list(self.clients.items()):
+            customer_actor, user_id, expires = client[5], client[6], client[1]
+            if customer_actor is None or user_id != install_id or now >= expires:
+                continue
+            try:
+                await ws.send_text(data)
+            except Exception:
+                self.clients.pop(ws, None)
+
     def disconnect(self, ws: WebSocket) -> None:
         self.clients.pop(ws, None)
 

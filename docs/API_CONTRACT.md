@@ -639,8 +639,8 @@ Content-Type: application/json
 ### 1.5 Live updates
 
 Connect to `wss://<host>/ws?token=<token>` (the token goes in the query string because browsers and many mobile socket libraries cannot set headers on a WebSocket).
-The app receives **only `case` messages, only for cases its install created, and only the customer fields**. It never receives chat, alerts, responders,
-stats, hospital beds or configuration messages. The server sends nothing else and ignores anything the app sends (a periodic ping text is fine as a keep-alive).
+The app receives **`case` messages, only for cases its install created, and only the customer fields**, and **`notification` messages, only for its own inbox**
+(section "Customer app"). It never receives chat, alerts, responders, stats, hospital beds or configuration messages. The server sends nothing else and ignores anything the app sends (a periodic ping text is fine as a keep-alive).
 
 A `case` message when a bike has been assigned:
 
@@ -698,7 +698,7 @@ Tests: `backend/tests/test_customer_app.py`, `backend/tests/test_supabase_sign_i
 | Records | `GET /records`; `POST /records` (multipart `id, patientId, type, title, documentDate, notes, file`; create-or-return by id; JPG, PNG or PDF checked by content; 10 MB); `GET /records/{id}/file`; `PATCH /records/{id}` (sharing consent, logged, or an edit); `DELETE /records/{id}` |
 | Services | `GET /services`: `{ data: [{ option, category, priceInr, priceUnit: "visit\|day", durationMinutes, active, updatedAt }] }`, every service in display order, paused ones too (`active: false`, the app hides them). Staff change prices and pause services on the Bookings page (`GET /api/services`, `PUT /api/services/{option}` `{ priceInr?, active? }`, permission `services.manage`: Admin and Operations; audited) |
 | Bookings | `GET /bookings/slots?option=&date=` (the day in IST; fixed windows, at least an hour ahead, a week at most; empty for a paused service), `POST /bookings` (price copied from the current catalog; `expectedPriceInr`, if sent, must match it or `409`; a paused service: `409`; later price changes never touch a booking), `GET /bookings`, `PATCH /bookings/{id}` (reschedule), `POST /bookings/{id}/cancel` (no change within 2 hours of the start: `409`), `POST /bookings/{id}/payment/order`, `POST /bookings/{id}/payment/verify` |
-| Inbox | `GET /notifications` (newest first; booking and payment events add entries), `POST /notifications/{id}/read`, `POST /notifications/read-all` |
+| Inbox | `GET /notifications` (newest first; booking and payment events add entries), `POST /notifications/{id}/read`, `POST /notifications/read-all`. Each new entry is also sent at once on the install's live feed (`/ws`) as `{ "type": "notification", "notification": { id, type, createdAt, title, body, route, read } }`, the same shape as the list. Nothing is replayed: load the list after every (re)connect |
 | Push | `POST /me/devices` (upsert), `DELETE /me/devices/{token}` |
 
 Not yet: confirmed prices (the starting ones in `config.SERVICE_CATALOG` are placeholders until operations sets the real ones on the Bookings page), Razorpay orders, webhooks and refunds (only test payments,

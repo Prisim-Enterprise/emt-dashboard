@@ -352,23 +352,41 @@ def delete_record(install_id: int, record_id: str, actor: str) -> None:
 
 # ---------------------------------------------------------------- notifications and devices
 
+# Ids of inbox entries added since the API last sent them live (see take_new_notifications). Usually inside a
+# transaction: an entry whose transaction rolled back is simply not found when they are taken.
+_unsent: list[int] = []
+
+
 def notify(install_id: int, type_: str, title: str, body: str | None = None, route: str | None = None) -> None:
-    """Add to the customer's in-app inbox. (Push to the phone comes with the Firebase server credentials.)"""
-    conn().execute(
+    """Add to the customer's in-app inbox. The API then sends it to the app's open live feed (`notification` message).
+    (Push to a closed phone comes with the Firebase server credentials.)"""
+    cur = conn().execute(
         "INSERT INTO customer_notifications (install_id, type, title, body, route, created_at) VALUES (?, ?, ?, ?, ?, ?)",
         (install_id, type_, title, body, route, now_iso()),
     )
+    _unsent.append(cur.lastrowid)
+
+
+def _notification_out(r: dict) -> dict:
+    return {"id": str(r["id"]), "type": r["type"], "createdAt": r["created_at"], "title": r["title"], "body": r["body"],
+            "route": r["route"], "read": r["read_at"] is not None}
+
+
+def take_new_notifications() -> list[tuple[int, dict]]:
+    """The inbox entries added since the last call, as (install id, entry in the GET /notifications shape), oldest first."""
+    ids = list(dict.fromkeys(_unsent))
+    _unsent.clear()
+    if not ids:
+        return []
+    rows = _all(f"SELECT * FROM customer_notifications WHERE id IN ({','.join('?' * len(ids))}) ORDER BY id", tuple(ids))
+    return [(r["install_id"], _notification_out(r)) for r in rows]
 
 
 def list_notifications(install_id: int, limit: int = 100) -> list[dict]:
     rows = _all(
         "SELECT * FROM customer_notifications WHERE install_id = ? ORDER BY created_at DESC, id DESC LIMIT ?", (install_id, limit)
     )
-    return [
-        {"id": str(r["id"]), "type": r["type"], "createdAt": r["created_at"], "title": r["title"], "body": r["body"],
-         "route": r["route"], "read": r["read_at"] is not None}
-        for r in rows
-    ]
+    return [_notification_out(r) for r in rows]
 
 
 def mark_read(install_id: int, notification_id: str | None = None) -> None:
