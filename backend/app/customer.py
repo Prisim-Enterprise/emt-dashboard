@@ -48,7 +48,7 @@ def parse_moment(value: str) -> datetime:
 # ---------------------------------------------------------------- profile items (patients, contacts, addresses)
 
 def list_items(install_id: int, kind: str) -> list[dict]:
-    rows = _all("SELECT data FROM customer_items WHERE install_id = ? AND kind = ? ORDER BY rowid", (install_id, kind))
+    rows = _all("SELECT data FROM customer_items WHERE install_id = ? AND kind = ? ORDER BY created_at, updated_at, id", (install_id, kind))
     return [json.loads(r["data"]) for r in rows]
 
 
@@ -62,9 +62,9 @@ def put_item(install_id: int, kind: str, item_id: str, data: dict) -> dict:
             if count >= config.MAX_EMERGENCY_CONTACTS:
                 raise Conflict(f"At most {config.MAX_EMERGENCY_CONTACTS} emergency contacts")
         conn().execute(
-            "INSERT INTO customer_items (install_id, kind, id, data, updated_at) VALUES (?, ?, ?, ?, ?) "
+            "INSERT INTO customer_items (install_id, kind, id, data, updated_at, created_at) VALUES (?, ?, ?, ?, ?, ?) "
             "ON CONFLICT (install_id, kind, id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at",
-            (install_id, kind, item_id, json.dumps(data, ensure_ascii=False), now_iso()),
+            (install_id, kind, item_id, json.dumps(data, ensure_ascii=False), now_iso(), now_iso()),
         )
     return data
 
@@ -201,7 +201,7 @@ def delete_account(install_id: int) -> None:
             conn().execute(f"DELETE FROM {table} WHERE install_id = ?", (install_id,))
         # Bookings are business records: keep the booking, remove the personal details on it.
         conn().execute(
-            "UPDATE bookings SET patient_id = NULL, patient_name = 'Deleted', address = '{}', notes = NULL WHERE install_id = ?",
+            "UPDATE bookings SET patient_id = NULL, patient_name = 'Deleted', address = '{}', notes = NULL, feedback_comment = NULL WHERE install_id = ?",
             (install_id,),
         )
         conn().execute(
@@ -536,6 +536,7 @@ def _booking_out(b: dict) -> dict:
         "slot": {"start": b["slot_start"], "end": b["slot_end"]}, "priceInr": b["price_inr"], "status": status,
         "createdAt": b["created_at"], "notes": b["notes"], "assignedTo": b["assigned_to"], "cancelledAt": b["cancelled_at"],
         "paymentMode": b["payment_mode"], "paymentStatus": pay_status, "payment": payment,
+        "feedback": {"rating": b["feedback_rating"], "comment": b["feedback_comment"], "at": b["feedback_at"]} if b["feedback_rating"] else None,
     }
 
 
@@ -632,6 +633,42 @@ def cancel_booking(install_id: int, booking_id: str, actor: str = "customer") ->
     _changeable(b)
     _do_cancel(b, actor, None)
     return _booking_out(_booking(install_id, booking_id))
+
+
+def give_booking_feedback(install_id: int, booking_id: str, rating: int, comment: str | None, actor: str = "customer") -> dict:
+    """The customer rates a visit once, after it is over."""
+    b = _booking(install_id, booking_id)
+    comment = (comment or "").strip() or None
+    if b["feedback_rating"]:
+        if (b["feedback_rating"], b["feedback_comment"]) == (rating, comment):
+            return _booking_out(b)  # the app sent the same rating twice
+        raise Conflict("You have already rated this visit")
+    if _booking_out(b)["status"] != "completed":
+        raise Conflict("You can rate the visit once it is over")
+    with _tx():
+        conn().execute(
+            "UPDATE bookings SET feedback_rating = ?, feedback_comment = ?, feedback_at = ? WHERE id = ?", (rating, comment, now_iso(), booking_id)
+        )
+        _log(booking_id, "FEEDBACK", actor, f"{rating}/5")  # the comment stays on the booking only, so it can be erased
+    return _booking_out(_booking(install_id, booking_id))
+
+
+def ask_for_feedback() -> int:
+    """One "How was our service?" inbox entry per visit that has just ended and is not rated yet. Returns how many.
+    Funeral services are never prompted; the customer can still rate one on the booking's page."""
+    now = _now()
+    due = _all(
+        "SELECT b.* FROM bookings b JOIN users u ON u.id = b.install_id WHERE b.status = 'confirmed' AND u.active = 1 "
+        "AND b.feedback_asked_at IS NULL AND b.feedback_rating IS NULL AND b.slot_end < ? AND b.slot_end > ?",
+        (_iso(now), _iso(now - timedelta(hours=config.FEEDBACK_ASK_WITHIN_HOURS))),
+    )
+    due = [b for b in due if config.SERVICE_CATALOG.get(b["option"], ("other",))[0] != "deceasedCare"]
+    if due:
+        with _tx():
+            for b in due:
+                conn().execute("UPDATE bookings SET feedback_asked_at = ? WHERE id = ?", (now_iso(), b["id"]))
+                notify(b["install_id"], "booking", "How was our service?", f"Tap to rate {b['reference']}.", f"/booking/{b['id']}")
+    return len(due)
 
 
 def _do_cancel(b: dict, actor: str, reason: str | None) -> None:

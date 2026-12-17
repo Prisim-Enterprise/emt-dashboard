@@ -1,8 +1,7 @@
-"""SQLite storage using Python's built-in sqlite3.
+"""Storage: SQLite (Python's built-in sqlite3) for development, PostgreSQL (Supabase) when EMT_DATABASE_URL is set.
 
-SQLAlchemy's compiled extension is blocked by Windows Application Control on the dev PC,
-so Phase 0 talks to SQLite directly. All SQL lives in this file and services.py; moving
-to PostgreSQL + PostGIS later means replacing this layer, not the API.
+The SQL is written once, for SQLite; pgdb.py translates it and behaves like a sqlite3 connection. Write SQL that both
+understand: no INSERT OR REPLACE, rowid, two-argument MAX or SUM(a = b) (tests/test_pgdb.py checks for these).
 """
 
 import random
@@ -418,6 +417,7 @@ CREATE TABLE IF NOT EXISTS customer_items (
     id TEXT NOT NULL,
     data TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT '',         -- list order; '' = saved before this column existed
     PRIMARY KEY (install_id, kind, id)
 );
 CREATE TABLE IF NOT EXISTS customer_consent (
@@ -619,6 +619,9 @@ _conn: sqlite3.Connection | None = None
 def conn() -> sqlite3.Connection:
     """One shared connection. All DB work runs on the server's event-loop thread."""
     global _conn
+    if _conn is None and config.DATABASE_URL:
+        from .pgdb import Connection
+        _conn = Connection(config.DATABASE_URL, config.DATABASE_CA)
     if _conn is None:
         DB_PATH.parent.mkdir(parents=True, exist_ok=True)
         _conn = sqlite3.connect(DB_PATH, check_same_thread=False, isolation_level=None)
@@ -630,6 +633,8 @@ def conn() -> sqlite3.Connection:
 
 def init_db(seed: bool = True) -> None:
     c = conn()
+    # A PostgreSQL database is a real one: demo hospitals, vehicles and accounts never go in (a real SOS could be sent to them).
+    seed = seed and (not config.DATABASE_URL or config.ALLOW_DATABASE_RESET)
     c.executescript(SCHEMA)
     c.executescript(AUTH_SCHEMA)
     c.executescript(CUSTOMER_SCHEMA)
@@ -642,7 +647,15 @@ def init_db(seed: bool = True) -> None:
         _seed_users(c)
 
 
+def summary() -> dict:
+    """What `manage check-db` prints: counts only, no contents."""
+    c = conn()
+    return {t: c.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("users", "areas", "hospitals", "responders", "cases", "bookings")}
+
+
 def reset_db() -> None:
+    if config.DATABASE_URL and not config.ALLOW_DATABASE_RESET:
+        raise RuntimeError("Reset is switched off for a PostgreSQL database")
     c = conn()
     # responders and cases reference each other, so drop with FK checks off.
     # auth_events is kept: the login log is an audit trail, not demo data. config_audit is cleared because it
@@ -723,6 +736,12 @@ def migrate(c: sqlite3.Connection) -> None:
         if _columns(c, "bookings"):  # the table comes with the customer schema; an older database may not have it yet
             for col in ("contact_phone", "assigned_phone"):
                 _add_column(c, "bookings", col, "TEXT")
+            # The customer's rating after the visit, and when their inbox asked for it.
+            for col, decl in (("feedback_rating", "INTEGER CHECK (feedback_rating BETWEEN 1 AND 5)"), ("feedback_comment", "TEXT"),
+                              ("feedback_at", "TEXT"), ("feedback_asked_at", "TEXT")):
+                _add_column(c, "bookings", col, decl)
+        if _columns(c, "customer_items"):
+            _add_column(c, "customer_items", "created_at", "TEXT NOT NULL DEFAULT ''")
         # The caller's live position from the customer app, until someone is on scene.
         for col, decl in (("caller_lat", "REAL"), ("caller_lng", "REAL"), ("caller_accuracy_m", "REAL"), ("caller_located_at", "TEXT")):
             _add_column(c, "cases", col, decl)

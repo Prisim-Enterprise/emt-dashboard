@@ -25,6 +25,7 @@ interface Booking {
   paymentStatus: "pending" | "paid" | "refundInitiated" | "refunded";
   payment: { method?: string; receiptNumber?: string; paidAt?: string } | null;
   createdAt: string;
+  feedback: { rating: number; comment: string | null; at: string } | null;
   events?: { action: string; actor: string; note: string | null; at: string }[];
 }
 
@@ -42,7 +43,7 @@ const PAYMENT: Record<Booking["paymentStatus"], string> = {
 };
 const ACTION: Record<string, string> = {
   CREATED: "Booked", RESCHEDULED: "Rescheduled", CANCELLED: "Cancelled", PAID: "Paid online", MARKED_PAID: "Marked paid",
-  ASSIGNED: "Assigned", REFUND_STARTED: "Refund started", REFUND_BY_HAND: "Refund by hand",
+  ASSIGNED: "Assigned", REFUND_STARTED: "Refund started", REFUND_BY_HAND: "Refund by hand", FEEDBACK: "Rated by the customer",
 };
 
 const todayIst = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
@@ -68,6 +69,8 @@ export function BookingsView({ user, refresh }: { user: Me; refresh: number }) {
   }, [scope, day, refresh]);
 
   const shown = (list ?? []).filter((b) => !kind || b.kind === kind);
+  const ratings = shown.flatMap((b) => (b.feedback ? [b.feedback.rating] : []));
+  const average = ratings.length ? (ratings.reduce((a, r) => a + r, 0) / ratings.length).toFixed(1) : null;
   const unassigned = shown.filter((b) => b.status === "confirmed" && !b.assignedTo).length;
 
   return (
@@ -91,7 +94,7 @@ export function BookingsView({ user, refresh }: { user: Me; refresh: number }) {
             <option value="">All services</option>
             {Object.entries(KIND).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
           </select>
-          {list && <span className="muted small">{shown.length} shown{unassigned ? ` · ${unassigned} not assigned yet` : ""}</span>}
+          {list && <span className="muted small">{shown.length} shown{unassigned ? ` · ${unassigned} not assigned yet` : ""}{average ? ` · rated ${average} of 5 on average (${ratings.length})` : ""}</span>}
         </div>
         {error && <div className="login-msg error">{error}</div>}
         <div className="bookings-layout">
@@ -106,7 +109,7 @@ export function BookingsView({ user, refresh }: { user: Me; refresh: number }) {
                   <td className="small">{b.address.addressLine ?? "–"}</td>
                   <td>{b.assignedTo ?? (b.status === "confirmed" ? <span className="pill warnpill">Not assigned</span> : <span className="muted">–</span>)}</td>
                   <td className="small nowrap">₹{b.priceInr} · {PAYMENT[b.paymentStatus]}</td>
-                  <td><span className={`pill booking-${b.status}`}>{b.status}</span></td>
+                  <td><span className={`pill booking-${b.status}`}>{b.status}</span>{b.feedback && <div className="small nowrap" aria-label={`Rated ${b.feedback.rating} of 5`}>★ {b.feedback.rating} of 5</div>}</td>
                 </tr>
               ))}
               {list && !shown.length && <tr><td colSpan={7} className="muted">No bookings match.</td></tr>}
@@ -172,6 +175,7 @@ function BookingPanel({ id, refresh, canManage, onClose }: { id: string; refresh
         <div><dt>Price</dt><dd>₹{b.priceInr} · {b.paymentMode === "payNow" ? "pay online" : "pay at the visit"} · {PAYMENT[b.paymentStatus]}{b.payment?.method ? ` (${b.payment.method})` : ""}</dd></div>
         <div><dt>Assigned</dt><dd>{b.assignedTo ? <>{b.assignedTo}{b.assignedPhone && <> · <a href={`tel:${b.assignedPhone}`}>{b.assignedPhone}</a></>}</> : <span className="muted">nobody yet</span>}</dd></div>
         <div><dt>Status</dt><dd>{b.status}{b.cancelledAt ? ` · ${istTime(b.cancelledAt)}` : ""}</dd></div>
+        {b.feedback && <div><dt>Feedback</dt><dd><b>{b.feedback.rating} of 5</b>{b.feedback.comment ? ` · "${b.feedback.comment}"` : ""} <span className="muted">· {istTime(b.feedback.at)}</span></dd></div>}
       </dl>
       {error && <div className="login-msg error">{error}</div>}
 

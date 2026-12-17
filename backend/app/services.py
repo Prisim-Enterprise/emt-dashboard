@@ -75,7 +75,7 @@ def list_areas(include_inactive: bool = False) -> list[dict]:
     counts = {
         r["area_id"]: r
         for r in _all(
-            "SELECT area_id, SUM(status='AVAILABLE') AS available, COUNT(*) AS total "
+            "SELECT area_id, SUM(CASE WHEN status = 'AVAILABLE' THEN 1 ELSE 0 END) AS available, COUNT(*) AS total "
             "FROM responders WHERE type='BIKE' AND active = 1 GROUP BY area_id"
         )
     }
@@ -391,7 +391,7 @@ def _move(case: dict, target: Status, actor: str, note: str | None = None, *, ev
             sets["ambulance_id"] = None
     if target == S.HANDED_OVER and case["hospital_id"]:
         conn().execute(
-            "UPDATE hospitals SET beds_available = MAX(beds_available - 1, 0) WHERE id = ?", (case["hospital_id"],)
+            "UPDATE hospitals SET beds_available = CASE WHEN beds_available > 0 THEN beds_available - 1 ELSE 0 END WHERE id = ?", (case["hospital_id"],)
         )
     if target in (S.CANCELLED, S.DUPLICATE, S.CLOSED_NO_TRANSPORT):  # nobody is coming to the hospital after all
         _cancel_live_prealerts(case["id"], ts, actor)
@@ -765,7 +765,8 @@ def _record_tried(case: dict, reason: str, at: str | None = None) -> None:
     _, column, _ = _WITHDRAW[Status(case["status"])]
     if case[column]:
         conn().execute(
-            "INSERT OR REPLACE INTO case_tried_responders (case_id, responder_id, reason, at) VALUES (?, ?, ?, ?)",
+            "INSERT INTO case_tried_responders (case_id, responder_id, reason, at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT (case_id, responder_id) DO UPDATE SET reason = excluded.reason, at = excluded.at",
             (case["id"], case[column], reason, at or now_iso()),
         )
 
@@ -795,7 +796,8 @@ def expire_assignment(case_id: int, actor: str, at: str) -> dict | None:
             return None
         code = get_responder(responder_id)["code"]
         conn().execute(
-            "INSERT OR REPLACE INTO case_tried_responders (case_id, responder_id, reason, at) VALUES (?, ?, 'TIMED_OUT', ?)",
+            "INSERT INTO case_tried_responders (case_id, responder_id, reason, at) VALUES (?, ?, 'TIMED_OUT', ?) "
+            "ON CONFLICT (case_id, responder_id) DO UPDATE SET reason = excluded.reason, at = excluded.at",
             (case_id, responder_id, at),
         )
         sec = dispatch_setting("accept_timeout_sec", config.ACCEPT_TIMEOUT_SEC)
@@ -1494,7 +1496,8 @@ def mark_chat_read(case_id: int, reader_actor: str, up_to: int | None = None) ->
         up_to = (row or {}).get("m") or 0
     conn().execute(
         "INSERT INTO chat_reads (case_id, reader_actor, last_read_id) VALUES (?, ?, ?) "
-        "ON CONFLICT(case_id, reader_actor) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)",
+        "ON CONFLICT(case_id, reader_actor) DO UPDATE SET last_read_id = excluded.last_read_id "
+        "WHERE excluded.last_read_id > chat_reads.last_read_id",
         (case_id, reader_actor, up_to),
     )
     return chat_last_read(case_id, reader_actor)

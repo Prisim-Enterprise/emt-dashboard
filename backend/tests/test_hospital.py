@@ -1,6 +1,7 @@
 """Hospital coordination: pre-alerts, bed data, specialty ranking, treatment updates, outcomes and feedback."""
 
 import logging
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from starlette.websockets import WebSocketDisconnect
@@ -10,6 +11,10 @@ from app.realtime import hub
 from helpers import SOS, H, _STEPS, case_in_state, fresh_client, token
 
 SECRET = "SECRET-PATIENT-DETAIL"
+
+
+def three_hours_ago():
+    return (datetime.now(timezone.utc) - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
 def run(c, advance_sec=0):

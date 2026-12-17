@@ -5,6 +5,11 @@ from pathlib import Path
 
 DB_PATH = Path(os.environ.get("EMT_DB_PATH", Path(__file__).resolve().parent.parent / "emt.db"))
 
+# PostgreSQL (Supabase). When set it is used instead of the SQLite file. Holds the password: environment only, never in the repo.
+DATABASE_URL = os.environ.get("EMT_DATABASE_URL", "").strip()
+DATABASE_CA = os.environ.get("EMT_DATABASE_CA", "").strip() or None  # the server's CA certificate file; required unless it is local
+ALLOW_DATABASE_RESET = os.environ.get("EMT_ALLOW_DATABASE_RESET") == "1"  # throwaway test databases only
+
 # DEFAULTS. These only seed the database (sla_rules / settings tables) the first time it is created;
 # after that the rules are edited through the admin API and read from the database.
 # SLA targets in minutes. Placeholders: confirm the real numbers with operations.
@@ -42,6 +47,10 @@ def is_dev() -> bool:
 JWT_SECRET_FILE = Path(__file__).resolve().parent.parent / ".jwt_secret"  # dev only; git-ignored
 TOKEN_TTL_HOURS = 12
 
+# How often finished visits are checked for "How was our service?" inbox entries. Runs only when the escalation loop does.
+FEEDBACK_ASK_INTERVAL_SEC = 60
+# A visit that ended longer ago than this is not asked about (the server was off, or the booking is from before this existed).
+FEEDBACK_ASK_WITHIN_HOURS = 48
 # How often the escalation loop runs (seconds). 0 turns it off (tests drive it by hand).
 ESCALATION_INTERVAL_SEC = float(os.environ.get("EMT_ESCALATION_INTERVAL_SEC", 5))
 

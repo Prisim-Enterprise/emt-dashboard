@@ -2,8 +2,10 @@
 
     cd backend
     python -m app.manage create-user --username priya --role ADMIN
+    python -m app.manage check-db
 
-Uses the same database as the API (EMT_DB_PATH, default backend/emt.db). The password is asked for with
+Uses the same database as the API (EMT_DATABASE_URL, else EMT_DB_PATH, default backend/emt.db). If EMT_DATABASE_URL has
+no password in it, the database password is asked for the same private way. The password is asked for with
 getpass (typed twice, not echoed); there is deliberately no password argument, so it never lands in shell
 history or a process list.
 """
@@ -11,11 +13,13 @@ history or a process list.
 import argparse
 import getpass
 import re
+import sqlite3
 import sys
+from urllib.parse import quote, urlsplit
 
 from . import config
 from . import services as svc
-from .db import init_db
+from .db import init_db, summary
 from .permissions import DEVICE_ROLES, Role
 from .security import hash_password
 
@@ -64,6 +68,23 @@ def create_user(args: argparse.Namespace) -> int:
     return 0
 
 
+def check_db(args: argparse.Namespace) -> int:
+    """Connect, create any missing tables (never demo data) and show how much is stored."""
+    init_db(seed=False)
+    print("Connected to " + ("PostgreSQL" if config.DATABASE_URL else f"SQLite ({config.DB_PATH})") + ". Tables are ready.")
+    print("Stored now: " + ", ".join(f"{n} {t}" for t, n in summary().items()))
+    return 0
+
+
+def _ask_database_password() -> None:
+    u = urlsplit(config.DATABASE_URL)
+    if not u.hostname or not u.username or u.password or u.hostname in ("localhost", "127.0.0.1"):
+        return
+    password = getpass.getpass("Database password (nothing is shown while you type): ")
+    user, at, rest = u.netloc.rpartition("@")
+    config.DATABASE_URL = u._replace(netloc=f"{user.rstrip(':')}:{quote(password, safe='')}{at}{rest}").geturl()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.manage", description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -74,8 +95,13 @@ def main(argv: list[str] | None = None) -> int:
     cu.add_argument("--responder-id", type=int, help="RESPONDER accounts: the responder this device is bound to")
     cu.add_argument("--hospital-id", type=int, help="HOSPITAL accounts: the hospital this portal is bound to")
     cu.set_defaults(run=create_user)
+    sub.add_parser("check-db", help="connect to the database, create missing tables, show counts").set_defaults(run=check_db)
     args = parser.parse_args(argv)
-    return args.run(args)
+    try:
+        _ask_database_password()
+        return args.run(args)
+    except (RuntimeError, sqlite3.OperationalError, OSError) as e:  # wrong address, password or certificate
+        return _refuse(str(e))
 
 
 if __name__ == "__main__":

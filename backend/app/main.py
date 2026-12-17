@@ -25,7 +25,7 @@ from .admin_api import router as admin_router
 from .bookings_api import router as bookings_router
 from .customer_api import P as CUSTOMER_PREFIX
 from .customer_api import router as customer_router
-from .customer_api import send_new_notifications
+from .customer_api import feedback_loop, send_new_notifications
 from .auth import User, current_user, current_user_any, require
 from .config import CORS_ORIGINS
 from .db import init_db, reset_db
@@ -45,11 +45,14 @@ LNG = dict(ge=77.30, le=77.90)
 async def lifespan(_: FastAPI):
     jwt_secret()  # fail at startup, not at the first login, if the secret is missing or weak
     init_db()
-    task = asyncio.create_task(escalation.loop(config.ESCALATION_INTERVAL_SEC)) if config.ESCALATION_INTERVAL_SEC > 0 else None
+    tasks = [
+        asyncio.create_task(escalation.loop(config.ESCALATION_INTERVAL_SEC)),
+        asyncio.create_task(feedback_loop(config.FEEDBACK_ASK_INTERVAL_SEC)),
+    ] if config.ESCALATION_INTERVAL_SEC > 0 else []
     try:
         yield
     finally:
-        if task:
+        for task in tasks:
             task.cancel()
 
 

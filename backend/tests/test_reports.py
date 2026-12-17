@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app import escalation
+from app import config
 from app.db import clock_override, conn
 from helpers import SOS, H, case_in_state, fresh_client, responder_ids
 

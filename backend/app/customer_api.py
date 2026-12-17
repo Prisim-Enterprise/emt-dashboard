@@ -8,6 +8,8 @@ Only USER_APP accounts (an app install) may call these, and each sees only its o
 import asyncio
 import re
 from datetime import timezone
+import asyncio
+import logging
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
@@ -25,6 +27,7 @@ from .security import make_token
 from .services import BadRequest
 
 router = APIRouter()
+log = logging.getLogger("emt.customer")
 P = "/api/app/v1"
 
 _guard = require("customer.self")
@@ -233,6 +236,11 @@ class RescheduleIn(BaseModel):
     slot: SlotIn
 
 
+class BookingFeedbackIn(BaseModel):
+    rating: int = Field(ge=1, le=5)
+    comment: str | None = Field(default=None, max_length=1000)
+
+
 class PaymentIn(BaseModel):
     razorpay_payment_id: str = Field(max_length=80)
     razorpay_order_id: str = Field(max_length=80)
@@ -275,6 +283,25 @@ async def cancel_booking(booking_id: str, user: User = Depends(install)):
     out = cus.cancel_booking(user.id, booking_id, user.actor)
     await booking_changed(booking_id)
     return out
+
+
+@router.post(f"{P}/bookings/{{booking_id}}/feedback")
+async def booking_feedback(booking_id: str, body: BookingFeedbackIn, user: User = Depends(install)):
+    """A 1 to 5 rating and a comment, once, after the visit is over."""
+    out = cus.give_booking_feedback(user.id, booking_id, body.rating, body.comment, user.actor)
+    await booking_changed(booking_id)
+    return out
+
+
+async def feedback_loop(interval: float) -> None:
+    """Asks customers to rate visits that have just ended."""
+    while True:
+        try:
+            if cus.ask_for_feedback():
+                await send_new_notifications()
+        except Exception:  # a bad pass must not stop the loop
+            log.exception("asking for booking feedback failed")
+        await asyncio.sleep(interval)
 
 
 @router.post(f"{P}/bookings/{{booking_id}}/payment/order")
