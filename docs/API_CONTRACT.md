@@ -117,7 +117,7 @@ Content-Type: application/json
   "install_id": 52,
   "access_token": "<jwt>",
   "token_type": "bearer",
-  "expires_at": "2027-06-15T06:02:07.941+00:00"
+  "expires_at": "2027-06-15T06:02:36.500+00:00"
 }
 ```
 
@@ -136,7 +136,7 @@ Authorization: Bearer <token>
 {
   "access_token": "<jwt>",
   "token_type": "bearer",
-  "expires_at": "2027-06-15T06:02:07.952+00:00"
+  "expires_at": "2027-06-15T06:02:36.510+00:00"
 }
 ```
 
@@ -183,7 +183,7 @@ Content-Type: application/json
   "code": "EMT-261217-0001",
   "status": "NEW",
   "priority": "HIGH",
-  "created_at": "2026-12-17T06:02:07.965+00:00",
+  "created_at": "2026-12-17T06:02:36.524+00:00",
   "bike": null,
   "ambulance": null,
   "attached": false
@@ -210,7 +210,7 @@ Content-Type: application/json
   "code": "EMT-261217-0001",
   "status": "NEW",
   "priority": "HIGH",
-  "created_at": "2026-12-17T06:02:07.965+00:00",
+  "created_at": "2026-12-17T06:02:36.524+00:00",
   "bike": null,
   "ambulance": null,
   "attached": true,
@@ -236,7 +236,7 @@ Authorization: Bearer <token>
     "code": "EMT-261217-0001",
     "status": "BIKE_ON_SCENE",
     "priority": "HIGH",
-    "created_at": "2026-12-17T06:02:07.965+00:00",
+    "created_at": "2026-12-17T06:02:36.524+00:00",
     "bike": {
       "code": "B-JAY-2",
       "eta_min": null,
@@ -268,7 +268,7 @@ Authorization: Bearer <token>
   "code": "EMT-261217-0001",
   "status": "BIKE_ON_SCENE",
   "priority": "HIGH",
-  "created_at": "2026-12-17T06:02:07.965+00:00",
+  "created_at": "2026-12-17T06:02:36.524+00:00",
   "bike": {
     "code": "B-JAY-2",
     "eta_min": null,
@@ -325,7 +325,7 @@ Content-Type: application/json
 {
   "ok": true,
   "rating": 5,
-  "feedback_at": "2026-12-17T06:02:08.560+00:00"
+  "feedback_at": "2026-12-17T06:02:37.079+00:00"
 }
 ```
 
@@ -358,12 +358,12 @@ Authorization: Bearer <token>
 ```json
 {
   "id": 52,
-  "username": "install-873bbe20",
+  "username": "install-aa6a2410",
   "display_name": "App install",
   "role": "USER_APP",
   "responder_id": null,
   "hospital_id": null,
-  "actor": "user-app:install-873bbe20",
+  "actor": "user-app:install-aa6a2410",
   "must_change_password": false,
   "permissions": [
     "cases.caller",
@@ -652,7 +652,7 @@ A `case` message when a bike has been assigned:
     "code": "EMT-261217-0001",
     "status": "BIKE_ASSIGNED",
     "priority": "HIGH",
-    "created_at": "2026-12-17T06:02:07.965+00:00",
+    "created_at": "2026-12-17T06:02:36.524+00:00",
     "bike": {
       "code": "B-JAY-3",
       "eta_min": 1.9,
@@ -688,11 +688,12 @@ Profile, consent, "Delete my data", medical records, bookings, payments, notific
 contract (EMT USER APP repo, `docs/API_CONTRACT.md` sections 2, 3, 5, 6 and 7) path for path, so the app's `API_BASE_URL` is `<dashboard>/api/app/v1`.
 Same install token as above. Only `USER_APP` accounts may call them (staff get `403`), and each install sees only its own data. Field names are camelCase,
 times are UTC with a zone (a time without one is refused), lists are `{ "data": [...] }`, and errors carry `message` (shown to the user) next to `detail`.
-Tests: `backend/tests/test_customer_app.py`.
+Tests: `backend/tests/test_customer_app.py`, `backend/tests/test_supabase_sign_in.py`.
 
 | Area | Endpoints (all under `/api/app/v1`) |
 |---|---|
-| Account | `DELETE /me` erases the install's profile, consent, records, inbox and devices, removes personal details from its bookings, and switches the install off (its token stops working). SOS cases stay. `GET`, `PUT` and `DELETE /me/consent`; every change is kept in a consent log |
+| Phone sign-in | `POST /auth/supabase` `{ "accessToken": "<Supabase Auth access token>" }`, sent with the install's own token, after the app signs in by phone OTP through Supabase Auth. The token is checked against the project's public keys (ES256, `EMT_SUPABASE_URL`; nothing secret on this server). Returns `{ install_id, access_token, token_type, expires_at, phone, switched }`: use that `access_token` from then on, for REST, `/ws` and SOS alike. A first sign-in claims the install it comes from (what was saved before signing in stays); the same person on another phone gets their own account back (`switched: true`); another person on a phone that is already someone's gets a new account. A refused token: `403`; not set up: `503`. On sign-out the app drops the token and registers again. Bookings then carry the verified number |
+| Account | `DELETE /me` erases the install's profile, consent, records, inbox and devices, removes personal details from its bookings, unlinks the phone sign-in, and switches the install off (its token stops working). SOS cases stay. `GET`, `PUT` and `DELETE /me/consent`; every change is kept in a consent log |
 | Profile | `GET /me/patients`, `PUT /me/patients/{id}`, `DELETE /me/patients/{id}`; the same for `/me/emergency-contacts` (at most 5, 10-digit mobiles) and `/me/addresses`. Ids come from the phone; `PUT` is create-or-replace and `DELETE` succeeds if already gone |
 | Records | `GET /records`; `POST /records` (multipart `id, patientId, type, title, documentDate, notes, file`; create-or-return by id; JPG, PNG or PDF checked by content; 10 MB); `GET /records/{id}/file`; `PATCH /records/{id}` (sharing consent, logged, or an edit); `DELETE /records/{id}` |
 | Bookings | `GET /bookings/slots?option=&date=` (the day in IST; fixed windows, at least an hour ahead, a week at most), `POST /bookings` (price set by the server), `GET /bookings`, `PATCH /bookings/{id}` (reschedule), `POST /bookings/{id}/cancel` (no change within 2 hours of the start: `409`), `POST /bookings/{id}/payment/order`, `POST /bookings/{id}/payment/verify` |
@@ -733,7 +734,7 @@ Content-Type: application/json
 {
   "access_token": "<jwt>",
   "token_type": "bearer",
-  "expires_at": "2026-12-17T18:02:08.644+00:00",
+  "expires_at": "2026-12-17T18:02:37.148+00:00",
   "must_change_password": false,
   "user": {
     "id": 8,
@@ -935,7 +936,7 @@ Content-Type: application/json
   "lng": 77.5862,
   "status": "BUSY",
   "current_case_id": 1,
-  "last_seen": "2026-12-17T06:02:08.157+00:00",
+  "last_seen": "2026-12-17T06:02:36.710+00:00",
   "registration_no": null,
   "ambulance_level": null,
   "operator": "OWN",
@@ -977,7 +978,7 @@ Content-Type: application/json
   "lng": 77.5862,
   "status": "OFFLINE",
   "current_case_id": null,
-  "last_seen": "2026-12-17T06:02:08.157+00:00",
+  "last_seen": "2026-12-17T06:02:36.710+00:00",
   "registration_no": null,
   "ambulance_level": null,
   "operator": "OWN",
@@ -1014,7 +1015,7 @@ Content-Type: application/json
   "lng": 77.5862,
   "status": "AVAILABLE",
   "current_case_id": null,
-  "last_seen": "2026-12-17T06:02:08.157+00:00",
+  "last_seen": "2026-12-17T06:02:36.710+00:00",
   "registration_no": null,
   "ambulance_level": null,
   "operator": "OWN",
@@ -1052,7 +1053,7 @@ Authorization: Bearer <token>
     "lng": 77.5862,
     "status": "BUSY",
     "current_case_id": 1,
-    "last_seen": "2026-12-17T06:02:08.157+00:00",
+    "last_seen": "2026-12-17T06:02:36.710+00:00",
     "registration_no": null,
     "ambulance_level": null,
     "operator": "OWN",
@@ -1089,7 +1090,7 @@ Authorization: Bearer <token>
     "lat": 12.849,
     "lng": 77.665,
     "beds_available": 5,
-    "beds_updated_at": "2026-12-17T06:02:07.887+00:00",
+    "beds_updated_at": "2026-12-17T06:02:36.438+00:00",
     "phone": "080-0000-0000",
     "partner": 0,
     "active": 1,
@@ -1120,7 +1121,7 @@ Authorization: Bearer <token>
     "lat": 13.041,
     "lng": 77.592,
     "beds_available": 7,
-    "beds_updated_at": "2026-12-17T06:02:07.887+00:00",
+    "beds_updated_at": "2026-12-17T06:02:36.438+00:00",
     "phone": "080-0000-0000",
     "partner": 0,
     "active": 1,
@@ -1179,11 +1180,11 @@ Authorization: Bearer <token>
     "bike_id": 3,
     "ambulance_id": null,
     "hospital_id": null,
-    "created_at": "2026-12-17T06:02:07.965+00:00",
-    "updated_at": "2026-12-17T06:02:08.076+00:00",
+    "created_at": "2026-12-17T06:02:36.524+00:00",
+    "updated_at": "2026-12-17T06:02:36.623+00:00",
     "closed_at": null,
     "duplicate_of": null,
-    "created_by": "user-app:install-873bbe20",
+    "created_by": "user-app:install-aa6a2410",
     "needed_specialty_id": null,
     "assessment_note": null,
     "outcome": null,
@@ -1220,7 +1221,7 @@ Authorization: Bearer <token>
     "needs_dispatcher": false,
     "sla": {
       "elapsed_min": 0.0,
-      "assigned_at": "2026-12-17T06:02:08.076+00:00",
+      "assigned_at": "2026-12-17T06:02:36.623+00:00",
       "on_scene_at": null,
       "assign_min": 0.0,
       "on_scene_min": 0.0,
@@ -1257,8 +1258,8 @@ Authorization: Bearer <token>
   "lat": 12.926,
   "lng": 77.585,
   "bike_id": 3,
-  "created_at": "2026-12-17T06:02:07.965+00:00",
-  "updated_at": "2026-12-17T06:02:08.076+00:00",
+  "created_at": "2026-12-17T06:02:36.524+00:00",
+  "updated_at": "2026-12-17T06:02:36.623+00:00",
   "area": "Jayanagar",
   "bike_code": "B-JAY-3",
   "is_active": true,
@@ -1266,7 +1267,7 @@ Authorization: Bearer <token>
     {
       "id": 5,
       "case_id": 1,
-      "at": "2026-12-17T06:02:08.076+00:00",
+      "at": "2026-12-17T06:02:36.623+00:00",
       "from_status": "TRIAGED",
       "to_status": "BIKE_ASSIGNED",
       "actor": "dispatcher:asha",
@@ -1312,15 +1313,15 @@ Content-Type: application/json
   "description": "Elderly man collapsed, struggling to breathe",
   "lat": 12.926,
   "lng": 77.585,
-  "created_at": "2026-12-17T06:02:07.965+00:00",
-  "updated_at": "2026-12-17T06:02:08.114+00:00",
+  "created_at": "2026-12-17T06:02:36.524+00:00",
+  "updated_at": "2026-12-17T06:02:36.661+00:00",
   "area": "Jayanagar",
   "is_active": true,
   "events": [
     {
       "id": 6,
       "case_id": 1,
-      "at": "2026-12-17T06:02:08.114+00:00",
+      "at": "2026-12-17T06:02:36.661+00:00",
       "from_status": "BIKE_ASSIGNED",
       "to_status": "TRIAGED",
       "actor": "bike:B-JAY-3",
@@ -1356,8 +1357,8 @@ Content-Type: application/json
   "lat": 12.926,
   "lng": 77.585,
   "bike_id": 2,
-  "created_at": "2026-12-17T06:02:07.965+00:00",
-  "updated_at": "2026-12-17T06:02:08.144+00:00",
+  "created_at": "2026-12-17T06:02:36.524+00:00",
+  "updated_at": "2026-12-17T06:02:36.696+00:00",
   "area": "Jayanagar",
   "bike_code": "B-JAY-2",
   "is_active": true,
@@ -1365,7 +1366,7 @@ Content-Type: application/json
     {
       "id": 8,
       "case_id": 1,
-      "at": "2026-12-17T06:02:08.144+00:00",
+      "at": "2026-12-17T06:02:36.696+00:00",
       "from_status": "BIKE_ASSIGNED",
       "to_status": "BIKE_EN_ROUTE",
       "actor": "bike:B-JAY-2",
@@ -1401,8 +1402,8 @@ Content-Type: application/json
   "lat": 12.926,
   "lng": 77.585,
   "bike_id": 2,
-  "created_at": "2026-12-17T06:02:07.965+00:00",
-  "updated_at": "2026-12-17T06:02:08.169+00:00",
+  "created_at": "2026-12-17T06:02:36.524+00:00",
+  "updated_at": "2026-12-17T06:02:36.720+00:00",
   "area": "Jayanagar",
   "bike_code": "B-JAY-2",
   "is_active": true,
@@ -1410,7 +1411,7 @@ Content-Type: application/json
     {
       "id": 9,
       "case_id": 1,
-      "at": "2026-12-17T06:02:08.169+00:00",
+      "at": "2026-12-17T06:02:36.720+00:00",
       "from_status": "BIKE_EN_ROUTE",
       "to_status": "BIKE_ON_SCENE",
       "actor": "bike:B-JAY-2",
@@ -1447,8 +1448,8 @@ Content-Type: application/json
   "lat": 12.926,
   "lng": 77.585,
   "bike_id": 2,
-  "created_at": "2026-12-17T06:02:07.965+00:00",
-  "updated_at": "2026-12-17T06:02:08.352+00:00",
+  "created_at": "2026-12-17T06:02:36.524+00:00",
+  "updated_at": "2026-12-17T06:02:36.872+00:00",
   "assessment_note": "Suspected cardiac event, needs hospital",
   "area": "Jayanagar",
   "bike_code": "B-JAY-2",
@@ -1465,8 +1466,8 @@ Content-Type: application/json
       "temperature_c": null,
       "avpu": "V",
       "glucose_mgdl": null,
-      "taken_at": "2026-12-17T06:02:08.206+00:00",
-      "recorded_at": "2026-12-17T06:02:08.206+00:00",
+      "taken_at": "2026-12-17T06:02:36.750+00:00",
+      "recorded_at": "2026-12-17T06:02:36.750+00:00",
       "actor": "bike:B-JAY-2"
     }
   ],
@@ -1474,7 +1475,7 @@ Content-Type: application/json
     {
       "id": 13,
       "case_id": 1,
-      "at": "2026-12-17T06:02:08.352+00:00",
+      "at": "2026-12-17T06:02:36.872+00:00",
       "from_status": "BIKE_ON_SCENE",
       "to_status": "AMBULANCE_REQUESTED",
       "actor": "bike:B-JAY-2",
@@ -1530,8 +1531,8 @@ Content-Type: application/json
   "lat": 12.926,
   "lng": 77.585,
   "bike_id": 2,
-  "created_at": "2026-12-17T06:02:07.965+00:00",
-  "updated_at": "2026-12-17T06:02:08.206+00:00",
+  "created_at": "2026-12-17T06:02:36.524+00:00",
+  "updated_at": "2026-12-17T06:02:36.750+00:00",
   "area": "Jayanagar",
   "bike_code": "B-JAY-2",
   "is_active": true,
@@ -1547,8 +1548,8 @@ Content-Type: application/json
       "temperature_c": null,
       "avpu": "V",
       "glucose_mgdl": null,
-      "taken_at": "2026-12-17T06:02:08.206+00:00",
-      "recorded_at": "2026-12-17T06:02:08.206+00:00",
+      "taken_at": "2026-12-17T06:02:36.750+00:00",
+      "recorded_at": "2026-12-17T06:02:36.750+00:00",
       "actor": "bike:B-JAY-2"
     }
   ],
@@ -1556,7 +1557,7 @@ Content-Type: application/json
     {
       "id": 10,
       "case_id": 1,
-      "at": "2026-12-17T06:02:08.184+00:00",
+      "at": "2026-12-17T06:02:36.733+00:00",
       "from_status": "BIKE_ON_SCENE",
       "to_status": "BIKE_ON_SCENE",
       "actor": "bike:B-JAY-2",
@@ -1615,8 +1616,8 @@ Content-Type: application/json
   "lat": 12.926,
   "lng": 77.585,
   "bike_id": 2,
-  "created_at": "2026-12-17T06:02:07.965+00:00",
-  "updated_at": "2026-12-17T06:02:08.184+00:00",
+  "created_at": "2026-12-17T06:02:36.524+00:00",
+  "updated_at": "2026-12-17T06:02:36.733+00:00",
   "area": "Jayanagar",
   "bike_code": "B-JAY-2",
   "is_active": true,
@@ -1624,7 +1625,7 @@ Content-Type: application/json
     {
       "id": 10,
       "case_id": 1,
-      "at": "2026-12-17T06:02:08.184+00:00",
+      "at": "2026-12-17T06:02:36.733+00:00",
       "from_status": "BIKE_ON_SCENE",
       "to_status": "BIKE_ON_SCENE",
       "actor": "bike:B-JAY-2",
@@ -1666,8 +1667,8 @@ Content-Type: application/json
   "lat": 12.926,
   "lng": 77.585,
   "bike_id": 2,
-  "created_at": "2026-12-17T06:02:07.965+00:00",
-  "updated_at": "2026-12-17T06:02:08.235+00:00",
+  "created_at": "2026-12-17T06:02:36.524+00:00",
+  "updated_at": "2026-12-17T06:02:36.778+00:00",
   "assessment_note": "Suspected cardiac event, needs hospital",
   "area": "Jayanagar",
   "bike_code": "B-JAY-2",
@@ -1684,8 +1685,8 @@ Content-Type: application/json
       "temperature_c": null,
       "avpu": "V",
       "glucose_mgdl": null,
-      "taken_at": "2026-12-17T06:02:08.206+00:00",
-      "recorded_at": "2026-12-17T06:02:08.206+00:00",
+      "taken_at": "2026-12-17T06:02:36.750+00:00",
+      "recorded_at": "2026-12-17T06:02:36.750+00:00",
       "actor": "bike:B-JAY-2"
     }
   ],
@@ -1693,7 +1694,7 @@ Content-Type: application/json
     {
       "id": 11,
       "case_id": 1,
-      "at": "2026-12-17T06:02:08.235+00:00",
+      "at": "2026-12-17T06:02:36.778+00:00",
       "from_status": "BIKE_ON_SCENE",
       "to_status": "BIKE_ON_SCENE",
       "actor": "bike:B-JAY-2",
@@ -1732,7 +1733,7 @@ Authorization: Bearer <token>
       "text": "On scene, patient conscious, preparing for transfer",
       "call_with": null,
       "call_outcome": null,
-      "at": "2026-12-17T06:02:08.252+00:00"
+      "at": "2026-12-17T06:02:36.792+00:00"
     },
     {
       "id": 2,
@@ -1744,7 +1745,7 @@ Authorization: Bearer <token>
       "text": "Ambulance is being arranged, stay with the patient",
       "call_with": null,
       "call_outcome": null,
-      "at": "2026-12-17T06:02:08.263+00:00"
+      "at": "2026-12-17T06:02:36.801+00:00"
     }
   ],
   "last_read_id": 1,
@@ -1779,7 +1780,7 @@ Content-Type: application/json
   "text": "On scene, patient conscious, preparing for transfer",
   "call_with": null,
   "call_outcome": null,
-  "at": "2026-12-17T06:02:08.252+00:00"
+  "at": "2026-12-17T06:02:36.792+00:00"
 }
 ```
 
@@ -1984,8 +1985,8 @@ Nothing else: no other cases, no responders, stats, alerts, hospital beds or con
     "lat": 12.926,
     "lng": 77.585,
     "bike_id": 2,
-    "created_at": "2026-12-17T06:02:07.965+00:00",
-    "updated_at": "2026-12-17T06:02:08.129+00:00",
+    "created_at": "2026-12-17T06:02:36.524+00:00",
+    "updated_at": "2026-12-17T06:02:36.681+00:00",
     "area": "Jayanagar",
     "bike_code": "B-JAY-2",
     "is_active": true,
@@ -1993,7 +1994,7 @@ Nothing else: no other cases, no responders, stats, alerts, hospital beds or con
       {
         "id": 7,
         "case_id": 1,
-        "at": "2026-12-17T06:02:08.129+00:00",
+        "at": "2026-12-17T06:02:36.681+00:00",
         "from_status": "TRIAGED",
         "to_status": "BIKE_ASSIGNED",
         "actor": "dispatcher:asha",
@@ -2025,7 +2026,7 @@ A chat message from dispatch:
     "text": "On scene, patient conscious, preparing for transfer",
     "call_with": null,
     "call_outcome": null,
-    "at": "2026-12-17T06:02:08.252+00:00"
+    "at": "2026-12-17T06:02:36.792+00:00"
   },
   "bike_id": 2,
   "ambulance_id": null,
@@ -2093,8 +2094,8 @@ same locations as section 0. The endpoints it may call are exactly the rider app
     "bike_id": 2,
     "ambulance_id": 31,
     "hospital_id": 1,
-    "created_at": "2026-12-17T06:02:07.965+00:00",
-    "updated_at": "2026-12-17T06:02:08.376+00:00",
+    "created_at": "2026-12-17T06:02:36.524+00:00",
+    "updated_at": "2026-12-17T06:02:36.890+00:00",
     "assessment_note": "Suspected cardiac event, needs hospital",
     "area": "Jayanagar",
     "bike_code": "B-JAY-2",
@@ -2108,7 +2109,7 @@ same locations as section 0. The endpoints it may call are exactly the rider app
       "status": "SENT",
       "decline_reason": null,
       "decline_note": null,
-      "sent_at": "2026-12-17T06:02:08.376+00:00",
+      "sent_at": "2026-12-17T06:02:36.890+00:00",
       "sent_by": "dispatcher:asha",
       "responded_at": null,
       "responded_by": null,
@@ -2130,8 +2131,8 @@ same locations as section 0. The endpoints it may call are exactly the rider app
         "temperature_c": null,
         "avpu": "V",
         "glucose_mgdl": null,
-        "taken_at": "2026-12-17T06:02:08.206+00:00",
-        "recorded_at": "2026-12-17T06:02:08.206+00:00",
+        "taken_at": "2026-12-17T06:02:36.750+00:00",
+        "recorded_at": "2026-12-17T06:02:36.750+00:00",
         "actor": "bike:B-JAY-2"
       }
     ],
@@ -2139,7 +2140,7 @@ same locations as section 0. The endpoints it may call are exactly the rider app
       {
         "id": 15,
         "case_id": 1,
-        "at": "2026-12-17T06:02:08.376+00:00",
+        "at": "2026-12-17T06:02:36.890+00:00",
         "from_status": "AMBULANCE_REQUESTED",
         "to_status": "AMBULANCE_REQUESTED",
         "actor": "dispatcher:asha",
@@ -2182,8 +2183,8 @@ Content-Type: application/json
   "bike_id": 2,
   "ambulance_id": 31,
   "hospital_id": 1,
-  "created_at": "2026-12-17T06:02:07.965+00:00",
-  "updated_at": "2026-12-17T06:02:08.422+00:00",
+  "created_at": "2026-12-17T06:02:36.524+00:00",
+  "updated_at": "2026-12-17T06:02:36.948+00:00",
   "assessment_note": "Suspected cardiac event, needs hospital",
   "area": "Jayanagar",
   "bike_code": "B-JAY-2",
@@ -2197,7 +2198,7 @@ Content-Type: application/json
     "status": "SENT",
     "decline_reason": null,
     "decline_note": null,
-    "sent_at": "2026-12-17T06:02:08.376+00:00",
+    "sent_at": "2026-12-17T06:02:36.890+00:00",
     "sent_by": "dispatcher:asha",
     "responded_at": null,
     "responded_by": null,
@@ -2219,8 +2220,8 @@ Content-Type: application/json
       "temperature_c": null,
       "avpu": "V",
       "glucose_mgdl": null,
-      "taken_at": "2026-12-17T06:02:08.206+00:00",
-      "recorded_at": "2026-12-17T06:02:08.206+00:00",
+      "taken_at": "2026-12-17T06:02:36.750+00:00",
+      "recorded_at": "2026-12-17T06:02:36.750+00:00",
       "actor": "bike:B-JAY-2"
     }
   ],
@@ -2228,7 +2229,7 @@ Content-Type: application/json
     {
       "id": 16,
       "case_id": 1,
-      "at": "2026-12-17T06:02:08.422+00:00",
+      "at": "2026-12-17T06:02:36.948+00:00",
       "from_status": "AMBULANCE_ASSIGNED",
       "to_status": "AMBULANCE_EN_ROUTE",
       "actor": "ambulance:AMB-01",
@@ -2269,7 +2270,7 @@ Content-Type: application/json
   "lng": 77.59,
   "status": "BUSY",
   "current_case_id": 1,
-  "last_seen": "2026-12-17T06:02:08.436+00:00",
+  "last_seen": "2026-12-17T06:02:36.964+00:00",
   "registration_no": "KA-00-DEMO-0001",
   "ambulance_level": "ALS",
   "operator": "OWN",
@@ -2312,8 +2313,8 @@ Content-Type: application/json
   "bike_id": 2,
   "ambulance_id": 31,
   "hospital_id": 1,
-  "created_at": "2026-12-17T06:02:07.965+00:00",
-  "updated_at": "2026-12-17T06:02:08.448+00:00",
+  "created_at": "2026-12-17T06:02:36.524+00:00",
+  "updated_at": "2026-12-17T06:02:36.975+00:00",
   "assessment_note": "Suspected cardiac event, needs hospital",
   "area": "Jayanagar",
   "bike_code": "B-JAY-2",
@@ -2327,7 +2328,7 @@ Content-Type: application/json
     "status": "SENT",
     "decline_reason": null,
     "decline_note": null,
-    "sent_at": "2026-12-17T06:02:08.376+00:00",
+    "sent_at": "2026-12-17T06:02:36.890+00:00",
     "sent_by": "dispatcher:asha",
     "responded_at": null,
     "responded_by": null,
@@ -2349,8 +2350,8 @@ Content-Type: application/json
       "temperature_c": null,
       "avpu": "V",
       "glucose_mgdl": null,
-      "taken_at": "2026-12-17T06:02:08.206+00:00",
-      "recorded_at": "2026-12-17T06:02:08.206+00:00",
+      "taken_at": "2026-12-17T06:02:36.750+00:00",
+      "recorded_at": "2026-12-17T06:02:36.750+00:00",
       "actor": "bike:B-JAY-2"
     }
   ],
@@ -2358,7 +2359,7 @@ Content-Type: application/json
     {
       "id": 17,
       "case_id": 1,
-      "at": "2026-12-17T06:02:08.448+00:00",
+      "at": "2026-12-17T06:02:36.975+00:00",
       "from_status": "AMBULANCE_EN_ROUTE",
       "to_status": "PATIENT_PICKED_UP",
       "actor": "ambulance:AMB-01",
@@ -2400,8 +2401,8 @@ Content-Type: application/json
   "bike_id": 2,
   "ambulance_id": 31,
   "hospital_id": 1,
-  "created_at": "2026-12-17T06:02:07.965+00:00",
-  "updated_at": "2026-12-17T06:02:08.464+00:00",
+  "created_at": "2026-12-17T06:02:36.524+00:00",
+  "updated_at": "2026-12-17T06:02:36.990+00:00",
   "assessment_note": "Suspected cardiac event, needs hospital",
   "area": "Jayanagar",
   "bike_code": "B-JAY-2",
@@ -2415,7 +2416,7 @@ Content-Type: application/json
     "status": "SENT",
     "decline_reason": null,
     "decline_note": null,
-    "sent_at": "2026-12-17T06:02:08.376+00:00",
+    "sent_at": "2026-12-17T06:02:36.890+00:00",
     "sent_by": "dispatcher:asha",
     "responded_at": null,
     "responded_by": null,
@@ -2437,8 +2438,8 @@ Content-Type: application/json
       "temperature_c": null,
       "avpu": "V",
       "glucose_mgdl": null,
-      "taken_at": "2026-12-17T06:02:08.206+00:00",
-      "recorded_at": "2026-12-17T06:02:08.206+00:00",
+      "taken_at": "2026-12-17T06:02:36.750+00:00",
+      "recorded_at": "2026-12-17T06:02:36.750+00:00",
       "actor": "bike:B-JAY-2"
     }
   ],
@@ -2446,7 +2447,7 @@ Content-Type: application/json
     {
       "id": 18,
       "case_id": 1,
-      "at": "2026-12-17T06:02:08.464+00:00",
+      "at": "2026-12-17T06:02:36.990+00:00",
       "from_status": "PATIENT_PICKED_UP",
       "to_status": "AT_HOSPITAL",
       "actor": "ambulance:AMB-01",
@@ -2509,8 +2510,8 @@ Authorization: Bearer <token>
   "bike_id": 2,
   "ambulance_id": 31,
   "hospital_id": 1,
-  "created_at": "2026-12-17T06:02:07.965+00:00",
-  "updated_at": "2026-12-17T06:02:08.480+00:00",
+  "created_at": "2026-12-17T06:02:36.524+00:00",
+  "updated_at": "2026-12-17T06:02:37.005+00:00",
   "assessment_note": "Suspected cardiac event, needs hospital",
   "area": "Jayanagar",
   "bike_code": "B-JAY-2",
@@ -2524,9 +2525,9 @@ Authorization: Bearer <token>
     "status": "ACCEPTED",
     "decline_reason": null,
     "decline_note": null,
-    "sent_at": "2026-12-17T06:02:08.376+00:00",
+    "sent_at": "2026-12-17T06:02:36.890+00:00",
     "sent_by": "dispatcher:asha",
-    "responded_at": "2026-12-17T06:02:08.480+00:00",
+    "responded_at": "2026-12-17T06:02:37.005+00:00",
     "responded_by": "hospital:hosp-1",
     "priority": "HIGH",
     "needed_specialty": "Cardiac",
@@ -2546,8 +2547,8 @@ Authorization: Bearer <token>
       "temperature_c": null,
       "avpu": "V",
       "glucose_mgdl": null,
-      "taken_at": "2026-12-17T06:02:08.206+00:00",
-      "recorded_at": "2026-12-17T06:02:08.206+00:00",
+      "taken_at": "2026-12-17T06:02:36.750+00:00",
+      "recorded_at": "2026-12-17T06:02:36.750+00:00",
       "actor": "bike:B-JAY-2"
     }
   ],
@@ -2555,7 +2556,7 @@ Authorization: Bearer <token>
     {
       "id": 19,
       "case_id": 1,
-      "at": "2026-12-17T06:02:08.480+00:00",
+      "at": "2026-12-17T06:02:37.005+00:00",
       "from_status": "AT_HOSPITAL",
       "to_status": "AT_HOSPITAL",
       "actor": "hospital:hosp-1",
@@ -2595,8 +2596,8 @@ Content-Type: application/json
   "bike_id": 2,
   "ambulance_id": 31,
   "hospital_id": 1,
-  "created_at": "2026-12-17T06:02:07.965+00:00",
-  "updated_at": "2026-12-17T06:02:08.503+00:00",
+  "created_at": "2026-12-17T06:02:36.524+00:00",
+  "updated_at": "2026-12-17T06:02:37.031+00:00",
   "assessment_note": "Suspected cardiac event, needs hospital",
   "area": "Jayanagar",
   "bike_code": "B-JAY-2",
@@ -2610,9 +2611,9 @@ Content-Type: application/json
     "status": "ACCEPTED",
     "decline_reason": null,
     "decline_note": null,
-    "sent_at": "2026-12-17T06:02:08.376+00:00",
+    "sent_at": "2026-12-17T06:02:36.890+00:00",
     "sent_by": "dispatcher:asha",
-    "responded_at": "2026-12-17T06:02:08.480+00:00",
+    "responded_at": "2026-12-17T06:02:37.005+00:00",
     "responded_by": "hospital:hosp-1",
     "priority": "HIGH",
     "needed_specialty": "Cardiac",
@@ -2632,8 +2633,8 @@ Content-Type: application/json
       "temperature_c": null,
       "avpu": "V",
       "glucose_mgdl": null,
-      "taken_at": "2026-12-17T06:02:08.206+00:00",
-      "recorded_at": "2026-12-17T06:02:08.206+00:00",
+      "taken_at": "2026-12-17T06:02:36.750+00:00",
+      "recorded_at": "2026-12-17T06:02:36.750+00:00",
       "actor": "bike:B-JAY-2"
     }
   ],
@@ -2641,7 +2642,7 @@ Content-Type: application/json
     {
       "id": 20,
       "case_id": 1,
-      "at": "2026-12-17T06:02:08.503+00:00",
+      "at": "2026-12-17T06:02:37.031+00:00",
       "from_status": "AT_HOSPITAL",
       "to_status": "HANDED_OVER",
       "actor": "hospital:hosp-1",
@@ -2682,8 +2683,8 @@ Content-Type: application/json
   "bike_id": 2,
   "ambulance_id": 31,
   "hospital_id": 1,
-  "created_at": "2026-12-17T06:02:07.965+00:00",
-  "updated_at": "2026-12-17T06:02:08.520+00:00",
+  "created_at": "2026-12-17T06:02:36.524+00:00",
+  "updated_at": "2026-12-17T06:02:37.048+00:00",
   "assessment_note": "Suspected cardiac event, needs hospital",
   "area": "Jayanagar",
   "bike_code": "B-JAY-2",
@@ -2697,9 +2698,9 @@ Content-Type: application/json
     "status": "ACCEPTED",
     "decline_reason": null,
     "decline_note": null,
-    "sent_at": "2026-12-17T06:02:08.376+00:00",
+    "sent_at": "2026-12-17T06:02:36.890+00:00",
     "sent_by": "dispatcher:asha",
-    "responded_at": "2026-12-17T06:02:08.480+00:00",
+    "responded_at": "2026-12-17T06:02:37.005+00:00",
     "responded_by": "hospital:hosp-1",
     "priority": "HIGH",
     "needed_specialty": "Cardiac",
@@ -2715,7 +2716,7 @@ Content-Type: application/json
       "status": "ADMITTED",
       "text": "Admitted to cardiac care",
       "actor": "hospital:hosp-1",
-      "at": "2026-12-17T06:02:08.520+00:00"
+      "at": "2026-12-17T06:02:37.048+00:00"
     }
   ],
   "vitals": [
@@ -2730,8 +2731,8 @@ Content-Type: application/json
       "temperature_c": null,
       "avpu": "V",
       "glucose_mgdl": null,
-      "taken_at": "2026-12-17T06:02:08.206+00:00",
-      "recorded_at": "2026-12-17T06:02:08.206+00:00",
+      "taken_at": "2026-12-17T06:02:36.750+00:00",
+      "recorded_at": "2026-12-17T06:02:36.750+00:00",
       "actor": "bike:B-JAY-2"
     }
   ],
@@ -2739,7 +2740,7 @@ Content-Type: application/json
     {
       "id": 20,
       "case_id": 1,
-      "at": "2026-12-17T06:02:08.503+00:00",
+      "at": "2026-12-17T06:02:37.031+00:00",
       "from_status": "AT_HOSPITAL",
       "to_status": "HANDED_OVER",
       "actor": "hospital:hosp-1",
@@ -2775,7 +2776,7 @@ Content-Type: application/json
   "lat": 12.9298,
   "lng": 77.5801,
   "beds_available": 6,
-  "beds_updated_at": "2026-12-17T06:02:08.601+00:00",
+  "beds_updated_at": "2026-12-17T06:02:37.114+00:00",
   "phone": "080-0000-0000",
   "partner": 0,
   "active": 1,
@@ -2820,7 +2821,7 @@ Its live feed carries only `chat` messages for cases going to it:
     "text": "Ambulance AMB-01 is on its way to you with a cardiac patient",
     "call_with": null,
     "call_outcome": null,
-    "at": "2026-12-17T06:02:08.398+00:00"
+    "at": "2026-12-17T06:02:36.923+00:00"
   },
   "bike_id": 2,
   "ambulance_id": 31,

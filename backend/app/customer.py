@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import config
 from .db import conn, now_iso, parse_iso
-from .services import BadRequest, NotFound, _all, _one, _tx
+from .services import BadRequest, NotFound, _all, _one, _tx, create_install
 
 IST = timezone(timedelta(hours=5, minutes=30))
 KINDS = {"patient", "contact", "address"}
@@ -112,7 +112,7 @@ def delete_account(install_id: int) -> None:
     working (the app registers again as a new install). SOS cases stay: they are the control room's operational
     record. Safe to call again."""
     with _tx():
-        for table in ("customer_items", "customer_consent", "customer_records", "customer_notifications", "customer_devices"):
+        for table in ("customer_items", "customer_consent", "customer_records", "customer_notifications", "customer_devices", "customer_accounts"):
             conn().execute(f"DELETE FROM {table} WHERE install_id = ?", (install_id,))
         # Bookings are business records: keep the booking, remove the personal details on it.
         conn().execute(
@@ -430,7 +430,7 @@ def create_booking(install_id: int, draft: dict, actor: str = "customer") -> dic
             "price_inr, status, notes, payment_mode, created_at, contact_phone) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?)",
             (booking_id, install_id, reference, option, draft.get("patientId") or None, patient_name,
              json.dumps(address, ensure_ascii=False), start, end, price, notes, draft["paymentMode"], ts,
-             mobile(draft.get("contactPhone"))),
+             account_phone(install_id) or mobile(draft.get("contactPhone"))),
         )
         _log(booking_id, "CREATED", actor, f"{option}, {draft['paymentMode']}")
         notify(install_id, "booking", "Booking confirmed", f"{reference} on {_when(start)} (IST)", f"/booking/{booking_id}")
@@ -708,3 +708,41 @@ def staff_cancel(booking_id: str, reason: str, actor: str) -> dict:
         raise BadRequest("A reason is needed: the customer is told")
     _do_cancel(b, actor, reason)
     return staff_get_booking(booking_id)
+
+
+# ---------------------------------------------------------------- phone sign-in (Supabase)
+
+def sign_in(caller_id: int, supabase_user_id: str, phone: str | None) -> int:
+    """The customer account (a USER_APP user id) a verified Supabase user signs in to, from the install `caller_id`.
+    - A known person gets their own account back, on this phone or a new one: their profile, records and bookings follow them.
+    - A new person claims the install they are signing in from (what they saved before signing in stays theirs),
+      unless that install already belongs to someone else (a shared phone): then they get a new account of their own."""
+    now = now_iso()
+    row = _one(
+        "SELECT a.install_id FROM customer_accounts a JOIN users u ON u.id = a.install_id WHERE a.supabase_user_id = ? AND u.active = 1",
+        (supabase_user_id,),
+    )
+    if row:
+        account = row["install_id"]
+    else:
+        # A mapping to a deleted account ("Delete my data") is dropped: that person starts again.
+        conn().execute("DELETE FROM customer_accounts WHERE supabase_user_id = ?", (supabase_user_id,))
+        taken = _one("SELECT 1 AS x FROM customer_accounts WHERE install_id = ?", (caller_id,))
+        account = create_install(now)["id"] if taken else caller_id
+        conn().execute(
+            "INSERT OR IGNORE INTO customer_accounts (supabase_user_id, install_id, phone, created_at, last_login_at) VALUES (?, ?, ?, ?, ?)",
+            (supabase_user_id, account, phone, now, now),
+        )
+        account = _one("SELECT install_id FROM customer_accounts WHERE supabase_user_id = ?", (supabase_user_id,))["install_id"]
+    conn().execute(
+        "UPDATE customer_accounts SET phone = COALESCE(?, phone), last_login_at = ? WHERE supabase_user_id = ?",
+        (phone, now, supabase_user_id),
+    )
+    conn().execute("UPDATE users SET display_name = 'App user' WHERE id = ? AND display_name = 'App install'", (account,))
+    return account
+
+
+def account_phone(install_id: int) -> str | None:
+    """The verified mobile number of the person signed in on this account (10 digits), if any."""
+    row = _one("SELECT phone FROM customer_accounts WHERE install_id = ?", (install_id,))
+    return mobile(row["phone"]) if row else None

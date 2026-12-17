@@ -5,3 +5,4 @@ httpx>=0.27
 # on the dev PC. Storage uses Python's built-in sqlite3 (see app/db.py).
 PyJWT>=2.8   # pure Python (HS256 only; no cryptography package needed)
 python-multipart>=0.0.9   # pure Python; file uploads for the customer app (medical records)
+ecdsa>=0.19   # pure Python; checks Supabase ES256 sign-in tokens (PyJWT's ES256 would need the compiled cryptography package)

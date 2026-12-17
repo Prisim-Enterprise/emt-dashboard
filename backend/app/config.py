@@ -103,3 +103,12 @@ REFUND_SETTLE_DAYS = 5           # test payments: a refund reads as completed af
 # Razorpay. Until both are set, only test payments work, and only in dev.
 RAZORPAY_KEY_ID = os.environ.get("EMT_RAZORPAY_KEY_ID", "")
 RAZORPAY_KEY_SECRET = os.environ.get("EMT_RAZORPAY_KEY_SECRET", "")
+
+# ---------------------------------------------------------------- Supabase sign-in (customer app)
+# The customer app signs in with phone OTP through Supabase Auth and swaps the Supabase access token for a
+# dashboard token at POST /api/app/v1/auth/supabase. Only the project URL is needed: tokens are checked against
+# the project's public signing keys (JWKS), never with a secret. Empty = Supabase sign-in is off (503).
+SUPABASE_URL = os.environ.get("EMT_SUPABASE_URL", "").rstrip("/")
+SUPABASE_AUDIENCE = "authenticated"
+SUPABASE_JWKS_TTL_SEC = 600          # signing keys are fetched again after this long, or at once for an unknown key id
+SUPABASE_CLOCK_SKEW_SEC = 30

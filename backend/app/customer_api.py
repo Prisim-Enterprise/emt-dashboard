@@ -5,18 +5,23 @@ API_BASE_URL is `<dashboard>/api/app/v1`. Errors carry {"message": ...} (shown t
 Only USER_APP accounts (an app install) may call these, and each sees only its own data.
 """
 
+import asyncio
 import re
+from datetime import timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from . import config
 from . import customer as cus
+from . import services as svc
+from . import supabase_auth as supa
 from .auth import User, require
 from .permissions import Role
 from .realtime import hub
+from .security import make_token
 from .services import BadRequest
 
 router = APIRouter()
@@ -285,3 +290,32 @@ async def register_device(body: DeviceIn, user: User = Depends(install)):
 async def unregister_device(token: str, user: User = Depends(install)):
     cus.unregister_device(user.id, token)
     return {}
+
+
+# ---------------------------------------------------------------- phone sign-in (Supabase Auth)
+
+class SupabaseIn(BaseModel):
+    accessToken: str = Field(min_length=20, max_length=8000)
+
+
+@router.post(f"{P}/auth/supabase")
+async def supabase_sign_in(body: SupabaseIn, request: Request, user: User = Depends(install)):
+    """Swap a Supabase phone-OTP access token for this server's token. Called with the install's own token, so a first
+    sign-in keeps what was saved on this phone; a known person gets their own account back. Use the returned token from
+    then on (REST, /ws and SOS); on sign-out the app drops it and registers as a fresh install."""
+    try:
+        claims = await asyncio.to_thread(supa.verify, body.accessToken)
+    except supa.NotConfigured as e:
+        raise cus.NotConfigured(str(e)) from None
+    ip = request.client.host if request.client else None
+    if not claims:
+        svc.record_auth_event(f"install-{user.id}", user.id, False, "SUPABASE_TOKEN_REJECTED", ip)
+        raise HTTPException(403, "Phone sign-in was not accepted. Please sign in again.")
+    account = cus.sign_in(user.id, claims["sub"], claims.get("phone") or None)
+    svc.record_auth_event(f"install-{account}", account, True, "SUPABASE_SIGN_IN", ip)
+    token, expires = make_token(account, config.INSTALL_TOKEN_TTL_HOURS)
+    return {
+        "install_id": account, "access_token": token, "token_type": "bearer",
+        "expires_at": expires.astimezone(timezone.utc).isoformat(timespec="milliseconds"),
+        "phone": cus.account_phone(account), "switched": account != user.id,
+    }
