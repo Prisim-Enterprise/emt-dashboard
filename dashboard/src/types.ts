@@ -137,6 +137,13 @@ export interface Case {
   feedback_comment?: string | null;
   feedback_by?: string | null;
   feedback_at?: string | null;
+  /** The caller's live position from the customer app, until someone is on scene. */
+  caller_lat?: number | null;
+  caller_lng?: number | null;
+  caller_accuracy_m?: number | null;
+  caller_located_at?: string | null;
+  /** Photos the caller added from the app (health data: only with clinical view). */
+  caller_photos?: { id: number; mime_type: string; size_bytes: number; at: string }[];
   duplicate_of?: number | null;
   duplicate_of_code?: string | null;
   duplicate_links?: DuplicateLink[];

@@ -229,6 +229,7 @@ def get_case(case_id: int, include_events: bool = True) -> dict:
             "JOIN hospitals h ON h.id = t.hospital_id WHERE t.case_id = ? ORDER BY t.at, t.id", (case_id,))
         case["vitals"] = _all("SELECT * FROM case_vitals WHERE case_id = ? ORDER BY taken_at DESC, id DESC", (case_id,))  # newest first
         case["guidance"] = _all("SELECT id, actor, text, at FROM case_guidance WHERE case_id = ? ORDER BY at, id", (case_id,))
+        case["caller_photos"] = _all("SELECT id, mime_type, size_bytes, at FROM case_photos WHERE case_id = ? ORDER BY id", (case_id,))
         case["duplicate_links"] = duplicate_links(case_id)
         case["merged_cases"] = _all("SELECT id, code, caller_name, caller_phone, description, created_at FROM cases WHERE duplicate_of = ? ORDER BY created_at", (case_id,))
     return case

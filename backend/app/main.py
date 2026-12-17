@@ -9,9 +9,9 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from fastapi.encoders import jsonable_encoder
@@ -656,6 +656,61 @@ async def feedback(case_id: int, body: FeedbackIn, user: User = Depends(require(
     if own_app:  # the app gets an acknowledgement, not the case record
         return {"ok": True, "rating": done["feedback_rating"], "feedback_at": done["feedback_at"]}
     return done
+
+
+# ---------------------------------------------------------------- the caller's own SOS (customer app)
+
+class CallerLocationIn(BaseModel):
+    lat: float = Field(**LAT)
+    lng: float = Field(**LNG)
+    accuracy: float | None = Field(default=None, ge=0, le=10000)
+
+
+def _own_case(case_id: int, user: User) -> dict:
+    case = svc.get_case(case_id, include_events=False)
+    if case["created_by"] != user.actor:
+        raise HTTPException(403, "You can only change an emergency you raised")
+    return case
+
+
+@app.post("/api/cases/{case_id}/caller-cancel")
+async def caller_cancel(case_id: int, user: User = Depends(require("cases.caller"))):
+    """The caller cancels their own SOS from the app, until a responder has reached them. The dispatcher sees it at once."""
+    before = _own_case(case_id, user)
+    customer.caller_can_cancel(before)
+    after = await push_case_and_released(before, svc.transition(case_id, Status.CANCELLED, user.actor, "Cancelled by the caller in the app"))
+    return svc.customer_view(after)
+
+
+@app.post("/api/cases/{case_id}/caller-location")
+async def caller_location(case_id: int, body: CallerLocationIn, user: User = Depends(require("cases.caller"))):
+    """The caller's live position (the app sends it every 10 s or so while they wait). Ignored once someone is on scene."""
+    case = _own_case(case_id, user)
+    if customer.caller_location(case, body.lat, body.lng, body.accuracy):
+        await push_case(svc.get_case(case_id))
+        return {"ok": True}
+    return {"ok": True, "ignored": True}
+
+
+@app.post("/api/cases/{case_id}/photos", status_code=201)
+async def add_case_photo(case_id: int, photo: UploadFile = File(...), user: User = Depends(require("cases.caller"))):
+    """A photo of the scene or the injury from the caller's app (JPG or PNG, 5 MB, at most 3 per case)."""
+    case = _own_case(case_id, user)
+    count = customer.add_case_photo(case, await photo.read(customer.MAX_CASE_PHOTO_BYTES + 1), user.actor)
+    await push_case(svc.get_case(case_id))
+    return {"ok": True, "photo_count": count}
+
+
+@app.get("/api/cases/{case_id}/photos/{photo_id}")
+async def case_photo(case_id: int, photo_id: int, user: User = Depends(require("cases.view", "cases.view_scoped"))):
+    """A caller's photo. Health data: only for staff with clinical view, and the responder or hospital on the case."""
+    case = svc.get_case(case_id, include_events=False)
+    if not auth.can_view_case(user, case) or not auth.clinical_view(user, case):
+        raise HTTPException(403, "Your role is not allowed to see this case's photos")
+    path, mime = customer.case_photo(case_id, photo_id)
+    if not path.exists():
+        raise HTTPException(404, "The photo file is missing")
+    return FileResponse(path, media_type=mime, headers={"Cache-Control": "private, no-store"})
 
 
 @app.post("/api/cases/{case_id}/transition")

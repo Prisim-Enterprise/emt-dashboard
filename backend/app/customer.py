@@ -505,3 +505,75 @@ def verify_payment(install_id: int, booking_id: str, result: dict) -> dict:
         conn().execute("UPDATE bookings SET payment_status = 'paid', payment = ? WHERE id = ?", (json.dumps(payment), booking_id))
         notify(install_id, "payment", "Payment received", f"₹{b['price_inr']} for {b['reference']}", f"/booking/{booking_id}")
     return _booking_out(_booking(install_id, booking_id))
+
+
+# ---------------------------------------------------------------- the caller's own SOS: cancel, live location, photos
+
+MAX_CASE_PHOTOS = 3
+MAX_CASE_PHOTO_BYTES = 5 * 1024 * 1024
+
+
+def someone_arrived(case_id: int) -> bool:
+    """A responder has reached the patient at some point (the caller's cancel and live location stop then)."""
+    return _one(
+        "SELECT 1 AS x FROM case_events WHERE case_id = ? AND to_status IN ('BIKE_ON_SCENE', 'PATIENT_PICKED_UP') LIMIT 1", (case_id,)
+    ) is not None
+
+
+def caller_can_cancel(case: dict) -> None:
+    if not case["is_active"]:
+        raise Conflict("This emergency is already closed")
+    if someone_arrived(case["id"]):
+        raise Conflict("Help has already reached you, so the app cannot cancel. Please tell the responder.")
+
+
+def caller_location(case: dict, lat: float, lng: float, accuracy: float | None) -> bool:
+    """Store the caller's latest position. Ignored (False) once the case is over or someone is on scene."""
+    if not case["is_active"] or someone_arrived(case["id"]):
+        return False
+    conn().execute(
+        "UPDATE cases SET caller_lat = ?, caller_lng = ?, caller_accuracy_m = ?, caller_located_at = ? WHERE id = ?",
+        (lat, lng, accuracy, now_iso(), case["id"]),
+    )
+    return True
+
+
+def _case_photo_dir(case_id: int) -> Path:
+    return config.UPLOAD_DIR / "cases" / str(case_id)
+
+
+def add_case_photo(case: dict, data: bytes, actor: str) -> int:
+    """A photo from the caller's app, while the case is open. Returns how many the case now has."""
+    if not case["is_active"]:
+        raise Conflict("This emergency is already closed")
+    if not data:
+        raise BadRequest("The photo is empty")
+    if len(data) > MAX_CASE_PHOTO_BYTES:
+        raise BadRequest("The photo is larger than 5 MB")
+    mime = sniff_mime(data[:16])
+    if mime not in ("image/jpeg", "image/png"):
+        raise BadRequest("Only JPG or PNG photos can be added")
+    folder = _case_photo_dir(case["id"])
+    folder.mkdir(parents=True, exist_ok=True)
+    stored = secrets.token_hex(8)
+    (folder / stored).write_bytes(data)
+    try:
+        with _tx():
+            count = _one("SELECT COUNT(*) AS n FROM case_photos WHERE case_id = ?", (case["id"],))["n"]
+            if count >= MAX_CASE_PHOTOS:
+                raise Conflict(f"At most {MAX_CASE_PHOTOS} photos per emergency")
+            conn().execute(
+                "INSERT INTO case_photos (case_id, stored_as, mime_type, size_bytes, actor, at) VALUES (?, ?, ?, ?, ?, ?)",
+                (case["id"], stored, mime, len(data), actor, now_iso()),
+            )
+    except Exception:
+        (folder / stored).unlink(missing_ok=True)
+        raise
+    return count + 1
+
+
+def case_photo(case_id: int, photo_id: int) -> tuple[Path, str]:
+    row = _one("SELECT stored_as, mime_type FROM case_photos WHERE case_id = ? AND id = ?", (case_id, photo_id))
+    if not row:
+        raise NotFound("Photo not found")
+    return _case_photo_dir(case_id) / row["stored_as"], row["mime_type"]

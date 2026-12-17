@@ -486,6 +486,17 @@ CREATE TABLE IF NOT EXISTS customer_notifications (
     read_at TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_customer_notifications ON customer_notifications(install_id, created_at);
+-- Photos the caller added to their SOS from the app (at most 3 per case). Health data: staff with clinical view only.
+CREATE TABLE IF NOT EXISTS case_photos (
+    id INTEGER PRIMARY KEY,
+    case_id INTEGER NOT NULL REFERENCES cases(id),
+    stored_as TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    actor TEXT NOT NULL,
+    at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_case_photos ON case_photos(case_id);
 -- Push tokens (Firebase). Sending push needs the Firebase server credentials, which come later.
 CREATE TABLE IF NOT EXISTS customer_devices (
     token TEXT PRIMARY KEY,
@@ -594,7 +605,7 @@ def reset_db() -> None:
     # describes the demo rows being wiped, and their ids restart from 1 (dev only; production has no reset).
     c.execute("PRAGMA foreign_keys = OFF")
     c.executescript(
-        "DROP TABLE IF EXISTS customer_items; DROP TABLE IF EXISTS customer_consent; DROP TABLE IF EXISTS customer_consent_log; DROP TABLE IF EXISTS customer_records; DROP TABLE IF EXISTS record_access_log; DROP TABLE IF EXISTS bookings; DROP TABLE IF EXISTS customer_notifications; DROP TABLE IF EXISTS customer_devices;"
+        "DROP TABLE IF EXISTS customer_items; DROP TABLE IF EXISTS customer_consent; DROP TABLE IF EXISTS customer_consent_log; DROP TABLE IF EXISTS customer_records; DROP TABLE IF EXISTS record_access_log; DROP TABLE IF EXISTS bookings; DROP TABLE IF EXISTS customer_notifications; DROP TABLE IF EXISTS customer_devices; DROP TABLE IF EXISTS case_photos;"
         "DROP TABLE IF EXISTS install_sos; DROP TABLE IF EXISTS app_installs; DROP TABLE IF EXISTS app_config; DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS responder_assignments; DROP TABLE IF EXISTS coverage_gaps; DROP TABLE IF EXISTS chat_reads; DROP TABLE IF EXISTS case_messages; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
         "DROP TABLE IF EXISTS cases; DROP TABLE IF EXISTS doctors; DROP TABLE IF EXISTS hospital_specialties;"
         "DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS specialties; DROP TABLE IF EXISTS ambulance_partners;"
@@ -660,6 +671,9 @@ def migrate(c: sqlite3.Connection) -> None:
             ("patient_sex", "TEXT CHECK (patient_sex IN ('M', 'F', 'OTHER'))"), ("patient_conditions", "TEXT"),
             ("patient_allergies", "TEXT"), ("patient_phone", "TEXT"), ("emergency_type", "TEXT"), ("auto_priority", "TEXT"),
         ):
+            _add_column(c, "cases", col, decl)
+        # The caller's live position from the customer app, until someone is on scene.
+        for col, decl in (("caller_lat", "REAL"), ("caller_lng", "REAL"), ("caller_accuracy_m", "REAL"), ("caller_located_at", "TEXT")):
             _add_column(c, "cases", col, decl)
         c.execute("UPDATE cases SET created_by = (SELECT e.actor FROM case_events e WHERE e.case_id = cases.id ORDER BY e.id LIMIT 1) WHERE created_by IS NULL")
         _add_column(c, "case_events", "kind", "TEXT")

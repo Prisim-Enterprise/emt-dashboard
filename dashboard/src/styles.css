@@ -385,3 +385,7 @@ ul.history { list-style: none; margin: 0; padding: 0; display: flex; flex-direct
 .pill.type-report_export { background: #78350f; color: #fde68a; margin-left: 0; }
 .pill.type-case_event, .pill.type-login, .pill.type-alert_escalated, .pill.type-alert_acknowledged { background: #1f2937; color: #d1d5db; margin-left: 0; }
 .auto-prio { margin-top: 2px; }
+
+/* Photos the caller added from the customer app */
+.caller-photos { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.caller-photo { width: 96px; height: 96px; object-fit: cover; border-radius: 6px; border: 1px solid #d0d5dd; }
