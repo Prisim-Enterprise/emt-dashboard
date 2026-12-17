@@ -117,6 +117,8 @@ ROWS = [
         {"name": "Demo", "relation": "self"}, {R.USER_APP}),
     Row("GET /app/v1/bookings", "NEW", "GET", lambda x: "/api/app/v1/bookings", None, {R.USER_APP}),
     Row("GET /app/v1/services", "NEW", "GET", lambda x: "/api/app/v1/services", None, {R.USER_APP}),
+    # GET of a photo is 404 until one is uploaded, so its role checks are in test_caller_sos / test_customer_app
+    Row("DELETE /app/v1/me/patients/{id}/photo", "NEW", "DELETE", lambda x: "/api/app/v1/me/patients/p1/photo", None, {R.USER_APP}),
     Row("GET /services (staff)", "NEW", "GET", lambda x: "/api/services", None, {R.ADMIN, R.DISPATCH, R.OPERATIONS}),
     Row("PUT /services/{option}", "NEW", "PUT", lambda x: "/api/services/injection", {"priceInr": 450},
         {R.ADMIN, R.OPERATIONS}),

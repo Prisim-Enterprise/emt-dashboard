@@ -141,6 +141,45 @@ def test_record_edit_sharing_and_delete():
     assert c.get(f"{P}/records/r1/file", headers=h).status_code == 404
 
 
+# ---------------------------------------------------------------- patient photos
+
+JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 64
+
+
+def test_patient_photo_is_create_or_replace_checked_and_private_to_the_install():
+    c = fresh_client()
+    h = install(c)
+    url = f"{P}/me/patients/p1/photo"
+    assert c.get(url, headers=h).status_code == 404
+    assert c.put(url, files={"photo": ("p.jpg", JPEG)}, headers=h).status_code == 200
+    assert c.get(url, headers=h).content == JPEG
+    assert c.put(url, files={"photo": ("p.png", PNG)}, headers=h).status_code == 200  # replace
+    got = c.get(url, headers=h)
+    assert got.content == PNG and got.headers["content-type"] == "image/png"
+    assert c.put(url, files={"photo": ("doc.pdf", PDF)}, headers=h).status_code == 400
+    assert c.put(url, files={"photo": ("big.jpg", JPEG + b"\x00" * (1024 * 1024))}, headers=h).status_code == 400
+    assert c.put(f"{P}/me/patients/bad%20id/photo", files={"photo": ("p.jpg", JPEG)}, headers=h).status_code == 400
+    assert c.get(url, headers=install(c)).status_code == 404  # another install's patient p1 is someone else
+    assert c.get(url, headers=H(c, "admin")).status_code == 403  # staff never read it here
+    assert c.delete(url, headers=h).status_code == 200 and c.delete(url, headers=h).status_code == 200
+    assert c.get(url, headers=h).status_code == 404
+
+
+def test_deleting_a_patient_or_the_account_removes_the_photo():
+    c = fresh_client()
+    h = install(c)
+    for pid in ("gone-1", "kept-2"):
+        c.put(f"{P}/me/patients/{pid}", json={**PATIENT, "name": f"Demo {pid}"}, headers=h)
+        c.put(f"{P}/me/patients/{pid}/photo", files={"photo": ("p.jpg", JPEG)}, headers=h)
+    c.delete(f"{P}/me/patients/gone-1", headers=h)
+    assert c.get(f"{P}/me/patients/gone-1/photo", headers=h).status_code == 404
+    assert c.get(f"{P}/me/patients/kept-2/photo", headers=h).status_code == 200
+    folder = config.UPLOAD_DIR / "patients"
+    assert not any(folder.rglob("gone-1.img")) and any(folder.rglob("kept-2.img"))
+    assert c.delete(f"{P}/me", headers=h).status_code == 200
+    assert not any(folder.rglob("kept-2.img"))  # "Delete my data" removes the files too
+
+
 # ---------------------------------------------------------------- bookings
 
 def _slot(c, h, option="generalPhysician", day="2026-12-16"):

@@ -504,6 +504,24 @@ CREATE TABLE IF NOT EXISTS customer_notifications (
     read_at TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_customer_notifications ON customer_notifications(install_id, created_at);
+-- A family member's photo from the customer app's profile, so responders can recognise the patient. One per patient;
+-- the file is under UPLOAD_DIR/patients/<install>/. Personal data: erased with "Delete my data".
+CREATE TABLE IF NOT EXISTS customer_patient_photos (
+    install_id INTEGER NOT NULL REFERENCES users(id),
+    patient_id TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (install_id, patient_id)
+);
+-- The patient's photo as it was when the SOS was raised (copied from the profile, so later changes don't touch the
+-- case). Health data: staff with clinical view, and the responder or hospital on the case.
+CREATE TABLE IF NOT EXISTS case_patient_photos (
+    case_id INTEGER PRIMARY KEY REFERENCES cases(id),
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    at TEXT NOT NULL
+);
 -- Photos the caller added to their SOS from the app (at most 3 per case). Health data: staff with clinical view only.
 CREATE TABLE IF NOT EXISTS case_photos (
     id INTEGER PRIMARY KEY,
@@ -631,7 +649,7 @@ def reset_db() -> None:
     # describes the demo rows being wiped, and their ids restart from 1 (dev only; production has no reset).
     c.execute("PRAGMA foreign_keys = OFF")
     c.executescript(
-        "DROP TABLE IF EXISTS customer_items; DROP TABLE IF EXISTS customer_consent; DROP TABLE IF EXISTS customer_consent_log; DROP TABLE IF EXISTS customer_records; DROP TABLE IF EXISTS record_access_log; DROP TABLE IF EXISTS booking_events; DROP TABLE IF EXISTS bookings; DROP TABLE IF EXISTS customer_notifications; DROP TABLE IF EXISTS customer_devices; DROP TABLE IF EXISTS case_photos; DROP TABLE IF EXISTS customer_accounts;"
+        "DROP TABLE IF EXISTS customer_items; DROP TABLE IF EXISTS customer_consent; DROP TABLE IF EXISTS customer_consent_log; DROP TABLE IF EXISTS customer_records; DROP TABLE IF EXISTS record_access_log; DROP TABLE IF EXISTS booking_events; DROP TABLE IF EXISTS bookings; DROP TABLE IF EXISTS customer_notifications; DROP TABLE IF EXISTS customer_devices; DROP TABLE IF EXISTS case_photos; DROP TABLE IF EXISTS case_patient_photos; DROP TABLE IF EXISTS customer_patient_photos; DROP TABLE IF EXISTS customer_accounts;"
         "DROP TABLE IF EXISTS install_sos; DROP TABLE IF EXISTS app_installs; DROP TABLE IF EXISTS app_config; DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS responder_assignments; DROP TABLE IF EXISTS coverage_gaps; DROP TABLE IF EXISTS chat_reads; DROP TABLE IF EXISTS case_messages; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
         "DROP TABLE IF EXISTS cases; DROP TABLE IF EXISTS doctors; DROP TABLE IF EXISTS hospital_specialties;"
         "DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS specialties; DROP TABLE IF EXISTS ambulance_partners;"

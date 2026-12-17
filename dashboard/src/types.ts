@@ -144,6 +144,8 @@ export interface Case {
   caller_located_at?: string | null;
   /** Photos the caller added from the app (health data: only with clinical view). */
   caller_photos?: { id: number; mime_type: string; size_bytes: number; at: string }[];
+  /** The patient's photo from the caller's family profile, copied when the SOS was raised (clinical view only). */
+  patient_photo?: { mime_type: string; size_bytes: number; at: string } | null;
   duplicate_of?: number | null;
   duplicate_of_code?: string | null;
   duplicate_links?: DuplicateLink[];

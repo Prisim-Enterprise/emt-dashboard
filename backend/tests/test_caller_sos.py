@@ -3,7 +3,7 @@
 from fastapi.testclient import TestClient
 
 from app import config
-from helpers import SOS, H, _STEPS, fresh_client
+from helpers import SOS, H, _STEPS, fresh_client, responder_ids
 
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 64
 PDF = b"%PDF-1.4\n"
@@ -108,6 +108,56 @@ def test_caller_photos_are_checked_capped_and_only_for_clinical_staff():
     assert "caller_photos" not in staff_case(c, cid, "auditor")
     assert c.get(url, headers=h).status_code == 403  # the app sends photos; it never reads them back
     assert c.get(f"/api/cases/{cid}/photos/99999", headers=H(c, "asha")).status_code == 404
+
+
+# ---------------------------------------------------------------- the patient's profile photo
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+
+
+def test_the_patients_profile_photo_is_copied_onto_the_sos_for_clinical_staff():
+    c = fresh_client()
+    h = install(c)
+    P = "/api/app/v1/me/patients"
+    assert c.put(f"{P}/p1", json={"name": "Demo Patient", "relation": "self"}, headers=h).status_code == 200
+    assert c.put(f"{P}/p1/photo", files={"photo": ("p.jpg", JPEG)}, headers=h).status_code == 200
+    r = c.post("/api/cases", json={**SOS, "patient_ref": "p1"}, headers=h)
+    assert r.status_code == 201, r.text
+    cid = r.json()["id"]
+    assert set(r.json()) >= {"id", "code", "status"} and "patient_photo" not in r.json()  # the app gets no clinical data back
+
+    case = staff_case(c, cid)
+    assert case["patient_photo"]["mime_type"] == "image/jpeg" and case["patient_photo"]["size_bytes"] == len(JPEG)
+    url = f"/api/cases/{cid}/patient-photo"
+    got = c.get(url, headers=H(c, "asha"))
+    assert got.status_code == 200 and got.content == JPEG
+    assert c.get(url, headers=H(c, "auditor")).status_code == 403  # sees cases, but not health data
+    assert c.get(url, headers=H(c, "B-EC-1")).status_code == 403   # a responder not on this case (far away, not sent)
+    assert c.get(url, headers=h).status_code == 403                 # the app never reads it back from the case
+
+    # The bike sent to this case sees it, so the crew can recognise the patient.
+    advance(c, cid, "BIKE_ASSIGNED")
+    bike_id = staff_case(c, cid)["bike_id"]
+    bike = next(code for code, rid in responder_ids(c).items() if rid == bike_id)
+    assert c.get(url, headers=H(c, bike)).content == JPEG
+
+    # A copy: changing or deleting the profile photo later doesn't change the case.
+    c.put(f"{P}/p1/photo", files={"photo": ("p.png", PNG)}, headers=h)
+    c.delete(f"{P}/p1", headers=h)
+    assert c.get(url, headers=H(c, "asha")).content == JPEG
+
+
+def test_an_sos_without_a_photo_or_for_an_unknown_patient_has_none():
+    c = fresh_client()
+    h = install(c)
+    plain = app_sos(c, h)
+    assert staff_case(c, plain)["patient_photo"] is None
+    assert c.get(f"/api/cases/{plain}/patient-photo", headers=H(c, "asha")).status_code == 404
+    other = install(c)
+    c.put("/api/app/v1/me/patients/p9/photo", files={"photo": ("p.jpg", JPEG)}, headers=other)
+    r = c.post("/api/cases", json={**SOS, "patient_ref": "p9", "lat": 12.99, "lng": 77.70}, headers=install(c))
+    assert staff_case(c, r.json()["id"])["patient_photo"] is None  # another install's patient is never used
+    assert c.post("/api/cases", json={**SOS, "patient_ref": "../x"}, headers=h).status_code == 422
 
 
 # ---------------------------------------------------------------- who is coming

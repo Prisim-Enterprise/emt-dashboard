@@ -694,7 +694,7 @@ Tests: `backend/tests/test_customer_app.py`, `backend/tests/test_supabase_sign_i
 |---|---|
 | Phone sign-in | `POST /auth/supabase` `{ "accessToken": "<Supabase Auth access token>" }`, sent with the install's own token, after the app signs in by phone OTP through Supabase Auth. The token is checked against the project's public keys (ES256, `EMT_SUPABASE_URL`; nothing secret on this server). Returns `{ install_id, access_token, token_type, expires_at, phone, switched }`: use that `access_token` from then on, for REST, `/ws` and SOS alike. A first sign-in claims the install it comes from (what was saved before signing in stays); the same person on another phone gets their own account back (`switched: true`); another person on a phone that is already someone's gets a new account. A refused token: `403`; not set up: `503`. On sign-out the app drops the token and registers again. Bookings then carry the verified number |
 | Account | `DELETE /me` erases the install's profile, consent, records, inbox and devices, removes personal details from its bookings, unlinks the phone sign-in, and switches the install off (its token stops working). SOS cases stay. `GET`, `PUT` and `DELETE /me/consent`; every change is kept in a consent log |
-| Profile | `GET /me/patients`, `PUT /me/patients/{id}`, `DELETE /me/patients/{id}`; the same for `/me/emergency-contacts` (at most 5, 10-digit mobiles) and `/me/addresses`. Ids come from the phone; `PUT` is create-or-replace and `DELETE` succeeds if already gone |
+| Profile | `GET /me/patients`, `PUT /me/patients/{id}`, `DELETE /me/patients/{id}`; the same for `/me/emergency-contacts` (at most 5, 10-digit mobiles) and `/me/addresses`. Ids come from the phone; `PUT` is create-or-replace and `DELETE` succeeds if already gone. A family member's photo: `PUT /me/patients/{id}/photo` (multipart `photo`, JPG or PNG checked by content, 1 MB, create-or-replace), `GET` (raw image, `404` if none), `DELETE`; deleting the patient or the account deletes it. An SOS with `patient_ref` (that family member's id) gets a copy of the photo for the crew (`GET /api/cases/{id}/patient-photo`, clinical view and the responder or hospital on the case only) |
 | Records | `GET /records`; `POST /records` (multipart `id, patientId, type, title, documentDate, notes, file`; create-or-return by id; JPG, PNG or PDF checked by content; 10 MB); `GET /records/{id}/file`; `PATCH /records/{id}` (sharing consent, logged, or an edit); `DELETE /records/{id}` |
 | Services | `GET /services`: `{ data: [{ option, category, priceInr, priceUnit: "visit\|day", durationMinutes, active, updatedAt }] }`, every service in display order, paused ones too (`active: false`, the app hides them). Staff change prices and pause services on the Bookings page (`GET /api/services`, `PUT /api/services/{option}` `{ priceInr?, active? }`, permission `services.manage`: Admin and Operations; audited) |
 | Bookings | `GET /bookings/slots?option=&date=` (the day in IST; fixed windows, at least an hour ahead, a week at most; empty for a paused service), `POST /bookings` (price copied from the current catalog; `expectedPriceInr`, if sent, must match it or `409`; a paused service: `409`; later price changes never touch a booking), `GET /bookings`, `PATCH /bookings/{id}` (reschedule), `POST /bookings/{id}/cancel` (no change within 2 hours of the start: `409`), `POST /bookings/{id}/payment/order`, `POST /bookings/{id}/payment/verify` |
@@ -1287,6 +1287,10 @@ Authorization: Bearer <token>
 #### `GET /api/cases/{case_id}/photos/{photo_id}`
 
 A photo the caller added from the customer app (raw JPG or PNG). The case lists them in `caller_photos` (`id`, `mime_type`, `size_bytes`, `at`). Only while you are on the case.
+
+#### `GET /api/cases/{case_id}/patient-photo`
+
+The patient's photo from the caller's family profile (raw JPG or PNG), copied when the SOS was raised, so the crew can recognise them. The case has `patient_photo` (`mime_type`, `size_bytes`, `at`) when there is one, else `null` (and this route is `404`). Only while you are on the case.
 
 
 #### `POST /api/cases/{case_id}/transition`
@@ -2068,6 +2072,7 @@ same locations as section 0. The endpoints it may call are exactly the rider app
 | `GET /api/cases` | The case it is on |
 | `GET /api/cases/{case_id}` | The full case (patient, vitals, assessment, destination hospital) |
 | `GET /api/cases/{case_id}/photos/{photo_id}` | A photo the caller added from the app |
+| `GET /api/cases/{case_id}/patient-photo` | The patient's photo from the caller's family profile (`404` if none) |
 | `POST /api/cases/{case_id}/transition` | Accept, decline, pick up, arrive |
 | `POST /api/cases/{case_id}/vitals` | Vitals during transport |
 | `POST /api/cases/{case_id}/patient` | Patient details |
@@ -2484,6 +2489,7 @@ apps above never call them.
 | `GET /api/cases` | The cases routed to this hospital |
 | `GET /api/cases/{case_id}` | One such case, in full (it receives the patient) |
 | `GET /api/cases/{case_id}/photos/{photo_id}` | A photo the caller added from the app |
+| `GET /api/cases/{case_id}/patient-photo` | The patient's photo from the caller's family profile (`404` if none) |
 | `POST /api/cases/{case_id}/prealert/accept` | Accept the pre-alert (the ambulance is on its way) |
 | `POST /api/cases/{case_id}/prealert/decline` | Decline it (`reason`: `NO_BEDS`, `NO_SPECIALIST` or `OTHER`); dispatch picks another hospital |
 | `POST /api/cases/{case_id}/transition` | Only `HANDED_OVER`, only for its own cases |

@@ -70,8 +70,92 @@ def put_item(install_id: int, kind: str, item_id: str, data: dict) -> dict:
 
 
 def delete_item(install_id: int, kind: str, item_id: str) -> None:
-    """Idempotent: deleting something already gone succeeds."""
+    """Idempotent: deleting something already gone succeeds. Deleting a patient deletes their photo too."""
     conn().execute("DELETE FROM customer_items WHERE install_id = ? AND kind = ? AND id = ?", (install_id, kind, item_id))
+    if kind == "patient":
+        delete_patient_photo(install_id, item_id)
+
+
+# ---------------------------------------------------------------- patient photos (so responders recognise the patient)
+
+MAX_PATIENT_PHOTO_BYTES = 1024 * 1024  # the app sends ~50 KB (512 px JPEG)
+_PHOTO_MAGIC = {"image/jpeg": b"\xff\xd8\xff", "image/png": b"\x89PNG\r\n\x1a\n"}
+
+
+def _photo_mime(data: bytes) -> str:
+    if not data:
+        raise BadRequest("The photo is empty")
+    if len(data) > MAX_PATIENT_PHOTO_BYTES:
+        raise BadRequest("The photo is larger than 1 MB")
+    for mime, magic in _PHOTO_MAGIC.items():
+        if data.startswith(magic):
+            return mime
+    raise BadRequest("Only JPG or PNG photos can be added")
+
+
+def _patients_dir(install_id: int) -> Path:
+    return config.UPLOAD_DIR / "patients" / str(install_id)
+
+
+def _patient_photo_path(install_id: int, patient_id: str) -> Path:
+    return _patients_dir(install_id) / f"{patient_id}.img"
+
+
+def put_patient_photo(install_id: int, patient_id: str, data: bytes) -> None:
+    """Create or replace. The patient may arrive after its photo (the phone sends both from its outbox), so it isn't required."""
+    mime = _photo_mime(data)
+    path = _patient_photo_path(install_id, patient_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(path)
+    conn().execute(
+        "INSERT INTO customer_patient_photos (install_id, patient_id, mime_type, size_bytes, updated_at) VALUES (?, ?, ?, ?, ?) "
+        "ON CONFLICT (install_id, patient_id) DO UPDATE SET mime_type = excluded.mime_type, size_bytes = excluded.size_bytes, "
+        "updated_at = excluded.updated_at",
+        (install_id, patient_id, mime, len(data), now_iso()),
+    )
+
+
+def patient_photo(install_id: int, patient_id: str) -> tuple[Path, str]:
+    row = _one("SELECT mime_type FROM customer_patient_photos WHERE install_id = ? AND patient_id = ?", (install_id, patient_id))
+    path = _patient_photo_path(install_id, patient_id)
+    if not row or not path.exists():
+        raise NotFound("No photo for this patient")
+    return path, row["mime_type"]
+
+
+def delete_patient_photo(install_id: int, patient_id: str) -> None:
+    """Idempotent."""
+    conn().execute("DELETE FROM customer_patient_photos WHERE install_id = ? AND patient_id = ?", (install_id, patient_id))
+    _patient_photo_path(install_id, patient_id).unlink(missing_ok=True)
+
+
+def attach_patient_photo(case_id: int, install_id: int, patient_id: str) -> bool:
+    """Copy the patient's profile photo onto the SOS, so the responder can recognise them. False if there is none.
+    A copy, not a link: deleting or changing the profile photo later doesn't change what the case shows."""
+    try:
+        path, mime = patient_photo(install_id, patient_id)
+    except NotFound:
+        return False
+    data = path.read_bytes()
+    target = _case_photo_dir(case_id) / "patient.img"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+    conn().execute(
+        "INSERT INTO case_patient_photos (case_id, mime_type, size_bytes, at) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT (case_id) DO UPDATE SET mime_type = excluded.mime_type, size_bytes = excluded.size_bytes, at = excluded.at",
+        (case_id, mime, len(data), now_iso()),
+    )
+    return True
+
+
+def case_patient_photo(case_id: int) -> tuple[Path, str]:
+    row = _one("SELECT mime_type FROM case_patient_photos WHERE case_id = ?", (case_id,))
+    path = _case_photo_dir(case_id) / "patient.img"
+    if not row or not path.exists():
+        raise NotFound("This case has no patient photo")
+    return path, row["mime_type"]
 
 
 # ---------------------------------------------------------------- consent
@@ -112,7 +196,8 @@ def delete_account(install_id: int) -> None:
     working (the app registers again as a new install). SOS cases stay: they are the control room's operational
     record. Safe to call again."""
     with _tx():
-        for table in ("customer_items", "customer_consent", "customer_records", "customer_notifications", "customer_devices", "customer_accounts"):
+        for table in ("customer_items", "customer_consent", "customer_records", "customer_notifications", "customer_devices",
+                      "customer_patient_photos", "customer_accounts"):
             conn().execute(f"DELETE FROM {table} WHERE install_id = ?", (install_id,))
         # Bookings are business records: keep the booking, remove the personal details on it.
         conn().execute(
@@ -124,6 +209,7 @@ def delete_account(install_id: int) -> None:
         )
         conn().execute("UPDATE users SET active = 0 WHERE id = ? AND role = 'USER_APP'", (install_id,))
     shutil.rmtree(_install_dir(install_id), ignore_errors=True)
+    shutil.rmtree(_patients_dir(install_id), ignore_errors=True)
 
 
 # ---------------------------------------------------------------- medical records

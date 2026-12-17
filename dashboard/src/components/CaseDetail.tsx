@@ -854,16 +854,23 @@ function metresBetween(lat1: number, lng1: number, lat2: number, lng2: number): 
   return 2 * r * Math.asin(Math.sqrt(a));
 }
 
-/** What the customer app sent after the SOS: the caller's live position and photos. */
+/** What the customer app sent: the patient's profile photo, the caller's live position and photos. */
 function CallerAppSection({ c, now, clinical }: { c: Case; now: number; clinical: boolean }) {
   const photos = clinical ? c.caller_photos ?? [] : [];
+  const patientPhoto = clinical ? c.patient_photo ?? null : null;
   const located = c.caller_lat != null && c.caller_lng != null && c.caller_located_at;
-  if (!located && !photos.length) return null;
+  if (!located && !photos.length && !patientPhoto) return null;
   const moved = located ? Math.round(metresBetween(c.lat, c.lng, c.caller_lat!, c.caller_lng!)) : 0;
   const ageMin = located ? Math.floor((now - Date.parse(c.caller_located_at!)) / 60000) : 0;
   return (
     <section>
       <h3>From the caller's app</h3>
+      {patientPhoto && (
+        <div className="small">
+          Patient (from their family profile, to recognise them)
+          <div className="caller-photos"><CallerPhoto caseId={c.id} path={`/cases/${c.id}/patient-photo`} at={patientPhoto.at} /></div>
+        </div>
+      )}
       {located && (
         <div className="small">
           Live position{" "}
@@ -876,24 +883,24 @@ function CallerAppSection({ c, now, clinical }: { c: Case; now: number; clinical
       )}
       {photos.length > 0 && (
         <div className="caller-photos">
-          {photos.map((p) => <CallerPhoto key={p.id} caseId={c.id} photoId={p.id} at={p.at} />)}
+          {photos.map((p) => <CallerPhoto key={p.id} caseId={c.id} path={`/cases/${c.id}/photos/${p.id}`} at={p.at} />)}
         </div>
       )}
     </section>
   );
 }
 
-function CallerPhoto({ caseId, photoId, at }: { caseId: number; photoId: number; at: string }) {
+function CallerPhoto({ caseId, path, at }: { caseId: number; path: string; at: string }) {
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let made: string | null = null;
     let live = true;
-    blobUrl(`/cases/${caseId}/photos/${photoId}`)
+    blobUrl(path)
       .then((u) => { made = u; if (live) setUrl(u); else URL.revokeObjectURL(u); })
       .catch(() => live && setFailed(true));
     return () => { live = false; if (made) URL.revokeObjectURL(made); };
-  }, [caseId, photoId]);
+  }, [caseId, path]);
   if (failed) return <span className="muted small">Photo unavailable</span>;
   if (!url) return <span className="muted small">Loading photo…</span>;
   return (

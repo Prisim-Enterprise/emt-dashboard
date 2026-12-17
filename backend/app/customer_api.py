@@ -136,6 +136,25 @@ for _kind, _plural in _PATHS.items():
     _item_routes(_kind, _plural)
 
 
+@router.put(f"{P}/me/patients/{{patient_id}}/photo")
+async def put_patient_photo(patient_id: str, photo: UploadFile = File(...), user: User = Depends(install)):
+    """A family member's photo (JPG or PNG, 1 MB), so a responder can recognise the patient. Create or replace."""
+    cus.put_patient_photo(user.id, _id(patient_id), await photo.read(cus.MAX_PATIENT_PHOTO_BYTES + 1))
+    return {}
+
+
+@router.get(f"{P}/me/patients/{{patient_id}}/photo")
+async def get_patient_photo(patient_id: str, user: User = Depends(install)):
+    path, mime = cus.patient_photo(user.id, _id(patient_id))
+    return FileResponse(path, media_type=mime, headers={"Cache-Control": "private, no-store"})
+
+
+@router.delete(f"{P}/me/patients/{{patient_id}}/photo")
+async def delete_patient_photo(patient_id: str, user: User = Depends(install)):
+    cus.delete_patient_photo(user.id, _id(patient_id))
+    return {}
+
+
 # ---------------------------------------------------------------- medical records
 
 @router.get(f"{P}/records")

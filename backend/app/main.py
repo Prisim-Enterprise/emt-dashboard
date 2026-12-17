@@ -185,6 +185,8 @@ class SOSIn(BaseModel):
     priority: Priority | None = None
     emergency_type: EmergencyType | None = None  # optional; when sent (and no priority), the rules set the starting priority
     patient: PatientIn | None = None
+    # Customer app: the id of the family member in the app's profile. Their profile photo is copied onto the case.
+    patient_ref: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class RegisterIn(BaseModel):
@@ -416,9 +418,10 @@ async def create_case(body: SOSIn, user: User = Depends(require("cases.create", 
     if not user.can("cases.create_call") and (body.source != "APP" or body.priority is not None):
         raise HTTPException(403, "Your role may only create app SOS cases, without a priority")
     data = body.model_dump()
+    data.pop("patient_ref")
     data["patient"] = body.patient.model_dump(exclude_unset=True) if body.patient else None
     if user.role == Role.USER_APP and svc.is_install(user.id):
-        return await _app_install_sos(data, user)
+        return await _app_install_sos(data, user, body.patient_ref)
     created = await push_case(svc.create_case(data, user.actor))
     await escalation.tick()  # a critical SOS alerts at once, not at the next pass
     if user.role == Role.USER_APP:  # the shared dev account: the customer screen needs only a few fields (see services.customer_view)
@@ -426,9 +429,11 @@ async def create_case(body: SOSIn, user: User = Depends(require("cases.create", 
     return created
 
 
-async def _app_install_sos(data: dict, user: User):
+async def _app_install_sos(data: dict, user: User, patient_ref: str | None = None):
     """An SOS from a registered install: one open SOS at a time (a further one joins it), a per-hour limit that flags, never drops."""
     result = svc.app_sos(data, user.id, user.actor)
+    if patient_ref and not result["attached"] and customer.attach_patient_photo(result["case"]["id"], user.id, patient_ref):
+        result["case"] = svc.get_case(result["case"]["id"])
     case = await push_case(result["case"])
     if result["flag"]:
         await escalation.publish(escalation.Changes(alerts=[("created", result["flag"])]))
@@ -711,6 +716,17 @@ async def case_photo(case_id: int, photo_id: int, user: User = Depends(require("
     path, mime = customer.case_photo(case_id, photo_id)
     if not path.exists():
         raise HTTPException(404, "The photo file is missing")
+    return FileResponse(path, media_type=mime, headers={"Cache-Control": "private, no-store"})
+
+
+@app.get("/api/cases/{case_id}/patient-photo")
+async def case_patient_photo(case_id: int, user: User = Depends(require("cases.view", "cases.view_scoped"))):
+    """The patient's photo from the caller's family profile, copied when the SOS was raised. Health data: staff with
+    clinical view, and the responder or hospital on the case."""
+    case = svc.get_case(case_id, include_events=False)
+    if not auth.can_view_case(user, case) or not auth.clinical_view(user, case):
+        raise HTTPException(403, "Your role is not allowed to see this case's photos")
+    path, mime = customer.case_patient_photo(case_id)
     return FileResponse(path, media_type=mime, headers={"Cache-Control": "private, no-store"})
 
 
