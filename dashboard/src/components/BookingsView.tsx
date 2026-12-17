@@ -50,6 +50,7 @@ const slotText = (b: Booking) =>
   `${istTime(b.slot.start)} – ${new Date(b.slot.end).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false })}`;
 
 export function BookingsView({ user, refresh }: { user: Me; refresh: number }) {
+  const [showServices, setShowServices] = useState(false);
   const [scope, setScope] = useState<"upcoming" | "all">("upcoming");
   const [day, setDay] = useState("");
   const [kind, setKind] = useState("");
@@ -75,7 +76,9 @@ export function BookingsView({ user, refresh }: { user: Me; refresh: number }) {
         <div className="page-head">
           <h2>Bookings</h2>
           <span className="muted small">Home visits, ambulances and funeral services booked in the customer app. Times are India time. Updates live.</span>
+          <button onClick={() => setShowServices(!showServices)}>{showServices ? "Hide services and prices" : "Services and prices"}</button>
         </div>
+        {showServices && <ServicesPanel canManage={can(user, "services.manage")} />}
         <div className="toolbar">
           <select value={scope} onChange={(e) => setScope(e.target.value as "upcoming" | "all")} aria-label="Which bookings">
             <option value="upcoming">Upcoming</option>
@@ -211,5 +214,92 @@ function BookingPanel({ id, refresh, canManage, onClose }: { id: string; refresh
         ))}
       </ul>
     </aside>
+  );
+}
+
+/** A bookable service (GET /api/services): the same list the customer app shows. */
+interface Service {
+  option: string;
+  category: string;
+  priceInr: number;
+  priceUnit: "visit" | "day";
+  durationMinutes: number;
+  active: boolean;
+  updatedAt: string | null;
+}
+
+function ServicesPanel({ canManage }: { canManage: boolean }) {
+  const [list, setList] = useState<Service[] | null>(null);
+  const [prices, setPrices] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    http.get<Service[]>("/services").then(setList).catch((e: Error) => setError(e.message));
+  }, []);
+
+  const save = async (s: Service, body: { priceInr?: number; active?: boolean }, confirmText: string) => {
+    if (!window.confirm(confirmText)) return;
+    setBusy(s.option);
+    try {
+      const updated = await http.put<Service>(`/services/${s.option}`, body);
+      setList((l) => (l ?? []).map((x) => (x.option === s.option ? updated : x)));
+      setPrices((p) => { const { [s.option]: _, ...rest } = p; return rest; });
+      setError(null);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="card">
+      <h3>Services and prices</h3>
+      <p className="muted small">
+        What the customer app offers. A new price applies to new bookings at once; bookings already made keep their price.
+        A paused service is hidden in the app and can't be booked; its existing bookings stay. Prices are in whole rupees, tax included.
+      </p>
+      {error && <div className="login-msg error">{error}</div>}
+      <table className="table">
+        <thead><tr><th>Service</th><th>Type</th><th>Price (₹)</th><th>Status</th><th>Changed</th></tr></thead>
+        <tbody>
+          {(list ?? []).map((s) => {
+            const draft = prices[s.option] ?? String(s.priceInr);
+            const value = Number(draft);
+            const changed = draft !== String(s.priceInr);
+            const valid = Number.isInteger(value) && value > 0 && value <= 100000;
+            return (
+              <tr key={s.option}>
+                <td>{SERVICE[s.option] ?? s.option}<div className="muted small">{s.durationMinutes >= 1440 ? "per day" : `${s.durationMinutes} min`}</div></td>
+                <td>{KIND[s.category] ?? s.category}</td>
+                <td className="nowrap">
+                  {canManage ? (
+                    <form onSubmit={(e) => { e.preventDefault(); if (changed && valid) save(s, { priceInr: value }, `Change ${SERVICE[s.option] ?? s.option} from ₹${s.priceInr} to ₹${value}${s.priceUnit === "day" ? " per day" : ""}?`); }}>
+                      <input type="number" min={1} max={100000} step={1} value={draft} aria-label={`Price of ${SERVICE[s.option] ?? s.option}`} style={{ width: 90 }}
+                        onChange={(e) => setPrices({ ...prices, [s.option]: e.target.value })} />
+                      {changed && <button type="submit" disabled={busy === s.option || !valid}>Save</button>}
+                    </form>
+                  ) : <>₹{s.priceInr}{s.priceUnit === "day" ? " / day" : ""}</>}
+                </td>
+                <td>
+                  <span className={`pill ${s.active ? "on" : "off"}`}>{s.active ? "Bookable" : "Paused"}</span>
+                  {canManage && (
+                    <button className="link" disabled={busy === s.option}
+                      onClick={() => save(s, { active: !s.active }, s.active
+                        ? `Pause ${SERVICE[s.option] ?? s.option}? Customers can't book it until you resume it.`
+                        : `Resume ${SERVICE[s.option] ?? s.option}? Customers can book it again.`)}>
+                      {s.active ? "Pause" : "Resume"}
+                    </button>
+                  )}
+                </td>
+                <td className="small muted">{s.updatedAt ? istTime(s.updatedAt) : "–"}</td>
+              </tr>
+            );
+          })}
+          {!list && !error && <tr><td colSpan={5} className="muted">Loading…</td></tr>}
+        </tbody>
+      </table>
+    </div>
   );
 }

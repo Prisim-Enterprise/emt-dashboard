@@ -328,10 +328,36 @@ def _catalog(option: str) -> tuple[str, int, int, int, int]:
     return found
 
 
-def slots(option: str, day: str) -> list[dict]:
+def _service_out(option: str, row: dict | None) -> dict:
+    kind, price, *_ = config.SERVICE_CATALOG[option]
+    return {
+        "option": option, "category": kind,
+        "priceInr": row["price_inr"] if row else price,
+        "priceUnit": "day" if option in config.SERVICE_PER_DAY else "visit",
+        "durationMinutes": config.SERVICE_DURATION_MIN.get(option, 60),
+        "active": bool(row["active"]) if row else True,
+        "updatedAt": row["updated_at"] if row else None,
+    }
+
+
+def list_services() -> list[dict]:
+    """Every bookable service with its current price, paused ones too, in display order (GET /services)."""
+    rows = {r["option"]: r for r in _all("SELECT * FROM service_prices")}
+    return [_service_out(option, rows.get(option)) for option in config.SERVICE_CATALOG]
+
+
+def service(option: str) -> dict:
+    _catalog(option)
+    return _service_out(option, _one("SELECT * FROM service_prices WHERE option = ?", (option,)))
+
+
+def slots(option: str, day: str, *, for_existing: bool = False) -> list[dict]:
     """Free slots on that day in India: fixed windows from the catalog, starting at least an hour from now, within a week.
-    There is no capacity limit yet (staff are assigned from the dashboard after booking)."""
+    There is no capacity limit yet (staff are assigned from the dashboard after booking). A paused service has no free
+    slots for new bookings; an existing booking (for_existing) can still be moved."""
     _, _, step, first, last = _catalog(option)
+    if not for_existing and not service(option)["active"]:
+        return []
     try:
         d = date.fromisoformat(day)
     except ValueError:
@@ -348,11 +374,11 @@ def slots(option: str, day: str) -> list[dict]:
     return out
 
 
-def _check_slot(option: str, slot: dict) -> tuple[str, str]:
+def _check_slot(option: str, slot: dict, *, for_existing: bool = False) -> tuple[str, str]:
     start = parse_moment(slot.get("start"))
     end = parse_moment(slot.get("end"))
     wanted = {"start": _iso(start), "end": _iso(end)}
-    if wanted not in slots(option, start.astimezone(IST).date().isoformat()):
+    if wanted not in slots(option, start.astimezone(IST).date().isoformat(), for_existing=for_existing):
         raise Conflict("This time slot is no longer available. Please pick another one.")
     return wanted["start"], wanted["end"]
 
@@ -405,7 +431,13 @@ def _when(start: str) -> str:
 
 def create_booking(install_id: int, draft: dict, actor: str = "customer") -> dict:
     option = draft.get("option")
-    kind, price, *_ = _catalog(option)
+    current = service(option)
+    if not current["active"]:
+        raise Conflict("This service can't be booked right now. Please choose another one or call us.")
+    price = current["priceInr"]
+    expected = draft.get("expectedPriceInr")
+    if expected is not None and expected != price:
+        raise Conflict(f"The price of this service has changed to Rs {price}. Please check and book again.")
     patient_name = (draft.get("patientName") or "").strip()
     if not patient_name or len(patient_name) > 120:
         raise BadRequest("patientName is needed")
@@ -447,7 +479,7 @@ def _changeable(b: dict) -> None:
 def reschedule_booking(install_id: int, booking_id: str, slot: dict, actor: str = "customer") -> dict:
     b = _booking(install_id, booking_id)
     _changeable(b)
-    start, end = _check_slot(b["option"], slot or {})
+    start, end = _check_slot(b["option"], slot or {}, for_existing=True)
     with _tx():
         conn().execute("UPDATE bookings SET slot_start = ?, slot_end = ? WHERE id = ?", (start, end, booking_id))
         _log(booking_id, "RESCHEDULED", actor, f"{_when(b['slot_start'])} to {_when(start)} IST")

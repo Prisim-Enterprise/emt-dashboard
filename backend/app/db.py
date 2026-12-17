@@ -239,6 +239,14 @@ CREATE TABLE IF NOT EXISTS case_duplicate_links (
 );
 
 -- Editable rules, seeded from config.py. One SLA row per priority.
+-- Current price and on/off of each bookable service (codes in config.SERVICE_CATALOG). Seeded from config; staff edit
+-- it in the dashboard. A booking copies the price when it is made, so a later change never touches it.
+CREATE TABLE IF NOT EXISTS service_prices (
+    option TEXT PRIMARY KEY,
+    price_inr INTEGER NOT NULL CHECK (price_inr > 0),
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    updated_at TEXT
+);
 CREATE TABLE IF NOT EXISTS sla_rules (
     priority TEXT PRIMARY KEY CHECK (priority IN ('CRITICAL', 'HIGH', 'NORMAL')),
     assign_min REAL NOT NULL CHECK (assign_min > 0),
@@ -628,7 +636,7 @@ def reset_db() -> None:
         "DROP TABLE IF EXISTS cases; DROP TABLE IF EXISTS doctors; DROP TABLE IF EXISTS hospital_specialties;"
         "DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS specialties; DROP TABLE IF EXISTS ambulance_partners;"
         "DROP TABLE IF EXISTS wards; DROP TABLE IF EXISTS areas; DROP TABLE IF EXISTS divisions;"
-        "DROP TABLE IF EXISTS sla_rules; DROP TABLE IF EXISTS priority_rules; DROP TABLE IF EXISTS settings; DROP TABLE IF EXISTS alert_settings;"
+        "DROP TABLE IF EXISTS sla_rules; DROP TABLE IF EXISTS priority_rules; DROP TABLE IF EXISTS settings; DROP TABLE IF EXISTS alert_settings; DROP TABLE IF EXISTS service_prices;"
         "DROP TABLE IF EXISTS config_audit;"
     )
     c.execute("PRAGMA foreign_keys = ON")
@@ -768,6 +776,8 @@ def seed_rules(c: sqlite3.Connection) -> None:
         ("shift1_start_hour", 6), ("shift2_start_hour", 14), ("shift3_start_hour", 22),  # report shifts, IST hours (placeholder: 06-14, 14-22, 22-06)
     ):
         c.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (key, value))
+    for option, (_, price, *_) in config.SERVICE_CATALOG.items():
+        c.execute("INSERT OR IGNORE INTO service_prices (option, price_inr, active) VALUES (?, ?, 1)", (option, price))
     for alert_type, roles in ALERT_DEFAULTS.items():
         c.execute(
             "INSERT OR IGNORE INTO alert_settings (alert_type, enabled, roles, escalate_after_minutes, escalate_to_roles) "

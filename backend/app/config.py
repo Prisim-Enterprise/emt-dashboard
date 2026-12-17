@@ -77,8 +77,10 @@ UPLOAD_DIR = Path(os.environ.get("EMT_UPLOAD_DIR", Path(__file__).resolve().pare
 MAX_RECORD_BYTES = 10 * 1024 * 1024
 MAX_EMERGENCY_CONTACTS = 5
 
-# Bookable services: code -> (kind, price in rupees, slot length in hours, first hour, last hour) in India time.
-# PLACEHOLDER prices copied from the customer app until operations confirms the catalog (GET /services comes later).
+# Bookable services: code -> (kind, starting price in rupees, slot length in hours, first hour, last hour) in India time.
+# The list order is the display order. The price here only seeds the service_prices table: after that staff change
+# prices and pause services in the dashboard (Bookings, Services and prices). PLACEHOLDER prices from the customer app
+# until operations confirms the catalog.
 SERVICE_CATALOG: dict[str, tuple[str, int, int, int, int]] = {
     "generalPhysician": ("doctorVisit", 799, 2, 8, 20),
     "doctorFollowUp": ("doctorVisit", 599, 2, 8, 20),
@@ -95,6 +97,14 @@ SERVICE_CATALOG: dict[str, tuple[str, int, int, int, int]] = {
     "hearseVan": ("deceasedCare", 2499, 1, 0, 24),
     "freezerBox": ("deceasedCare", 2999, 1, 0, 24),
 }
+# Length of one visit in minutes (GET /services), and services charged per day instead of per visit.
+SERVICE_DURATION_MIN = {
+    "generalPhysician": 45, "doctorFollowUp": 30, "injection": 45, "woundDressing": 30, "elderCare": 240, "firstAid": 30,
+    "sampleCollection": 20, "vitalsCheck": 20, "basicAmbulance": 60, "advancedAmbulance": 60, "dischargeDrop": 60,
+    "neonatalAmbulance": 60, "hearseVan": 60, "freezerBox": 1440,
+}
+SERVICE_PER_DAY = {"freezerBox"}
+MAX_SERVICE_PRICE_INR = 100_000
 BOOKING_MIN_LEAD_MIN = 60        # a slot must start at least this long from now
 BOOKING_DAYS_AHEAD = 7
 BOOKING_CHANGE_CUTOFF_MIN = 120  # no cancel or reschedule this close to the start (the app says: call support)

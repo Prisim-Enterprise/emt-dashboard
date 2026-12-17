@@ -199,6 +199,7 @@ class BookingIn(BaseModel):
     paymentMode: Literal["payNow", "payLater"]
     notes: str | None = Field(default=None, max_length=1000)
     contactPhone: str | None = Field(default=None, max_length=20)  # the signed-in number, for staff to call before the visit
+    expectedPriceInr: int | None = Field(default=None, ge=0)  # the price the customer saw; 409 if the catalog changed since
 
 
 class RescheduleIn(BaseModel):
@@ -210,6 +211,12 @@ class PaymentIn(BaseModel):
     razorpay_order_id: str = Field(max_length=80)
     razorpay_signature: str | None = Field(default=None, max_length=200)
     method: str | None = Field(default=None, max_length=40)
+
+
+@router.get(f"{P}/services")
+async def services(_: User = Depends(install)):
+    """Every bookable service with its current price, paused ones too (active: false). The app hides paused ones."""
+    return {"data": cus.list_services()}
 
 
 @router.get(f"{P}/bookings/slots")

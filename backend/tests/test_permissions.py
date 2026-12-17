@@ -116,6 +116,10 @@ ROWS = [
     Row("PUT /app/v1/me/patients/{id}", "NEW", "PUT", lambda x: "/api/app/v1/me/patients/p1",
         {"name": "Demo", "relation": "self"}, {R.USER_APP}),
     Row("GET /app/v1/bookings", "NEW", "GET", lambda x: "/api/app/v1/bookings", None, {R.USER_APP}),
+    Row("GET /app/v1/services", "NEW", "GET", lambda x: "/api/app/v1/services", None, {R.USER_APP}),
+    Row("GET /services (staff)", "NEW", "GET", lambda x: "/api/services", None, {R.ADMIN, R.DISPATCH, R.OPERATIONS}),
+    Row("PUT /services/{option}", "NEW", "PUT", lambda x: "/api/services/injection", {"priceInr": 450},
+        {R.ADMIN, R.OPERATIONS}),
     Row("GET /app/v1/records", "NEW", "GET", lambda x: "/api/app/v1/records", None, {R.USER_APP}),
     Row("GET /app/v1/notifications", "NEW", "GET", lambda x: "/api/app/v1/notifications", None, {R.USER_APP}),
     # ---- master data, rules, users (roadmap item 2)

@@ -496,6 +496,36 @@ def list_partners(include_inactive: bool) -> list[dict]:
     return list_table("ambulance_partners", "name", include_inactive)
 
 
+# ---------------------------------------------------------------- service prices (customer bookings)
+
+def set_service(option: str, changes: dict, actor: str) -> dict:
+    """Change a bookable service's price (whole rupees) and/or pause it. Existing bookings keep their price.
+    One transaction with its config_audit row."""
+    if option not in config.SERVICE_CATALOG:
+        raise NotFound(f"No service {option}")
+    price = changes.get("price_inr")
+    if price is not None and not 0 < price <= config.MAX_SERVICE_PRICE_INR:
+        raise BadRequest(f"The price must be between 1 and {config.MAX_SERVICE_PRICE_INR} rupees")
+    before = _one("SELECT * FROM service_prices WHERE option = ?", (option,))
+    with _tx():
+        if not before:
+            conn().execute(
+                "INSERT INTO service_prices (option, price_inr, active) VALUES (?, ?, 1)", (option, config.SERVICE_CATALOG[option][1])
+            )
+            before = _one("SELECT * FROM service_prices WHERE option = ?", (option,))
+        new_price = before["price_inr"] if price is None else price
+        new_active = before["active"] if changes.get("active") is None else (1 if changes["active"] else 0)
+        if (new_price, new_active) != (before["price_inr"], before["active"]):
+            conn().execute(
+                "UPDATE service_prices SET price_inr = ?, active = ?, updated_at = ? WHERE option = ?",
+                (new_price, new_active, now_iso(), option),
+            )
+        after = _one("SELECT * FROM service_prices WHERE option = ?", (option,))
+        if after != before:
+            audit(actor, "service", option, "update", before, after)
+    return after
+
+
 # ---------------------------------------------------------------- rules and alert settings
 
 def set_sla_rule(priority: str, assign_min: float, on_scene_min: float, actor: str) -> dict:
