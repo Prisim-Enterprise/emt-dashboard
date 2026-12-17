@@ -672,6 +672,9 @@ def migrate(c: sqlite3.Connection) -> None:
             ("patient_allergies", "TEXT"), ("patient_phone", "TEXT"), ("emergency_type", "TEXT"), ("auto_priority", "TEXT"),
         ):
             _add_column(c, "cases", col, decl)
+        # Who is on each vehicle and how the caller reaches them (shared with the caller while the vehicle is coming).
+        _add_column(c, "responders", "crew_name", "TEXT")
+        _add_column(c, "responders", "contact_phone", "TEXT")
         # The caller's live position from the customer app, until someone is on scene.
         for col, decl in (("caller_lat", "REAL"), ("caller_lng", "REAL"), ("caller_accuracy_m", "REAL"), ("caller_located_at", "TEXT")):
             _add_column(c, "cases", col, decl)
@@ -796,6 +799,8 @@ def _seed(c: sqlite3.Connection) -> None:
                 partner_id if partner else None,
             ),
         )
+    # Demo crew and a clearly fake number on every vehicle (real ones are entered on the Fleet page).
+    c.execute("UPDATE responders SET crew_name = 'Demo crew ' || code, contact_phone = ?", (DEMO_PHONE,))
     c.execute("COMMIT")
 
 

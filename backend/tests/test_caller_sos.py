@@ -108,3 +108,35 @@ def test_caller_photos_are_checked_capped_and_only_for_clinical_staff():
     assert "caller_photos" not in staff_case(c, cid, "auditor")
     assert c.get(url, headers=h).status_code == 403  # the app sends photos; it never reads them back
     assert c.get(f"/api/cases/{cid}/photos/99999", headers=H(c, "asha")).status_code == 404
+
+
+# ---------------------------------------------------------------- who is coming
+
+def test_caller_sees_the_crew_and_position_while_help_is_coming_and_only_the_code_after():
+    c = fresh_client()
+    h = install(c)
+    cid = app_sos(c, h)
+    advance(c, cid, "BIKE_EN_ROUTE")
+    bike = c.get(f"/api/cases/{cid}", headers=h).json()["bike"]
+    assert bike["crew_name"].startswith("Demo crew ") and bike["contact_phone"] and bike["eta_min"] is not None
+    assert bike["lat"] is not None and bike["lng"] is not None
+
+    on_scene = c.post(f"/api/cases/{cid}/transition", json={"to": "BIKE_ON_SCENE"}, headers=H(c, "asha"))
+    assert on_scene.status_code == 200  # arrived: still the crew to talk to, but no position or ETA
+    bike = c.get(f"/api/cases/{cid}", headers=h).json()["bike"]
+    assert bike["crew_name"] and (bike["lat"], bike["lng"], bike["eta_min"]) == (None, None, None)
+
+    c.post(f"/api/cases/{cid}/transition", json={"to": "CLOSED_NO_TRANSPORT"}, headers=H(c, "asha"))
+    assert c.get(f"/api/cases/{cid}", headers=h).json()["bike"] == {"code": bike["code"], "eta_min": None}
+
+
+def test_the_admin_sets_the_crew_name_and_contact_number_on_a_vehicle():
+    c = fresh_client()
+    admin = H(c, "admin")
+    rid = next(r["id"] for r in c.get("/api/responders", headers=admin).json() if r["code"] == "B-JAY-1")
+    r = c.patch(f"/api/admin/responders/{rid}", json={"crew_name": "  Demo Rider  ", "contact_phone": "9000000002"}, headers=admin)
+    assert r.status_code == 200, r.text
+    got = next(x for x in c.get("/api/responders", headers=admin).json() if x["id"] == rid)
+    assert (got["crew_name"], got["contact_phone"]) == ("Demo Rider", "9000000002")
+    assert c.patch(f"/api/admin/responders/{rid}", json={"contact_phone": "call me"}, headers=admin).status_code == 422
+    assert c.patch(f"/api/admin/responders/{rid}", json={"contact_phone": None}, headers=admin).status_code == 200

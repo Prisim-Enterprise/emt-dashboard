@@ -565,7 +565,9 @@ Nothing is replayed after a reconnect, so call `GET /api/cases` once when the fe
 
 * Any case another install, a call-taker or a dispatcher created, in any call or on the live feed.
 * Caller or patient details of any case (including its own: it sent them, the API never returns them), clinical data, vitals, the case history or timeline, chat, internal notes.
-* A responder's phone number, its position, or which hospital the patient is going to. It sees a bike or ambulance `code` and an ETA, nothing else.
+* Which hospital the patient is going to, or anything about a responder beyond the vehicle on its own case. While its case is open, each assigned
+  vehicle (`bike`, `ambulance`) carries `code`, `eta_min`, `crew_name`, `contact_phone` and `registration_no`, plus `lat` and `lng` until that vehicle
+  has arrived (then `null`). Once the case is over only `code` and `eta_min` (null) remain.
 * Priorities set by others beyond the case's own `priority` field, SLA figures, alerts, other cases' duplicates, reports, the audit log, master data, other installs.
 
 ### 1.7 Customer data beyond the SOS (`/api/app/v1`)

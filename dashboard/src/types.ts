@@ -174,6 +174,8 @@ export interface Responder {
   // fleet details (admin)
   active: number;
   registration_no: string | null;
+  crew_name?: string | null;
+  contact_phone?: string | null;
   ambulance_level: "BLS" | "ALS" | null;
   operator: "OWN" | "PARTNER";
   partner_id: number | null;

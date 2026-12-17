@@ -405,7 +405,11 @@ def _responder_prepare(v: dict, current: dict | None) -> dict:
                 raise BadRequest("Only partner-operated ambulances have a partner_id")
             v = {**v, "operator": "OWN", "partner_id": None}
     reg = (v.get("registration_no") or "").strip().upper() or None
-    return {**v, "registration_no": reg}
+    out = {**v, "registration_no": reg}
+    for key in ("crew_name", "contact_phone"):
+        if key in out:
+            out[key] = (out[key] or "").strip() or None
+    return out
 
 
 def _responder_deactivate(row: dict) -> list[str]:
@@ -423,7 +427,8 @@ def _responder_activate(row: dict) -> None:
 
 RESPONDER = Spec(
     "responder", "responders", "responder",
-    ("code", "type", "area_id", "lat", "lng", "status", "last_seen", "registration_no", "ambulance_level", "operator", "partner_id"),
+    ("code", "type", "area_id", "lat", "lng", "status", "last_seen", "registration_no", "ambulance_level", "operator", "partner_id",
+     "crew_name", "contact_phone"),
     prepare=_responder_prepare, can_deactivate=_responder_deactivate, can_activate=_responder_activate,
 )
 

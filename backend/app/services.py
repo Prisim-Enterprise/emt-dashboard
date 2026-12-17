@@ -1406,17 +1406,24 @@ def app_sos(data: dict, user_id: int, actor: str) -> dict:
 
 
 def customer_view(case: dict) -> dict:
-    """The only case data the customer app gets: code, status, priority, created time and the assigned bike/ambulance
-    (code and ETA only). No caller or patient data, no responder phone, no other cases, no clinical or hospital detail."""
+    """The only case data the customer app gets: code, status, priority, created time and the assigned bike/ambulance.
+    While the case is open the caller also gets the vehicle's crew name, contact number and registration, and its position
+    until it arrives (decided 15 Dec 2026, so the caller can call and watch help coming). After the case ends: the code only.
+    No caller or patient data, no other cases, no clinical or hospital detail."""
     def vehicle(rid: int | None, kind: str) -> dict | None:
         if not rid:
             return None
-        r = _one("SELECT code, lat, lng FROM responders WHERE id = ?", (rid,))
+        r = _one("SELECT code, lat, lng, crew_name, contact_phone, registration_no FROM responders WHERE id = ?", (rid,))
         if not r:
             return None
         arrived = case["status"] in ("BIKE_ON_SCENE", "AMBULANCE_REQUESTED", "AMBULANCE_ASSIGNED", "AMBULANCE_EN_ROUTE", "PATIENT_PICKED_UP", "AT_HOSPITAL", "HANDED_OVER") if kind == "BIKE" else case["status"] in ("PATIENT_PICKED_UP", "AT_HOSPITAL", "HANDED_OVER")
-        eta = None if arrived or not case["is_active"] else eta_minutes(haversine_km(case["lat"], case["lng"], r["lat"], r["lng"]), kind)
-        return {"code": r["code"], "eta_min": eta}
+        coming = case["is_active"] and not arrived
+        eta = eta_minutes(haversine_km(case["lat"], case["lng"], r["lat"], r["lng"]), kind) if coming else None
+        out = {"code": r["code"], "eta_min": eta}
+        if case["is_active"]:
+            out.update(crew_name=r["crew_name"], contact_phone=r["contact_phone"], registration_no=r["registration_no"])
+            out.update(lat=r["lat"] if coming else None, lng=r["lng"] if coming else None)
+        return out
 
     return {
         "id": case["id"], "code": case["code"], "status": case["status"], "priority": case["priority"], "created_at": case["created_at"],
