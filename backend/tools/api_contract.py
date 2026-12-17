@@ -561,6 +561,26 @@ Nothing is replayed after a reconnect, so call `GET /api/cases` once when the fe
 * A responder's phone number, its position, or which hospital the patient is going to. It sees a bike or ambulance `code` and an ETA, nothing else.
 * Priorities set by others beyond the case's own `priority` field, SLA figures, alerts, other cases' duplicates, reports, the audit log, master data, other installs.
 
+### 1.7 Customer data beyond the SOS (`/api/app/v1`)
+
+Profile, consent, "Delete my data", medical records, bookings, payments, notifications and push devices. These follow the customer app's own
+contract (EMT USER APP repo, `docs/API_CONTRACT.md` sections 2, 3, 5, 6 and 7) path for path, so the app's `API_BASE_URL` is `<dashboard>/api/app/v1`.
+Same install token as above. Only `USER_APP` accounts may call them (staff get `403`), and each install sees only its own data. Field names are camelCase,
+times are UTC with a zone (a time without one is refused), lists are `{{ "data": [...] }}`, and errors carry `message` (shown to the user) next to `detail`.
+Tests: `backend/tests/test_customer_app.py`.
+
+| Area | Endpoints (all under `/api/app/v1`) |
+|---|---|
+| Account | `DELETE /me` erases the install's profile, consent, records, inbox and devices, removes personal details from its bookings, and switches the install off (its token stops working). SOS cases stay. `GET`, `PUT` and `DELETE /me/consent`; every change is kept in a consent log |
+| Profile | `GET /me/patients`, `PUT /me/patients/{{id}}`, `DELETE /me/patients/{{id}}`; the same for `/me/emergency-contacts` (at most 5, 10-digit mobiles) and `/me/addresses`. Ids come from the phone; `PUT` is create-or-replace and `DELETE` succeeds if already gone |
+| Records | `GET /records`; `POST /records` (multipart `id, patientId, type, title, documentDate, notes, file`; create-or-return by id; JPG, PNG or PDF checked by content; 10 MB); `GET /records/{{id}}/file`; `PATCH /records/{{id}}` (sharing consent, logged, or an edit); `DELETE /records/{{id}}` |
+| Bookings | `GET /bookings/slots?option=&date=` (the day in IST; fixed windows, at least an hour ahead, a week at most), `POST /bookings` (price set by the server), `GET /bookings`, `PATCH /bookings/{{id}}` (reschedule), `POST /bookings/{{id}}/cancel` (no change within 2 hours of the start: `409`), `POST /bookings/{{id}}/payment/order`, `POST /bookings/{{id}}/payment/verify` |
+| Inbox | `GET /notifications` (newest first; booking and payment events add entries), `POST /notifications/{{id}}/read`, `POST /notifications/read-all` |
+| Push | `POST /me/devices` (upsert), `DELETE /me/devices/{{token}}` |
+
+Not yet: real prices (placeholders in `config.SERVICE_CATALOG` until operations confirms them), Razorpay orders, webhooks and refunds (only test payments,
+and only in dev), sending push (needs the Firebase server credentials), staff screens for bookings and for records shared with doctors, encryption of stored files.
+
 ---
 
 ## 2. Rider (bike) app (role `RESPONDER`, vehicle type `BIKE`)

@@ -400,6 +400,102 @@ CREATE TABLE IF NOT EXISTS app_config (
 );
 """
 
+# Customer-app data, owned by one install (users.id of a USER_APP account). Ids of patients, contacts, addresses and
+# records are made on the phone (offline-first), so they are unique per install only.
+CUSTOMER_SCHEMA = """
+-- Patients, emergency contacts and saved addresses: the phone's own JSON copy, stored as sent.
+CREATE TABLE IF NOT EXISTS customer_items (
+    install_id INTEGER NOT NULL REFERENCES users(id),
+    kind TEXT NOT NULL CHECK (kind IN ('patient', 'contact', 'address')),
+    id TEXT NOT NULL,
+    data TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (install_id, kind, id)
+);
+CREATE TABLE IF NOT EXISTS customer_consent (
+    install_id INTEGER PRIMARY KEY REFERENCES users(id),
+    version TEXT NOT NULL,
+    accepted_at TEXT NOT NULL,
+    recorded_at TEXT NOT NULL
+);
+-- Proof of consent: every acceptance and withdrawal. No foreign key: it must outlive the install's data.
+CREATE TABLE IF NOT EXISTS customer_consent_log (
+    id INTEGER PRIMARY KEY,
+    install_id INTEGER NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('ACCEPTED', 'WITHDRAWN', 'ACCOUNT_DELETED')),
+    version TEXT,
+    accepted_at TEXT,
+    at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS customer_records (
+    install_id INTEGER NOT NULL REFERENCES users(id),
+    id TEXT NOT NULL,
+    patient_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    document_date TEXT NOT NULL,
+    notes TEXT,
+    file_name TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    stored_as TEXT NOT NULL,
+    uploaded_at TEXT NOT NULL,
+    shared_with_doctors_at TEXT,
+    PRIMARY KEY (install_id, id)
+);
+-- Every change to a record's doctor-sharing consent and every deletion. Kept after the record is gone.
+CREATE TABLE IF NOT EXISTS record_access_log (
+    id INTEGER PRIMARY KEY,
+    install_id INTEGER NOT NULL,
+    record_id TEXT NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('SHARED', 'UNSHARED', 'OPENED', 'DELETED')),
+    actor TEXT NOT NULL,
+    at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS bookings (
+    id TEXT PRIMARY KEY,
+    install_id INTEGER NOT NULL REFERENCES users(id),
+    reference TEXT NOT NULL UNIQUE,
+    option TEXT NOT NULL,
+    patient_id TEXT,
+    patient_name TEXT NOT NULL,
+    address TEXT NOT NULL,
+    slot_start TEXT NOT NULL,
+    slot_end TEXT NOT NULL,
+    price_inr INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('confirmed', 'cancelled')),
+    notes TEXT,
+    assigned_to TEXT,
+    payment_mode TEXT NOT NULL CHECK (payment_mode IN ('payNow', 'payLater')),
+    payment_status TEXT NOT NULL DEFAULT 'pending' CHECK (payment_status IN ('pending', 'paid', 'refundInitiated', 'refunded')),
+    payment TEXT,
+    order_id TEXT,
+    created_at TEXT NOT NULL,
+    cancelled_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_bookings_install ON bookings(install_id);
+CREATE INDEX IF NOT EXISTS ix_bookings_slot ON bookings(slot_start);
+CREATE TABLE IF NOT EXISTS customer_notifications (
+    id INTEGER PRIMARY KEY,
+    install_id INTEGER NOT NULL REFERENCES users(id),
+    type TEXT NOT NULL CHECK (type IN ('sos', 'booking', 'payment', 'record', 'general')),
+    title TEXT NOT NULL,
+    body TEXT,
+    route TEXT,
+    created_at TEXT NOT NULL,
+    read_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_customer_notifications ON customer_notifications(install_id, created_at);
+-- Push tokens (Firebase). Sending push needs the Firebase server credentials, which come later.
+CREATE TABLE IF NOT EXISTS customer_devices (
+    token TEXT PRIMARY KEY,
+    install_id INTEGER NOT NULL REFERENCES users(id),
+    platform TEXT NOT NULL,
+    app_env TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"""
+
 # Demo master data. Areas are real Bengaluru localities with approximate centres;
 # hospital names, beds and fleet sizes are made up for the prototype.
 AREAS = [
@@ -481,6 +577,7 @@ def init_db(seed: bool = True) -> None:
     c = conn()
     c.executescript(SCHEMA)
     c.executescript(AUTH_SCHEMA)
+    c.executescript(CUSTOMER_SCHEMA)
     migrate(c)
     if seed and c.execute("SELECT COUNT(*) FROM areas").fetchone()[0] == 0:
         _seed(c)
@@ -497,6 +594,7 @@ def reset_db() -> None:
     # describes the demo rows being wiped, and their ids restart from 1 (dev only; production has no reset).
     c.execute("PRAGMA foreign_keys = OFF")
     c.executescript(
+        "DROP TABLE IF EXISTS customer_items; DROP TABLE IF EXISTS customer_consent; DROP TABLE IF EXISTS customer_consent_log; DROP TABLE IF EXISTS customer_records; DROP TABLE IF EXISTS record_access_log; DROP TABLE IF EXISTS bookings; DROP TABLE IF EXISTS customer_notifications; DROP TABLE IF EXISTS customer_devices;"
         "DROP TABLE IF EXISTS install_sos; DROP TABLE IF EXISTS app_installs; DROP TABLE IF EXISTS app_config; DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS responder_assignments; DROP TABLE IF EXISTS coverage_gaps; DROP TABLE IF EXISTS chat_reads; DROP TABLE IF EXISTS case_messages; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
         "DROP TABLE IF EXISTS cases; DROP TABLE IF EXISTS doctors; DROP TABLE IF EXISTS hospital_specialties;"
         "DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS specialties; DROP TABLE IF EXISTS ambulance_partners;"

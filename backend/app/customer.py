@@ -1,0 +1,507 @@
+"""Customer-app data: profile (patients, emergency contacts, addresses), consent, medical records, bookings,
+notifications and push devices. All customer SQL lives here (next to db.py, services.py and master.py).
+
+Everything belongs to one install: `install_id` is the users.id of the USER_APP account the request's token is for.
+Field names and shapes follow the customer app's own contract (EMT USER APP, docs/API_CONTRACT.md): camelCase,
+times in UTC, calendar dates as YYYY-MM-DD.
+"""
+
+import hashlib
+import hmac
+import json
+import secrets
+import shutil
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+from . import config
+from .db import conn, now_iso, parse_iso
+from .services import BadRequest, NotFound, _all, _one, _tx
+
+IST = timezone(timedelta(hours=5, minutes=30))
+KINDS = {"patient", "contact", "address"}
+
+
+class Conflict(RuntimeError):
+    """The request is valid but cannot be done in the current state (HTTP 409)."""
+
+
+class NotConfigured(RuntimeError):
+    """A feature that needs settings this server does not have yet (HTTP 503)."""
+
+
+def _iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def parse_moment(value: str) -> datetime:
+    """A client time. It must carry a zone (Z or an offset): a bare local time is refused, not guessed."""
+    try:
+        dt = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        raise BadRequest(f"Not a valid time: {value!r}") from None
+    if dt.tzinfo is None:
+        raise BadRequest("Times must include a time zone (Z or +05:30)")
+    return dt
+
+
+# ---------------------------------------------------------------- profile items (patients, contacts, addresses)
+
+def list_items(install_id: int, kind: str) -> list[dict]:
+    rows = _all("SELECT data FROM customer_items WHERE install_id = ? AND kind = ? ORDER BY rowid", (install_id, kind))
+    return [json.loads(r["data"]) for r in rows]
+
+
+def put_item(install_id: int, kind: str, item_id: str, data: dict) -> dict:
+    """Create or replace (the phone makes the ids and may send the same write twice)."""
+    data = {**data, "id": item_id}
+    with _tx():
+        exists = _one("SELECT 1 AS x FROM customer_items WHERE install_id = ? AND kind = ? AND id = ?", (install_id, kind, item_id))
+        if kind == "contact" and not exists:
+            count = _one("SELECT COUNT(*) AS n FROM customer_items WHERE install_id = ? AND kind = 'contact'", (install_id,))["n"]
+            if count >= config.MAX_EMERGENCY_CONTACTS:
+                raise Conflict(f"At most {config.MAX_EMERGENCY_CONTACTS} emergency contacts")
+        conn().execute(
+            "INSERT INTO customer_items (install_id, kind, id, data, updated_at) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT (install_id, kind, id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at",
+            (install_id, kind, item_id, json.dumps(data, ensure_ascii=False), now_iso()),
+        )
+    return data
+
+
+def delete_item(install_id: int, kind: str, item_id: str) -> None:
+    """Idempotent: deleting something already gone succeeds."""
+    conn().execute("DELETE FROM customer_items WHERE install_id = ? AND kind = ? AND id = ?", (install_id, kind, item_id))
+
+
+# ---------------------------------------------------------------- consent
+
+def get_consent(install_id: int) -> dict:
+    row = _one("SELECT version, accepted_at FROM customer_consent WHERE install_id = ?", (install_id,))
+    return {"version": row["version"], "acceptedAt": row["accepted_at"]} if row else {}
+
+
+def put_consent(install_id: int, version: str, accepted_at: str) -> dict:
+    accepted = _iso(parse_moment(accepted_at))
+    ts = now_iso()
+    with _tx():
+        conn().execute(
+            "INSERT INTO customer_consent (install_id, version, accepted_at, recorded_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT (install_id) DO UPDATE SET version = excluded.version, accepted_at = excluded.accepted_at, recorded_at = excluded.recorded_at",
+            (install_id, version, accepted, ts),
+        )
+        conn().execute(
+            "INSERT INTO customer_consent_log (install_id, action, version, accepted_at, at) VALUES (?, 'ACCEPTED', ?, ?, ?)",
+            (install_id, version, accepted, ts),
+        )
+    return {"version": version, "acceptedAt": accepted}
+
+
+def withdraw_consent(install_id: int) -> None:
+    with _tx():
+        if conn().execute("DELETE FROM customer_consent WHERE install_id = ?", (install_id,)).rowcount:
+            conn().execute(
+                "INSERT INTO customer_consent_log (install_id, action, at) VALUES (?, 'WITHDRAWN', ?)", (install_id, now_iso())
+            )
+
+
+# ---------------------------------------------------------------- erasure ("Delete my data")
+
+def delete_account(install_id: int) -> None:
+    """Erase everything the customer app stored for this install, then switch the install off so its token stops
+    working (the app registers again as a new install). SOS cases stay: they are the control room's operational
+    record. Safe to call again."""
+    with _tx():
+        for table in ("customer_items", "customer_consent", "customer_records", "customer_notifications", "customer_devices"):
+            conn().execute(f"DELETE FROM {table} WHERE install_id = ?", (install_id,))
+        # Bookings are business records: keep the booking, remove the personal details on it.
+        conn().execute(
+            "UPDATE bookings SET patient_id = NULL, patient_name = 'Deleted', address = '{}', notes = NULL WHERE install_id = ?",
+            (install_id,),
+        )
+        conn().execute(
+            "INSERT INTO customer_consent_log (install_id, action, at) VALUES (?, 'ACCOUNT_DELETED', ?)", (install_id, now_iso())
+        )
+        conn().execute("UPDATE users SET active = 0 WHERE id = ? AND role = 'USER_APP'", (install_id,))
+    shutil.rmtree(_install_dir(install_id), ignore_errors=True)
+
+
+# ---------------------------------------------------------------- medical records
+
+RECORD_TYPES = {"prescription", "labReport", "medicalReport", "scan", "bill", "other"}
+_MAGIC = {"application/pdf": (b"%PDF",), "image/jpeg": (b"\xff\xd8\xff",), "image/png": (b"\x89PNG\r\n\x1a\n",)}
+
+
+def _install_dir(install_id: int) -> Path:
+    return config.UPLOAD_DIR / "records" / str(install_id)
+
+
+def _record_out(r: dict) -> dict:
+    return {
+        "id": r["id"], "patientId": r["patient_id"], "type": r["type"], "title": r["title"],
+        "documentDate": r["document_date"], "fileName": r["file_name"], "mimeType": r["mime_type"],
+        "sizeBytes": r["size_bytes"], "uploadedAt": r["uploaded_at"], "notes": r["notes"],
+        "sharedWithDoctorsAt": r["shared_with_doctors_at"],
+    }
+
+
+def _record(install_id: int, record_id: str) -> dict | None:
+    return _one("SELECT * FROM customer_records WHERE install_id = ? AND id = ?", (install_id, record_id))
+
+
+def list_records(install_id: int) -> list[dict]:
+    rows = _all("SELECT * FROM customer_records WHERE install_id = ? ORDER BY document_date DESC, uploaded_at DESC", (install_id,))
+    return [_record_out(r) for r in rows]
+
+
+def sniff_mime(head: bytes) -> str | None:
+    """The file's real type from its first bytes (the name and the client's header are not trusted)."""
+    for mime, signatures in _MAGIC.items():
+        if any(head.startswith(s) for s in signatures):
+            return mime
+    return None
+
+
+def _check_meta(meta: dict) -> dict:
+    if meta.get("type") not in RECORD_TYPES:
+        raise BadRequest("Unknown record type")
+    title = (meta.get("title") or "").strip()
+    if not title or len(title) > 120:
+        raise BadRequest("A title of 1 to 120 characters is needed")
+    try:
+        day = date.fromisoformat(meta.get("documentDate") or "").isoformat()
+    except ValueError:
+        raise BadRequest("documentDate must be a date like 2026-12-11") from None
+    notes = meta.get("notes")
+    if notes is not None and len(notes) > 2000:
+        raise BadRequest("Notes are too long")
+    patient = (meta.get("patientId") or "").strip()
+    if not patient:
+        raise BadRequest("patientId is needed")
+    return {"patient_id": patient, "type": meta["type"], "title": title, "document_date": day, "notes": notes or None}
+
+
+def create_record(install_id: int, meta: dict, file_name: str, data: bytes) -> dict:
+    """Create-or-return: the phone retries offline uploads with the same id, so a repeat returns the stored record."""
+    record_id = (meta.get("id") or "").strip()
+    if not record_id or len(record_id) > 64 or not all(ch.isalnum() or ch in "-_" for ch in record_id):
+        raise BadRequest("A record id of letters, digits, - or _ is needed")
+    existing = _record(install_id, record_id)
+    if existing:
+        return _record_out(existing)
+    fields = _check_meta(meta)
+    if not data:
+        raise BadRequest("The file is empty")
+    if len(data) > config.MAX_RECORD_BYTES:
+        raise BadRequest("The file is larger than 10 MB")
+    mime = sniff_mime(data[:16])
+    if not mime:
+        raise BadRequest("Only JPG, PNG or PDF files can be uploaded")
+    folder = _install_dir(install_id)
+    folder.mkdir(parents=True, exist_ok=True)
+    stored = f"{record_id}-{secrets.token_hex(4)}"
+    (folder / stored).write_bytes(data)
+    name = Path(file_name or "document").name[:120] or "document"
+    try:
+        with _tx():
+            conn().execute(
+                "INSERT INTO customer_records (install_id, id, patient_id, type, title, document_date, notes, file_name, "
+                "mime_type, size_bytes, stored_as, uploaded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (install_id, record_id, fields["patient_id"], fields["type"], fields["title"], fields["document_date"],
+                 fields["notes"], name, mime, len(data), stored, now_iso()),
+            )
+    except Exception:
+        (folder / stored).unlink(missing_ok=True)
+        raise
+    return _record_out(_record(install_id, record_id))
+
+
+def record_file(install_id: int, record_id: str) -> tuple[Path, str, str]:
+    r = _record(install_id, record_id)
+    if not r:
+        raise NotFound("Record not found")
+    return _install_dir(install_id) / r["stored_as"], r["mime_type"], r["file_name"]
+
+
+def update_record(install_id: int, record_id: str, changes: dict, actor: str) -> dict:
+    r = _record(install_id, record_id)
+    if not r:
+        raise NotFound("Record not found")
+    ts = now_iso()
+    with _tx():
+        if "sharedWithDoctors" in changes:
+            shared = bool(changes["sharedWithDoctors"])
+            if shared != (r["shared_with_doctors_at"] is not None):
+                conn().execute(
+                    "UPDATE customer_records SET shared_with_doctors_at = ? WHERE install_id = ? AND id = ?",
+                    (ts if shared else None, install_id, record_id),
+                )
+                conn().execute(
+                    "INSERT INTO record_access_log (install_id, record_id, action, actor, at) VALUES (?, ?, ?, ?, ?)",
+                    (install_id, record_id, "SHARED" if shared else "UNSHARED", actor, ts),
+                )
+        else:
+            f = _check_meta({**changes, "type": changes.get("type")})
+            conn().execute(
+                "UPDATE customer_records SET patient_id = ?, type = ?, title = ?, document_date = ?, notes = ? "
+                "WHERE install_id = ? AND id = ?",
+                (f["patient_id"], f["type"], f["title"], f["document_date"], f["notes"], install_id, record_id),
+            )
+    return _record_out(_record(install_id, record_id))
+
+
+def delete_record(install_id: int, record_id: str, actor: str) -> None:
+    """Idempotent: a record that is already gone still answers 2xx."""
+    r = _record(install_id, record_id)
+    if not r:
+        return
+    with _tx():
+        conn().execute("DELETE FROM customer_records WHERE install_id = ? AND id = ?", (install_id, record_id))
+        conn().execute(
+            "INSERT INTO record_access_log (install_id, record_id, action, actor, at) VALUES (?, ?, 'DELETED', ?, ?)",
+            (install_id, record_id, actor, now_iso()),
+        )
+    (_install_dir(install_id) / r["stored_as"]).unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------- notifications and devices
+
+def notify(install_id: int, type_: str, title: str, body: str | None = None, route: str | None = None) -> None:
+    """Add to the customer's in-app inbox. (Push to the phone comes with the Firebase server credentials.)"""
+    conn().execute(
+        "INSERT INTO customer_notifications (install_id, type, title, body, route, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (install_id, type_, title, body, route, now_iso()),
+    )
+
+
+def list_notifications(install_id: int, limit: int = 100) -> list[dict]:
+    rows = _all(
+        "SELECT * FROM customer_notifications WHERE install_id = ? ORDER BY created_at DESC, id DESC LIMIT ?", (install_id, limit)
+    )
+    return [
+        {"id": str(r["id"]), "type": r["type"], "createdAt": r["created_at"], "title": r["title"], "body": r["body"],
+         "route": r["route"], "read": r["read_at"] is not None}
+        for r in rows
+    ]
+
+
+def mark_read(install_id: int, notification_id: str | None = None) -> None:
+    if notification_id is None:
+        conn().execute(
+            "UPDATE customer_notifications SET read_at = ? WHERE install_id = ? AND read_at IS NULL", (now_iso(), install_id)
+        )
+        return
+    if not notification_id.isdigit():
+        raise NotFound("Notification not found")
+    cur = conn().execute(
+        "UPDATE customer_notifications SET read_at = COALESCE(read_at, ?) WHERE install_id = ? AND id = ?",
+        (now_iso(), install_id, int(notification_id)),
+    )
+    if not cur.rowcount:
+        raise NotFound("Notification not found")
+
+
+def register_device(install_id: int, token: str, platform: str, app_env: str) -> None:
+    """Upsert. A token moves to the install that registered it last (the same phone after a reinstall)."""
+    conn().execute(
+        "INSERT INTO customer_devices (token, install_id, platform, app_env, updated_at) VALUES (?, ?, ?, ?, ?) "
+        "ON CONFLICT (token) DO UPDATE SET install_id = excluded.install_id, platform = excluded.platform, "
+        "app_env = excluded.app_env, updated_at = excluded.updated_at",
+        (token, install_id, platform, app_env, now_iso()),
+    )
+
+
+def unregister_device(install_id: int, token: str) -> None:
+    conn().execute("DELETE FROM customer_devices WHERE token = ? AND install_id = ?", (token, install_id))
+
+
+# ---------------------------------------------------------------- bookings
+
+def _now() -> datetime:
+    return parse_iso(now_iso())
+
+
+def _catalog(option: str) -> tuple[str, int, int, int, int]:
+    found = config.SERVICE_CATALOG.get(option)
+    if not found:
+        raise BadRequest(f"Unknown service option {option!r}")
+    return found
+
+
+def slots(option: str, day: str) -> list[dict]:
+    """Free slots on that day in India: fixed windows from the catalog, starting at least an hour from now, within a week.
+    There is no capacity limit yet (staff are assigned from the dashboard after booking)."""
+    _, _, step, first, last = _catalog(option)
+    try:
+        d = date.fromisoformat(day)
+    except ValueError:
+        raise BadRequest("date must look like 2026-12-11") from None
+    now = _now()
+    if d > (now.astimezone(IST) + timedelta(days=config.BOOKING_DAYS_AHEAD)).date():
+        return []
+    earliest = now + timedelta(minutes=config.BOOKING_MIN_LEAD_MIN)
+    out = []
+    for h in range(first, last, step):
+        start = datetime(d.year, d.month, d.day, tzinfo=IST) + timedelta(hours=h)
+        if start > earliest:
+            out.append({"start": _iso(start), "end": _iso(start + timedelta(hours=step))})
+    return out
+
+
+def _check_slot(option: str, slot: dict) -> tuple[str, str]:
+    start = parse_moment(slot.get("start"))
+    end = parse_moment(slot.get("end"))
+    wanted = {"start": _iso(start), "end": _iso(end)}
+    if wanted not in slots(option, start.astimezone(IST).date().isoformat()):
+        raise Conflict("This time slot is no longer available. Please pick another one.")
+    return wanted["start"], wanted["end"]
+
+
+def _booking_out(b: dict) -> dict:
+    status = b["status"]
+    if status == "confirmed" and parse_iso(b["slot_end"]) < _now():
+        status = "completed"
+    payment = json.loads(b["payment"]) if b["payment"] else None
+    pay_status = b["payment_status"]
+    if pay_status == "refundInitiated" and payment and payment.get("refundedAt"):
+        if _now() - parse_iso(payment["refundedAt"]) >= timedelta(days=config.REFUND_SETTLE_DAYS) and not config.RAZORPAY_KEY_SECRET:
+            pay_status = "refunded"  # test payments only; a real refund is settled by Razorpay's webhook
+    return {
+        "id": b["id"], "reference": b["reference"], "option": b["option"], "patientId": b["patient_id"],
+        "patientName": b["patient_name"], "address": json.loads(b["address"]),
+        "slot": {"start": b["slot_start"], "end": b["slot_end"]}, "priceInr": b["price_inr"], "status": status,
+        "createdAt": b["created_at"], "notes": b["notes"], "assignedTo": b["assigned_to"], "cancelledAt": b["cancelled_at"],
+        "paymentMode": b["payment_mode"], "paymentStatus": pay_status, "payment": payment,
+    }
+
+
+def _booking(install_id: int, booking_id: str) -> dict:
+    b = _one("SELECT * FROM bookings WHERE id = ? AND install_id = ?", (booking_id, install_id))
+    if not b:
+        raise NotFound("Booking not found")
+    return b
+
+
+def list_bookings(install_id: int) -> list[dict]:
+    return [_booking_out(b) for b in _all("SELECT * FROM bookings WHERE install_id = ? ORDER BY slot_start DESC", (install_id,))]
+
+
+def _when(start: str) -> str:
+    return parse_iso(start).astimezone(IST).strftime("%d %b, %I:%M %p")
+
+
+def create_booking(install_id: int, draft: dict) -> dict:
+    option = draft.get("option")
+    kind, price, *_ = _catalog(option)
+    patient_name = (draft.get("patientName") or "").strip()
+    if not patient_name or len(patient_name) > 120:
+        raise BadRequest("patientName is needed")
+    address = draft.get("address")
+    if not isinstance(address, dict) or not (address.get("addressLine") or "").strip():
+        raise BadRequest("An address is needed")
+    if draft.get("paymentMode") not in ("payNow", "payLater"):
+        raise BadRequest("paymentMode must be payNow or payLater")
+    notes = draft.get("notes")
+    if notes is not None and len(notes) > 1000:
+        raise BadRequest("Notes are too long")
+    start, end = _check_slot(option, draft.get("slot") or {})
+    booking_id = secrets.token_hex(8)
+    ts = now_iso()
+    with _tx():
+        for _ in range(10):
+            reference = f"EMT-BK-{secrets.randbelow(900000) + 100000}"
+            if not _one("SELECT 1 AS x FROM bookings WHERE reference = ?", (reference,)):
+                break
+        conn().execute(
+            "INSERT INTO bookings (id, install_id, reference, option, patient_id, patient_name, address, slot_start, slot_end, "
+            "price_inr, status, notes, payment_mode, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?)",
+            (booking_id, install_id, reference, option, draft.get("patientId") or None, patient_name,
+             json.dumps(address, ensure_ascii=False), start, end, price, notes, draft["paymentMode"], ts),
+        )
+        notify(install_id, "booking", "Booking confirmed", f"{reference} on {_when(start)} (IST)", f"/booking/{booking_id}")
+    return _booking_out(_booking(install_id, booking_id))
+
+
+def _changeable(b: dict) -> None:
+    if b["status"] != "confirmed" or parse_iso(b["slot_end"]) < _now():
+        raise Conflict("This booking can no longer be changed")
+    if parse_iso(b["slot_start"]) - _now() < timedelta(minutes=config.BOOKING_CHANGE_CUTOFF_MIN):
+        raise Conflict("The visit starts in less than 2 hours. Please call support to change it.")
+
+
+def reschedule_booking(install_id: int, booking_id: str, slot: dict) -> dict:
+    b = _booking(install_id, booking_id)
+    _changeable(b)
+    start, end = _check_slot(b["option"], slot or {})
+    with _tx():
+        conn().execute("UPDATE bookings SET slot_start = ?, slot_end = ? WHERE id = ?", (start, end, booking_id))
+        notify(install_id, "booking", "Booking rescheduled", f"{b['reference']} moved to {_when(start)} (IST)", f"/booking/{booking_id}")
+    return _booking_out(_booking(install_id, booking_id))
+
+
+def cancel_booking(install_id: int, booking_id: str) -> dict:
+    b = _booking(install_id, booking_id)
+    if b["status"] == "cancelled":
+        return _booking_out(b)  # a repeat of a cancel that already went through
+    _changeable(b)
+    ts = now_iso()
+    payment = json.loads(b["payment"]) if b["payment"] else None
+    pay_status = b["payment_status"]
+    if pay_status == "paid" and payment:
+        if config.RAZORPAY_KEY_SECRET:
+            raise NotConfigured("Refunds through Razorpay are not set up yet. Please call support.")
+        payment = {**payment, "refundId": f"rfnd_test_{secrets.token_hex(6)}", "refundedAt": ts}
+        pay_status = "refundInitiated"
+    with _tx():
+        conn().execute(
+            "UPDATE bookings SET status = 'cancelled', cancelled_at = ?, payment_status = ?, payment = ? WHERE id = ?",
+            (ts, pay_status, json.dumps(payment) if payment else None, booking_id),
+        )
+        body = f"{b['reference']} was cancelled" + (". A full refund has been started." if pay_status == "refundInitiated" else ".")
+        notify(install_id, "booking", "Booking cancelled", body, f"/booking/{booking_id}")
+    return _booking_out(_booking(install_id, booking_id))
+
+
+def _test_payments() -> bool:
+    return not (config.RAZORPAY_KEY_ID and config.RAZORPAY_KEY_SECRET) and config.is_dev()
+
+
+def payment_order(install_id: int, booking_id: str) -> dict:
+    b = _booking(install_id, booking_id)
+    out = _booking_out(b)
+    if out["status"] != "confirmed" or out["paymentStatus"] != "pending":
+        raise Conflict("This booking cannot be paid")
+    if not _test_payments():
+        # Real orders need the Razorpay Orders API with the key secret (EMT_RAZORPAY_KEY_ID / _SECRET).
+        raise NotConfigured("Online payment is not available yet. You can pay after the visit.")
+    order_id = f"mock_order_{secrets.token_hex(8)}"  # the app treats mock_ orders as test checkouts
+    conn().execute("UPDATE bookings SET order_id = ? WHERE id = ?", (order_id, booking_id))
+    return {
+        "orderId": order_id, "bookingId": booking_id, "amountPaise": b["price_inr"] * 100, "currency": "INR",
+        "description": f"Booking {b['reference']}", "keyId": None,
+    }
+
+
+def verify_payment(install_id: int, booking_id: str, result: dict) -> dict:
+    b = _booking(install_id, booking_id)
+    if b["payment_status"] == "paid":
+        return _booking_out(b)  # the app may send the same success twice
+    order_id = result.get("razorpay_order_id")
+    payment_id = result.get("razorpay_payment_id")
+    if not b["order_id"] or order_id != b["order_id"] or not payment_id:
+        raise BadRequest("This payment does not match the booking")
+    if not _test_payments():
+        if not config.RAZORPAY_KEY_SECRET:
+            raise NotConfigured("Online payment is not available yet")
+        expected = hmac.new(config.RAZORPAY_KEY_SECRET.encode(), f"{order_id}|{payment_id}".encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expected, result.get("razorpay_signature") or ""):
+            raise BadRequest("The payment could not be verified")
+    ts = now_iso()
+    payment = {
+        "paymentId": payment_id, "orderId": order_id, "method": result.get("method") or "upi", "paidAt": ts,
+        "receiptNumber": f"EMT-RC-{secrets.randbelow(900000) + 100000}", "refundId": None, "refundedAt": None,
+    }
+    with _tx():
+        conn().execute("UPDATE bookings SET payment_status = 'paid', payment = ? WHERE id = ?", (json.dumps(payment), booking_id))
+        notify(install_id, "payment", "Payment received", f"₹{b['price_inr']} for {b['reference']}", f"/booking/{booking_id}")
+    return _booking_out(_booking(install_id, booking_id))

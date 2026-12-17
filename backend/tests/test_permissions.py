@@ -110,6 +110,13 @@ ROWS = [
     Row("POST another responder's status", "NEW", "POST", lambda x: f"/api/responders/{x['jay2']}/status",
         {"status": "OFFLINE"}, {R.ADMIN, R.DISPATCH}),
     Row("POST /dev/reset", "NEW", "POST", lambda x: "/api/dev/reset", None, {R.ADMIN}),
+    # ---- customer app (/api/app/v1): app installs only, never staff
+    Row("GET /app/v1/me/patients", "NEW", "GET", lambda x: "/api/app/v1/me/patients", None, {R.USER_APP}),
+    Row("PUT /app/v1/me/patients/{id}", "NEW", "PUT", lambda x: "/api/app/v1/me/patients/p1",
+        {"name": "Demo", "relation": "self"}, {R.USER_APP}),
+    Row("GET /app/v1/bookings", "NEW", "GET", lambda x: "/api/app/v1/bookings", None, {R.USER_APP}),
+    Row("GET /app/v1/records", "NEW", "GET", lambda x: "/api/app/v1/records", None, {R.USER_APP}),
+    Row("GET /app/v1/notifications", "NEW", "GET", lambda x: "/api/app/v1/notifications", None, {R.USER_APP}),
     # ---- master data, rules, users (roadmap item 2)
     Row("GET /divisions", "NEW", "GET", lambda x: "/api/divisions", None, MASTER_VIEWERS),
     Row("GET /wards", "NEW", "GET", lambda x: "/api/wards", None, MASTER_VIEWERS),

@@ -14,9 +14,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
 from . import auth, config, escalation, privacy
+from . import customer
 from . import services as svc
 from .admin_api import router as admin_router
+from .customer_api import P as CUSTOMER_PREFIX
+from .customer_api import router as customer_router
 from .auth import User, current_user, current_user_any, require
 from .config import CORS_ORIGINS
 from .db import init_db, reset_db
@@ -48,28 +55,62 @@ app = FastAPI(title="EMT Central Dashboard API", version="0.2.0", lifespan=lifes
 app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["*"], allow_headers=["*"], expose_headers=["X-Must-Change-Password"])
 # Register the admin routes directly on the app instead of include_router(): newer FastAPI keeps an included router
 # as one opaque entry, which would hide these routes from the route-coverage tests (every route must need a token).
-for _route in [*admin_router.routes, *reports_router.routes]:
+for _route in [*admin_router.routes, *reports_router.routes, *customer_router.routes]:
     app.router.add_api_route(_route.path, _route.endpoint, methods=sorted(_route.methods), status_code=_route.status_code, name=_route.name)
 
 
+def _error(request: Request, status: int, detail, headers: dict | None = None) -> JSONResponse:
+    # "detail" as before; customer-app paths also carry "message", the text the customer app shows to the user.
+    content = {"detail": detail}
+    if request.url.path.startswith(CUSTOMER_PREFIX):
+        content["message"] = detail if isinstance(detail, str) else "Something went wrong. Please try again."
+    return JSONResponse(status_code=status, content=content, headers=headers)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http(request: Request, e: StarletteHTTPException):
+    return _error(request, e.status_code, e.detail, getattr(e, "headers", None))
+
+
+@app.exception_handler(RequestValidationError)
+async def _invalid(request: Request, e: RequestValidationError):
+    if request.url.path.startswith(CUSTOMER_PREFIX):
+        return JSONResponse(status_code=422, content={"detail": jsonable_errors(e), "message": "Some details are missing or not valid."})
+    return JSONResponse(status_code=422, content={"detail": jsonable_errors(e)})
+
+
+def jsonable_errors(e: RequestValidationError) -> list:
+    return jsonable_encoder(e.errors())
+
+
 @app.exception_handler(svc.NotFound)
-async def _nf(_: Request, e: Exception):
-    return JSONResponse(status_code=404, content={"detail": str(e)})
+async def _nf(request: Request, e: Exception):
+    return _error(request, 404, str(e))
 
 
 @app.exception_handler(TransitionError)
-async def _tr(_: Request, e: Exception):
-    return JSONResponse(status_code=409, content={"detail": str(e)})
+async def _tr(request: Request, e: Exception):
+    return _error(request, 409, str(e))
 
 
 @app.exception_handler(svc.Unavailable)
-async def _un(_: Request, e: Exception):
-    return JSONResponse(status_code=409, content={"detail": str(e)})
+async def _un(request: Request, e: Exception):
+    return _error(request, 409, str(e))
 
 
 @app.exception_handler(svc.BadRequest)
-async def _br(_: Request, e: Exception):
-    return JSONResponse(status_code=400, content={"detail": str(e)})
+async def _br(request: Request, e: Exception):
+    return _error(request, 400, str(e))
+
+
+@app.exception_handler(customer.Conflict)
+async def _cf(request: Request, e: Exception):
+    return _error(request, 409, str(e))
+
+
+@app.exception_handler(customer.NotConfigured)
+async def _nc(request: Request, e: Exception):
+    return _error(request, 503, str(e))
 
 
 async def push_case(case: dict) -> dict:

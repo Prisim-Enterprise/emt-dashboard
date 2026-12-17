@@ -31,8 +31,8 @@ or already known to load.
   change it only deliberately, and update `dashboard/src/flow.ts` (a display copy) to match.
 - Every change to a case goes through `services._move()` inside `_tx()`, so it is validated and logged as a
   `case_events` row with the actor. Never update `cases.status` directly.
-- All SQL lives in `backend/app/db.py`, `backend/app/services.py` (cases, fleet reads) and `backend/app/master.py`
-  (master data, rules, user admin), so the later move to PostgreSQL + PostGIS replaces one layer, not the API.
+- All SQL lives in `backend/app/db.py`, `backend/app/services.py` (cases, fleet reads), `backend/app/master.py`
+  (master data, rules, user admin) and `backend/app/customer.py` (customer-app profile, records, bookings, inbox), so the later move to PostgreSQL + PostGIS replaces one layer, not the API.
   Every admin write goes through `master.py` inside one transaction together with its `config_audit` row.
 - Endpoints that change data broadcast over the WebSocket hub (`push_case`, `hub.broadcast`) so every
   dashboard stays live. The dashboard never polls for cases.

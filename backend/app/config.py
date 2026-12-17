@@ -69,3 +69,37 @@ REGISTRATION_WINDOW_MIN = 10
 SCRYPT_N = int(os.environ.get("EMT_SCRYPT_N", 2**14))
 SCRYPT_R = 8
 SCRYPT_P = 1
+
+# ---------------------------------------------------------------- customer app: profile, records, bookings
+
+# Uploaded medical records. Kept outside the code folder in production (set EMT_UPLOAD_DIR); git-ignored in dev.
+UPLOAD_DIR = Path(os.environ.get("EMT_UPLOAD_DIR", Path(__file__).resolve().parent.parent / "uploads"))
+MAX_RECORD_BYTES = 10 * 1024 * 1024
+MAX_EMERGENCY_CONTACTS = 5
+
+# Bookable services: code -> (kind, price in rupees, slot length in hours, first hour, last hour) in India time.
+# PLACEHOLDER prices copied from the customer app until operations confirms the catalog (GET /services comes later).
+SERVICE_CATALOG: dict[str, tuple[str, int, int, int, int]] = {
+    "generalPhysician": ("doctorVisit", 799, 2, 8, 20),
+    "doctorFollowUp": ("doctorVisit", 599, 2, 8, 20),
+    "injection": ("nurseVisit", 499, 2, 8, 20),
+    "woundDressing": ("nurseVisit", 399, 2, 8, 20),
+    "elderCare": ("nurseVisit", 999, 2, 8, 20),
+    "firstAid": ("responderCare", 299, 2, 8, 20),
+    "sampleCollection": ("responderCare", 199, 2, 8, 20),
+    "vitalsCheck": ("responderCare", 249, 2, 8, 20),
+    "basicAmbulance": ("ambulance", 1499, 1, 6, 22),
+    "advancedAmbulance": ("ambulance", 2999, 1, 6, 22),
+    "dischargeDrop": ("ambulance", 1299, 1, 6, 22),
+    "neonatalAmbulance": ("ambulance", 3999, 1, 6, 22),
+    "hearseVan": ("deceasedCare", 2499, 1, 0, 24),
+    "freezerBox": ("deceasedCare", 2999, 1, 0, 24),
+}
+BOOKING_MIN_LEAD_MIN = 60        # a slot must start at least this long from now
+BOOKING_DAYS_AHEAD = 7
+BOOKING_CHANGE_CUTOFF_MIN = 120  # no cancel or reschedule this close to the start (the app says: call support)
+REFUND_SETTLE_DAYS = 5           # test payments: a refund reads as completed after this long
+
+# Razorpay. Until both are set, only test payments work, and only in dev.
+RAZORPAY_KEY_ID = os.environ.get("EMT_RAZORPAY_KEY_ID", "")
+RAZORPAY_KEY_SECRET = os.environ.get("EMT_RAZORPAY_KEY_SECRET", "")
