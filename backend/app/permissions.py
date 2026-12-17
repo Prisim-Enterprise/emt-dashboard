@@ -72,6 +72,8 @@ ALL = "*"  # ADMIN holds every permission
 #   alerts.ack            POST /alerts/{id}/acknowledge (only for an alert your role is a recipient of)
 #   config.audit_view     GET /admin/audit
 #   cases.caller          POST /cases/{id}/caller-cancel, /caller-location and /photos: the user app, only for a case it raised
+#   bookings.view         GET /bookings, /bookings/{id}: customer home-visit and ambulance bookings, WebSocket "booking"
+#   bookings.manage       POST /bookings/{id}/assign, /mark-paid, /cancel (staff)
 #   customer.self         /api/app/v1/...: the customer app's own profile, consent, records, bookings, notifications
 #                         and devices (USER_APP only; each install sees only its own data)
 #   dev.reset             POST /dev/reset (also needs EMT_ENV=dev)
@@ -82,10 +84,11 @@ PERMISSIONS: dict[Role, frozenset[str]] = {
         "cases.assign_hospital", "cases.transition.any", "cases.merge", "cases.clinical", "feedback.give",
         "clinical.view", "patient.edit", "chat.view", "chat.post", "chat.call",
         "ops.view", "hospitals.view", "responders.manage", "master.view", "alerts.view", "alerts.ack",
+        "bookings.view", "bookings.manage",
     }),
     Role.OPERATIONS: frozenset({
         "cases.view", "clinical.view", "cases.assign_hospital", "cases.transition.handover_close", "chat.view", "chat.post", "chat.call", "reports.view",
-        "ops.view", "hospitals.view", "master.view", "alerts.view", "alerts.ack",
+        "ops.view", "hospitals.view", "master.view", "alerts.view", "alerts.ack", "bookings.view", "bookings.manage",
     }),
     Role.DOCTOR: frozenset({"cases.view", "alerts.view", "clinical.view", "guidance.give", "treatment.update", "chat.view", "chat.post", "chat.call"}),
     Role.AUDITOR: frozenset({"cases.view", "ops.view", "hospitals.view", "master.view", "config.audit_view", "alerts.view", "chat.view", "reports.view", "audit.view"}),

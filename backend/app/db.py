@@ -474,6 +474,16 @@ CREATE TABLE IF NOT EXISTS bookings (
     cancelled_at TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_bookings_install ON bookings(install_id);
+-- Everything that happened to a booking and who did it (customer app or staff).
+CREATE TABLE IF NOT EXISTS booking_events (
+    id INTEGER PRIMARY KEY,
+    booking_id TEXT NOT NULL REFERENCES bookings(id),
+    action TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    note TEXT,
+    at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_booking_events ON booking_events(booking_id, at);
 CREATE INDEX IF NOT EXISTS ix_bookings_slot ON bookings(slot_start);
 CREATE TABLE IF NOT EXISTS customer_notifications (
     id INTEGER PRIMARY KEY,
@@ -605,7 +615,7 @@ def reset_db() -> None:
     # describes the demo rows being wiped, and their ids restart from 1 (dev only; production has no reset).
     c.execute("PRAGMA foreign_keys = OFF")
     c.executescript(
-        "DROP TABLE IF EXISTS customer_items; DROP TABLE IF EXISTS customer_consent; DROP TABLE IF EXISTS customer_consent_log; DROP TABLE IF EXISTS customer_records; DROP TABLE IF EXISTS record_access_log; DROP TABLE IF EXISTS bookings; DROP TABLE IF EXISTS customer_notifications; DROP TABLE IF EXISTS customer_devices; DROP TABLE IF EXISTS case_photos;"
+        "DROP TABLE IF EXISTS customer_items; DROP TABLE IF EXISTS customer_consent; DROP TABLE IF EXISTS customer_consent_log; DROP TABLE IF EXISTS customer_records; DROP TABLE IF EXISTS record_access_log; DROP TABLE IF EXISTS booking_events; DROP TABLE IF EXISTS bookings; DROP TABLE IF EXISTS customer_notifications; DROP TABLE IF EXISTS customer_devices; DROP TABLE IF EXISTS case_photos;"
         "DROP TABLE IF EXISTS install_sos; DROP TABLE IF EXISTS app_installs; DROP TABLE IF EXISTS app_config; DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS responder_assignments; DROP TABLE IF EXISTS coverage_gaps; DROP TABLE IF EXISTS chat_reads; DROP TABLE IF EXISTS case_messages; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
         "DROP TABLE IF EXISTS cases; DROP TABLE IF EXISTS doctors; DROP TABLE IF EXISTS hospital_specialties;"
         "DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS specialties; DROP TABLE IF EXISTS ambulance_partners;"
@@ -675,6 +685,10 @@ def migrate(c: sqlite3.Connection) -> None:
         # Who is on each vehicle and how the caller reaches them (shared with the caller while the vehicle is coming).
         _add_column(c, "responders", "crew_name", "TEXT")
         _add_column(c, "responders", "contact_phone", "TEXT")
+        # Bookings: the customer's number (for the visit), who was assigned and how to reach them.
+        if _columns(c, "bookings"):  # the table comes with the customer schema; an older database may not have it yet
+            for col in ("contact_phone", "assigned_phone"):
+                _add_column(c, "bookings", col, "TEXT")
         # The caller's live position from the customer app, until someone is on scene.
         for col, decl in (("caller_lat", "REAL"), ("caller_lng", "REAL"), ("caller_accuracy_m", "REAL"), ("caller_located_at", "TEXT")):
             _add_column(c, "cases", col, decl)

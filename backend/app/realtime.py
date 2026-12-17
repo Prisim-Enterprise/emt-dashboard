@@ -26,6 +26,8 @@ MESSAGE_PERMISSION: dict[str, str | None] = {
     "config": "cases.view",
     # An alert goes only to clients whose role is one of the alert's recipients (see Hub.broadcast roles=).
     "alert": "alerts.view",
+    # A customer booking changed; carries only its id, so the Bookings page re-fetches it.
+    "booking": "bookings.view",
     # A hospital's bed count changed: no case data in it.
     "hospital": "hospitals.view",
 }

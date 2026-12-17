@@ -16,6 +16,7 @@ from . import config
 from . import customer as cus
 from .auth import User, require
 from .permissions import Role
+from .realtime import hub
 from .services import BadRequest
 
 router = APIRouter()
@@ -174,6 +175,11 @@ async def delete_record(record_id: str, user: User = Depends(install)):
 
 # ---------------------------------------------------------------- bookings and payments
 
+async def booking_changed(booking_id: str) -> None:
+    """Tell open dashboards (staff with bookings.view) to refresh this booking. Carries the id only."""
+    await hub.broadcast({"type": "booking", "id": booking_id})
+
+
 class SlotIn(BaseModel):
     start: str = Field(max_length=40)
     end: str = Field(max_length=40)
@@ -187,6 +193,7 @@ class BookingIn(BaseModel):
     slot: SlotIn
     paymentMode: Literal["payNow", "payLater"]
     notes: str | None = Field(default=None, max_length=1000)
+    contactPhone: str | None = Field(default=None, max_length=20)  # the signed-in number, for staff to call before the visit
 
 
 class RescheduleIn(BaseModel):
@@ -207,7 +214,9 @@ async def booking_slots(option: str = Query(max_length=40), date: str = Query(ma
 
 @router.post(f"{P}/bookings")
 async def create_booking(body: BookingIn, user: User = Depends(install)):
-    return cus.create_booking(user.id, body.model_dump())
+    out = cus.create_booking(user.id, body.model_dump(), user.actor)
+    await booking_changed(out["id"])
+    return out
 
 
 @router.get(f"{P}/bookings")
@@ -217,12 +226,16 @@ async def list_bookings(user: User = Depends(install)):
 
 @router.patch(f"{P}/bookings/{{booking_id}}")
 async def reschedule_booking(booking_id: str, body: RescheduleIn, user: User = Depends(install)):
-    return cus.reschedule_booking(user.id, booking_id, body.slot.model_dump())
+    out = cus.reschedule_booking(user.id, booking_id, body.slot.model_dump(), user.actor)
+    await booking_changed(booking_id)
+    return out
 
 
 @router.post(f"{P}/bookings/{{booking_id}}/cancel")
 async def cancel_booking(booking_id: str, user: User = Depends(install)):
-    return cus.cancel_booking(user.id, booking_id)
+    out = cus.cancel_booking(user.id, booking_id, user.actor)
+    await booking_changed(booking_id)
+    return out
 
 
 @router.post(f"{P}/bookings/{{booking_id}}/payment/order")
@@ -232,7 +245,9 @@ async def payment_order(booking_id: str, user: User = Depends(install)):
 
 @router.post(f"{P}/bookings/{{booking_id}}/payment/verify")
 async def verify_payment(booking_id: str, body: PaymentIn, user: User = Depends(install)):
-    return cus.verify_payment(user.id, booking_id, body.model_dump())
+    out = cus.verify_payment(user.id, booking_id, body.model_dump(), user.actor)
+    await booking_changed(booking_id)
+    return out
 
 
 # ---------------------------------------------------------------- notifications and push devices

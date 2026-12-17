@@ -375,6 +375,19 @@ def _booking_out(b: dict) -> dict:
     }
 
 
+def _log(booking_id: str, action: str, actor: str, note: str | None = None) -> None:
+    conn().execute(
+        "INSERT INTO booking_events (booking_id, action, actor, note, at) VALUES (?, ?, ?, ?, ?)",
+        (booking_id, action, actor, note, now_iso()),
+    )
+
+
+def mobile(value: str | None) -> str | None:
+    """An Indian mobile number as its last 10 digits, or None when it is not one (the app sends +91 / spaces)."""
+    digits = "".join(ch for ch in (value or "") if ch.isdigit())[-10:]
+    return digits if len(digits) == 10 and digits[0] in "6789" else None
+
+
 def _booking(install_id: int, booking_id: str) -> dict:
     b = _one("SELECT * FROM bookings WHERE id = ? AND install_id = ?", (booking_id, install_id))
     if not b:
@@ -390,7 +403,7 @@ def _when(start: str) -> str:
     return parse_iso(start).astimezone(IST).strftime("%d %b, %I:%M %p")
 
 
-def create_booking(install_id: int, draft: dict) -> dict:
+def create_booking(install_id: int, draft: dict, actor: str = "customer") -> dict:
     option = draft.get("option")
     kind, price, *_ = _catalog(option)
     patient_name = (draft.get("patientName") or "").strip()
@@ -414,10 +427,12 @@ def create_booking(install_id: int, draft: dict) -> dict:
                 break
         conn().execute(
             "INSERT INTO bookings (id, install_id, reference, option, patient_id, patient_name, address, slot_start, slot_end, "
-            "price_inr, status, notes, payment_mode, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?)",
+            "price_inr, status, notes, payment_mode, created_at, contact_phone) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?)",
             (booking_id, install_id, reference, option, draft.get("patientId") or None, patient_name,
-             json.dumps(address, ensure_ascii=False), start, end, price, notes, draft["paymentMode"], ts),
+             json.dumps(address, ensure_ascii=False), start, end, price, notes, draft["paymentMode"], ts,
+             mobile(draft.get("contactPhone"))),
         )
+        _log(booking_id, "CREATED", actor, f"{option}, {draft['paymentMode']}")
         notify(install_id, "booking", "Booking confirmed", f"{reference} on {_when(start)} (IST)", f"/booking/{booking_id}")
     return _booking_out(_booking(install_id, booking_id))
 
@@ -429,25 +444,35 @@ def _changeable(b: dict) -> None:
         raise Conflict("The visit starts in less than 2 hours. Please call support to change it.")
 
 
-def reschedule_booking(install_id: int, booking_id: str, slot: dict) -> dict:
+def reschedule_booking(install_id: int, booking_id: str, slot: dict, actor: str = "customer") -> dict:
     b = _booking(install_id, booking_id)
     _changeable(b)
     start, end = _check_slot(b["option"], slot or {})
     with _tx():
         conn().execute("UPDATE bookings SET slot_start = ?, slot_end = ? WHERE id = ?", (start, end, booking_id))
+        _log(booking_id, "RESCHEDULED", actor, f"{_when(b['slot_start'])} to {_when(start)} IST")
         notify(install_id, "booking", "Booking rescheduled", f"{b['reference']} moved to {_when(start)} (IST)", f"/booking/{booking_id}")
     return _booking_out(_booking(install_id, booking_id))
 
 
-def cancel_booking(install_id: int, booking_id: str) -> dict:
+def cancel_booking(install_id: int, booking_id: str, actor: str = "customer") -> dict:
     b = _booking(install_id, booking_id)
     if b["status"] == "cancelled":
         return _booking_out(b)  # a repeat of a cancel that already went through
     _changeable(b)
+    _do_cancel(b, actor, None)
+    return _booking_out(_booking(install_id, booking_id))
+
+
+def _do_cancel(b: dict, actor: str, reason: str | None) -> None:
+    """Cancel, and start a full refund if it was paid online (test payments only for now). Cash marked paid by staff is
+    refunded by hand: the history says so."""
+    booking_id, install_id = b["id"], b["install_id"]
     ts = now_iso()
     payment = json.loads(b["payment"]) if b["payment"] else None
     pay_status = b["payment_status"]
-    if pay_status == "paid" and payment:
+    by_hand = bool(payment and not payment.get("orderId"))  # marked paid by staff at the visit: no online order
+    if pay_status == "paid" and payment and not by_hand:
         if config.RAZORPAY_KEY_SECRET:
             raise NotConfigured("Refunds through Razorpay are not set up yet. Please call support.")
         payment = {**payment, "refundId": f"rfnd_test_{secrets.token_hex(6)}", "refundedAt": ts}
@@ -457,9 +482,14 @@ def cancel_booking(install_id: int, booking_id: str) -> dict:
             "UPDATE bookings SET status = 'cancelled', cancelled_at = ?, payment_status = ?, payment = ? WHERE id = ?",
             (ts, pay_status, json.dumps(payment) if payment else None, booking_id),
         )
-        body = f"{b['reference']} was cancelled" + (". A full refund has been started." if pay_status == "refundInitiated" else ".")
+        _log(booking_id, "CANCELLED", actor, reason)
+        if pay_status == "refundInitiated":
+            _log(booking_id, "REFUND_STARTED", actor, payment["refundId"])
+        elif by_hand and pay_status == "paid":
+            _log(booking_id, "REFUND_BY_HAND", actor, f"Paid by {payment['method']}: refund it by hand")
+        body = f"{b['reference']} was cancelled" + (f": {reason}" if reason else "")
+        body += ". A full refund has been started." if pay_status == "refundInitiated" else "."
         notify(install_id, "booking", "Booking cancelled", body, f"/booking/{booking_id}")
-    return _booking_out(_booking(install_id, booking_id))
 
 
 def _test_payments() -> bool:
@@ -482,7 +512,7 @@ def payment_order(install_id: int, booking_id: str) -> dict:
     }
 
 
-def verify_payment(install_id: int, booking_id: str, result: dict) -> dict:
+def verify_payment(install_id: int, booking_id: str, result: dict, actor: str = "customer") -> dict:
     b = _booking(install_id, booking_id)
     if b["payment_status"] == "paid":
         return _booking_out(b)  # the app may send the same success twice
@@ -503,6 +533,7 @@ def verify_payment(install_id: int, booking_id: str, result: dict) -> dict:
     }
     with _tx():
         conn().execute("UPDATE bookings SET payment_status = 'paid', payment = ? WHERE id = ?", (json.dumps(payment), booking_id))
+        _log(booking_id, "PAID", actor, f"₹{b['price_inr']} online ({payment['method']})")
         notify(install_id, "payment", "Payment received", f"₹{b['price_inr']} for {b['reference']}", f"/booking/{booking_id}")
     return _booking_out(_booking(install_id, booking_id))
 
@@ -577,3 +608,103 @@ def case_photo(case_id: int, photo_id: int) -> tuple[Path, str]:
     if not row:
         raise NotFound("Photo not found")
     return _case_photo_dir(case_id) / row["stored_as"], row["mime_type"]
+
+
+# ---------------------------------------------------------------- bookings: the staff side (dashboard)
+
+OFFLINE_METHODS = ("cash", "upi", "card")  # collected at the visit and marked paid by staff
+
+
+def _staff_out(b: dict) -> dict:
+    out = _booking_out(b)
+    kind, *_ = config.SERVICE_CATALOG.get(b["option"], ("other",))
+    return {**out, "kind": kind, "contactPhone": b["contact_phone"], "assignedPhone": b["assigned_phone"]}
+
+
+def _any_booking(booking_id: str) -> dict:
+    b = _one("SELECT * FROM bookings WHERE id = ?", (booking_id,))
+    if not b:
+        raise NotFound("Booking not found")
+    return b
+
+
+def staff_list_bookings(scope: str = "upcoming", day: str | None = None) -> list[dict]:
+    """upcoming: confirmed visits that have not ended, soonest first. all: everything, newest slot first.
+    day (YYYY-MM-DD, India time) narrows either to that day."""
+    sql, args = "SELECT * FROM bookings", []
+    clauses = []
+    if scope == "upcoming":
+        clauses.append("status = 'confirmed' AND slot_end >= ?")
+        args.append(now_iso())
+    if day:
+        try:
+            d = date.fromisoformat(day)
+        except ValueError:
+            raise BadRequest("day must look like 2026-12-11") from None
+        start = datetime(d.year, d.month, d.day, tzinfo=IST)
+        clauses.append("slot_start >= ? AND slot_start < ?")
+        args += [_iso(start), _iso(start + timedelta(days=1))]
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY slot_start" + ("" if scope == "upcoming" else " DESC") + " LIMIT 500"
+    return [_staff_out(b) for b in _all(sql, tuple(args))]
+
+
+def staff_get_booking(booking_id: str) -> dict:
+    out = _staff_out(_any_booking(booking_id))
+    out["events"] = _all("SELECT action, actor, note, at FROM booking_events WHERE booking_id = ? ORDER BY id", (booking_id,))
+    return out
+
+
+def _open_for_staff(b: dict) -> None:
+    if b["status"] != "confirmed":
+        raise Conflict("This booking is cancelled")
+    if parse_iso(b["slot_end"]) < _now():
+        raise Conflict("This visit is already over")
+
+
+def assign_booking(booking_id: str, name: str, phone: str | None, actor: str) -> dict:
+    b = _any_booking(booking_id)
+    _open_for_staff(b)
+    name = name.strip()
+    if not name:
+        raise BadRequest("Who is going? A name is needed")
+    with _tx():
+        conn().execute("UPDATE bookings SET assigned_to = ?, assigned_phone = ? WHERE id = ?", (name, phone, booking_id))
+        _log(booking_id, "ASSIGNED", actor, name + (f" ({phone})" if phone else ""))
+        verb = "changed" if b["assigned_to"] else "assigned"
+        notify(b["install_id"], "booking", f"Staff {verb}", f"{name} will come for {b['reference']} on {_when(b['slot_start'])} (IST)",
+               f"/booking/{booking_id}")
+    return staff_get_booking(booking_id)
+
+
+def mark_paid(booking_id: str, method: str, reference: str | None, actor: str) -> dict:
+    """Cash, UPI or card collected at the visit."""
+    b = _any_booking(booking_id)
+    if b["status"] != "confirmed":
+        raise Conflict("This booking is cancelled")
+    if b["payment_status"] != "pending":
+        raise Conflict("This booking is already paid")
+    if method not in OFFLINE_METHODS:
+        raise BadRequest(f"method must be one of: {', '.join(OFFLINE_METHODS)}")
+    ts = now_iso()
+    payment = {
+        "paymentId": reference or f"{method}_{secrets.token_hex(4)}", "orderId": None, "method": method, "paidAt": ts,
+        "receiptNumber": f"EMT-RC-{secrets.randbelow(900000) + 100000}", "refundId": None, "refundedAt": None,
+    }
+    with _tx():
+        conn().execute("UPDATE bookings SET payment_status = 'paid', payment = ? WHERE id = ?", (json.dumps(payment), booking_id))
+        _log(booking_id, "MARKED_PAID", actor, f"₹{b['price_inr']} by {method}" + (f", ref {reference}" if reference else ""))
+        notify(b["install_id"], "payment", "Payment received", f"₹{b['price_inr']} for {b['reference']} ({method})", f"/booking/{booking_id}")
+    return staff_get_booking(booking_id)
+
+
+def staff_cancel(booking_id: str, reason: str, actor: str) -> dict:
+    """Staff may cancel at any time before the visit ends (no 2-hour rule); the reason is told to the customer."""
+    b = _any_booking(booking_id)
+    _open_for_staff(b)
+    reason = reason.strip()
+    if not reason:
+        raise BadRequest("A reason is needed: the customer is told")
+    _do_cancel(b, actor, reason)
+    return staff_get_booking(booking_id)

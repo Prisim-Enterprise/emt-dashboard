@@ -389,3 +389,21 @@ ul.history { list-style: none; margin: 0; padding: 0; display: flex; flex-direct
 /* Photos the caller added from the customer app */
 .caller-photos { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 .caller-photo { width: 96px; height: 96px; object-fit: cover; border-radius: 6px; border: 1px solid #d0d5dd; }
+
+/* Bookings page */
+.bookings { margin: 0 auto; width: 100%; max-width: 1440px; }
+.bookings-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; }
+.bookings-layout:has(.booking-panel) { grid-template-columns: minmax(0, 1fr) 380px; }
+.booking-panel { position: sticky; top: 0; }
+.booking-panel .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.booking-panel h4 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); margin: 4px 0 0; }
+.facts { display: grid; gap: 6px; margin: 0; font-size: 13px; }
+.facts div { display: grid; grid-template-columns: 120px 1fr; gap: 8px; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; }
+.table tr.clickable { cursor: pointer; }
+.table tr.clickable:hover td { background: var(--panel-2); }
+.table tr.selected td { background: var(--panel-2); box-shadow: inset 0 0 0 9999px rgba(59, 130, 246, 0.08); }
+.pill.booking-confirmed { background: #1e3a8a; color: #bfdbfe; margin-left: 0; }
+.pill.booking-completed { background: #14532d; color: #bbf7d0; margin-left: 0; }
+.pill.booking-cancelled { background: #374151; color: #d1d5db; margin-left: 0; }

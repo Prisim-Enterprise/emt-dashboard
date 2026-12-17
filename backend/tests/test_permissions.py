@@ -111,6 +111,7 @@ ROWS = [
         {"status": "OFFLINE"}, {R.ADMIN, R.DISPATCH}),
     Row("POST /dev/reset", "NEW", "POST", lambda x: "/api/dev/reset", None, {R.ADMIN}),
     # ---- customer app (/api/app/v1): app installs only, never staff
+    Row("GET /bookings (staff)", "NEW", "GET", lambda x: "/api/bookings", None, {R.ADMIN, R.DISPATCH, R.OPERATIONS}),
     Row("GET /app/v1/me/patients", "NEW", "GET", lambda x: "/api/app/v1/me/patients", None, {R.USER_APP}),
     Row("PUT /app/v1/me/patients/{id}", "NEW", "PUT", lambda x: "/api/app/v1/me/patients/p1",
         {"name": "Demo", "relation": "self"}, {R.USER_APP}),

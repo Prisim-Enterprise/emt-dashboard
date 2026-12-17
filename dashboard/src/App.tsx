@@ -9,6 +9,7 @@ import { OperationsView } from "./components/OperationsView";
 import { ReportsView } from "./components/ReportsView";
 import { ChangePasswordDialog } from "./components/PasswordScreens";
 import { TopBar, type NavTab } from "./components/TopBar";
+import { BookingsView } from "./components/BookingsView";
 import { href, useRoute, type Route } from "./router";
 import type { Me } from "./types";
 import { useLive, type AlertHandler } from "./useLive";
@@ -60,11 +61,12 @@ export default function App({ user }: { user: Me }) {
 
   const allowed: Record<Route["view"], boolean> = {
     ops: can(user, "cases.view"),
+    bookings: can(user, "bookings.view"),
     admin: adminPages(user).length > 0,
     reports: can(user, "reports.view"),
     audit: can(user, "audit.view"),
   };
-  const first = (["ops", "admin", "reports", "audit"] as const).find((v) => allowed[v]);
+  const first = (["ops", "bookings", "admin", "reports", "audit"] as const).find((v) => allowed[v]);
   const view = allowed[route.view] ? route.view : first;
 
   // A view this user may not open (typed or bookmarked) falls back to their first allowed one.
@@ -74,6 +76,7 @@ export default function App({ user }: { user: Me }) {
 
   const tabs: NavTab[] = [
     allowed.ops && { key: "ops", label: "Operations", href: href("ops"), active: view === "ops" },
+    allowed.bookings && { key: "bookings", label: "Bookings", href: href("bookings"), active: view === "bookings" },
     allowed.admin && { key: "admin", label: "Admin", href: href("admin"), active: view === "admin" },
     allowed.reports && { key: "reports", label: "Reports", href: href("reports"), active: view === "reports" },
     allowed.audit && { key: "audit", label: "Audit log", href: href("audit"), active: view === "audit" },
@@ -90,6 +93,7 @@ export default function App({ user }: { user: Me }) {
         <div className="banner warn" role="status">{live.liveError} The page shows what was loaded; reload it to refresh.</div>
       )}
       {view === "ops" && <OperationsView user={user} live={live} notify={notify} selectedId={selectedId} onSelect={setSelectedId} canAck={can(user, "alerts.ack")} onAck={acknowledge} />}
+      {view === "bookings" && <BookingsView user={user} refresh={live.bookingsVersion} />}
       {view === "admin" && <AdminView user={user} page={route.page} refresh={live.configVersion} />}
       {view === "reports" && <ReportsView page={route.page} onOpenCase={openCase} />}
       {view === "audit" && <AuditView onOpenCase={openCase} />}
