@@ -1,3 +1,5 @@
+import emtMark from "../assets/branding/emt_mark.png";
+
 /** Small stroke icons drawn for this dashboard (24×24, currentColor). */
 const P = {
   sos: "M12 3a6 6 0 0 0-6 6v4l-2 3h16l-2-3V9a6 6 0 0 0-6-6zM10 19a2 2 0 0 0 4 0",
@@ -37,12 +39,7 @@ export function Icon({ name, size = 18, stroke = 1.8, className }: { name: IconN
   );
 }
 
-/** The Prisim EMT mark: a cross with a pulse line through it. */
-export function BrandMark({ size = 22 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M9 3h6v6h6v6h-6v6H9v-6H3V9h6z" fill="white" />
-      <path d="M4 12.5h4l1.5-3 3 6 1.8-3.5H20" fill="none" stroke="#1fae5b" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
+/** The EMT mark (the red cross in its swoosh), the same image the customer app uses. */
+export function BrandMark({ size = 30 }: { size?: number }) {
+  return <img src={emtMark} width={size} alt="" aria-hidden="true" style={{ display: "block" }} />;
 }

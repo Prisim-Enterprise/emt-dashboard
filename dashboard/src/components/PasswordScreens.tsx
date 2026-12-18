@@ -3,6 +3,7 @@ import { http } from "../api";
 import { logout, updateUser } from "../auth";
 import type { Me } from "../types";
 import { Modal } from "./admin/ui";
+import { BrandMark } from "./icons";
 
 const RULES = "At least 12 characters, and different from your current password.";
 
@@ -58,7 +59,7 @@ export function ForcedPasswordChange({ user }: { user: Me }) {
     <div className="login-page">
       <div className="login-card">
         <div className="brand">
-          <span className="brand-mark">EMT</span>
+          <span className="brand-logo"><BrandMark /></span>
           <div>
             <div className="brand-title">Central Dashboard</div>
             <div className="muted small">Signed in as {user.display_name}</div>

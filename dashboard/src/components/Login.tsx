@@ -1,7 +1,9 @@
 import { useState, type FormEvent } from "react";
 import { LoginError, login } from "../auth";
 import { BodyFigure } from "./BodyFigure";
+import emtLogo from "../assets/branding/emt_logo.png";
 import { BrandMark } from "./icons";
+import { StartupIntro } from "./StartupIntro";
 
 const none = new Set<never>();
 const noTint = new Map<never, never>();
@@ -29,9 +31,10 @@ export function Login({ notice }: { notice: string | null }) {
 
   return (
     <div className="login-page">
+      <StartupIntro />
       <div className="login-art" aria-hidden="true">
         <div className="brand">
-          <span className="brand-logo" style={{ background: "rgba(255,255,255,0.14)" }}><BrandMark /></span>
+          <span className="brand-logo"><BrandMark /></span>
           <div className="brand-title" style={{ color: "white" }}>Prisim<b>EMT</b></div>
         </div>
         <div>
@@ -46,9 +49,8 @@ export function Login({ notice }: { notice: string | null }) {
       <div className="login-side">
       <form className="login-card" onSubmit={submit}>
         <div className="brand">
-          <span className="brand-logo"><BrandMark /></span>
           <div>
-            <div className="brand-title">Prisim<b>EMT</b></div>
+            <img className="login-logo" src={emtLogo} alt="EMT" />
             <div className="muted small">Central dashboard · Bengaluru</div>
           </div>
         </div>

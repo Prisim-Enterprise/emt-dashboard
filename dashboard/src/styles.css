@@ -88,7 +88,8 @@ input:focus, select:focus, textarea:focus { border-color: var(--brand); }
 
 .topbar { display: flex; align-items: center; gap: 18px; padding: 14px 20px; background: transparent; }
 .brand { display: flex; align-items: center; gap: 10px; min-width: 210px; }
-.brand-logo { width: 38px; height: 38px; border-radius: 12px; background: var(--brand); display: grid; place-items: center; box-shadow: 0 6px 16px rgba(47, 107, 79, 0.35); }
+.brand-logo { width: 38px; height: 38px; border-radius: 12px; background: white; border: 1px solid var(--line); display: grid; place-items: center; box-shadow: 0 6px 16px rgba(13, 44, 108, 0.12); }
+.login-logo { display: block; width: 150px; height: auto; margin-bottom: 6px; }
 .brand-title { font-weight: 700; font-size: 18px; letter-spacing: -0.02em; }
 .brand-title b { color: var(--brand-2); }
 .brand-sub { font-size: 11.5px; color: var(--muted); }
@@ -664,3 +665,35 @@ ul.history { list-style: none; margin: 0; padding: 0; display: flex; flex-direct
 .pill.booking-confirmed { background: var(--normal-soft); color: #22579f; margin-left: 0; }
 .pill.booking-completed { background: var(--good-soft); color: #18703f; margin-left: 0; }
 .pill.booking-cancelled { background: #eceff1; color: #4b5960; margin-left: 0; }
+
+/* Brand intro over the sign-in screen (components/StartupIntro.tsx): the customer app's start-up animation, 3.6 s. */
+.intro { position: fixed; inset: 0; z-index: 5000; background: white; cursor: pointer; animation: intro-out 350ms ease-in 3250ms both; }
+.intro.skipping { animation: none; opacity: 0; transition: opacity 220ms; pointer-events: none; }
+.intro-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.intro-stage { position: relative; width: 300px; height: 180px; }
+.intro-stage > * { position: absolute; left: 50%; top: 50%; }
+.intro-ripple { width: 90px; height: 90px; border-radius: 50%; border: 4px solid #d32f2f; opacity: 0; transform: translate(-50%, -50%); box-sizing: border-box; animation: intro-ripple 1100ms ease-out both; }
+.intro-ripple.r1 { animation-delay: 150ms; }
+.intro-ripple.r2 { animation-delay: 600ms; }
+.intro-ripple.r3 { animation-delay: 1050ms; }
+.intro-logo { width: 220px; height: auto; transform: translate(-50%, -50%); animation: intro-in 150ms ease-out 2000ms both, intro-letters 550ms cubic-bezier(0.33, 1, 0.68, 1) 2100ms both; }
+.intro-mark { transform: translate(-50%, -50%); animation: intro-hand-over 150ms ease-out 2000ms both; }
+.intro-mark-glide { animation: intro-glide 550ms cubic-bezier(0.65, 0, 0.35, 1) 1500ms both; }
+.intro-mark-beat { display: block; width: 100px; height: auto; animation: intro-beat 450ms 150ms, intro-beat 450ms 900ms; }
+.intro-ecg { position: relative; width: 220px; height: 36px; }
+.intro-ecg path { stroke-dasharray: 1; stroke-dashoffset: 1; animation: intro-ecg 850ms ease-in-out 2200ms both; }
+.intro-ecg-tip { position: absolute; left: 0; top: 0; width: 6px; height: 6px; border-radius: 50%; background: #d32f2f; box-shadow: 0 0 0 3px rgba(211, 47, 47, 0.25); offset-rotate: 0deg; offset-distance: 0%; opacity: 0; animation: intro-ecg-tip 850ms ease-in-out 2200ms forwards; }
+.intro-tagline { margin-top: 14px; color: #0d2c6c; font-size: 15px; font-weight: 600; letter-spacing: 0.3px; text-align: center; animation: intro-tagline 400ms ease-out 2550ms both; }
+.intro-skip { position: absolute; left: 0; right: 0; bottom: 48px; text-align: center; color: #6b7280; font-size: 13px; animation: intro-skip 300ms ease-out 700ms both; }
+@keyframes intro-out { to { opacity: 0; } }
+@keyframes intro-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes intro-hand-over { from { opacity: 1; } to { opacity: 0; } }
+@keyframes intro-ripple { from { width: 90px; height: 90px; border-width: 4px; opacity: 0.35; } to { width: 280px; height: 280px; border-width: 1px; opacity: 0; } }
+@keyframes intro-beat { 0% { transform: scale(1); } 24% { transform: scale(1.12); } 44% { transform: scale(0.97); } 64% { transform: scale(1.08); } 100% { transform: scale(1); } }
+/* Where the mark lands so it sits exactly on the cross inside the full logo, before the logo takes over. */
+@keyframes intro-glide { from { transform: translateX(0) scale(1); } to { transform: translateX(-68px) scale(0.837); } }
+@keyframes intro-letters { from { clip-path: inset(0 62% 0 0); } to { clip-path: inset(0 0 0 0); } }
+@keyframes intro-ecg { to { stroke-dashoffset: 0; } }
+@keyframes intro-ecg-tip { 0% { offset-distance: 0%; opacity: 1; } 96% { opacity: 1; } 100% { offset-distance: 100%; opacity: 0; } }
+@keyframes intro-tagline { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes intro-skip { from { opacity: 0; } to { opacity: 0.8; } }
