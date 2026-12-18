@@ -6,7 +6,8 @@ changes over the WebSocket; `loop()` calls `tick()` every few seconds from the a
 * The clock is injectable (`now`, or the module-level `clock`), so tests move time forward instead of sleeping.
 * A pass is idempotent: a timeout is acted on once (the case leaves the assigned state), an alert is unique per
   (type, case, stage), a resolved alert stays resolved, and an alert escalates once. Running it twice changes nothing.
-* All case changes go through services (`_move` inside a transaction), with the actor "system:escalation".
+* All case changes go through services (`_move` inside a transaction), with the actor "system:escalation". On PostgreSQL
+  each case is its own transaction, so dispatchers and field apps are not held up for the length of a pass.
 * Production note: this runs inside the API process. With several workers every one would run the loop, so production
   needs a single-worker lock (for example one PostgreSQL advisory lock) before it is scaled out. See README.
 """
@@ -16,7 +17,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from . import config
+from . import config, pg
 from . import push
 from . import services as svc
 from .db import clock_override, parse_iso
@@ -64,22 +65,35 @@ def _iso(t: datetime) -> str:
 
 # ---------------------------------------------------------------- one pass
 
-def run_once(now: datetime | None = None) -> Changes:
+def run_once(now: datetime | None = None, guard=lambda: None) -> Changes:
+    """One pass. `guard` is called before every unit of work and raises LockLost when the pass no longer holds its lock."""
     now = now or clock()
     with clock_override(now):  # events and timestamps written by this pass carry the pass's clock
-        return _pass(now)
+        return _pass(now, guard)
 
 
-def _pass(now: datetime) -> Changes:
+def _pass(now: datetime, guard) -> Changes:
     changes = Changes()
-    _expire_unaccepted(now, changes)
-    svc.record_coverage()  # for the coverage-gap report
-    cases = {c["id"]: c for c in svc.list_cases("active")}
-    available = _available_responders()
-    _raise_alerts(now, cases, available, changes)
-    _resolve_alerts(now, cases, available, changes)
-    _escalate(now, changes)
+    try:
+        _phases(now, guard, changes)
+    except (svc.LockLost, pg.DeadlineExceeded) as e:  # stop here; what was committed stays, and is published
+        log.warning("escalation pass stopped early: %s", e)
     return changes
+
+
+def _phases(now: datetime, guard, changes: Changes) -> None:
+    _expire_unaccepted(now, changes, guard)
+    svc.record_coverage()  # for the coverage-gap report
+    # Read before the cases: an alert another instance raises in between must not be judged against an older case list.
+    open_before = svc.open_alerts()
+    cases = {c["id"]: c for c in svc.list_cases("active", limit=1000)}
+    available = _available_responders()
+    guard()
+    _raise_alerts(now, cases, available, changes, guard)
+    guard()
+    _resolve_alerts(now, open_before, cases, available, changes, guard)
+    guard()
+    _escalate(now, changes, guard)
 
 
 def _available_responders() -> dict[str, set[int]]:
@@ -90,7 +104,7 @@ def _available_responders() -> dict[str, set[int]]:
     return out
 
 
-def _expire_unaccepted(now: datetime, changes: Changes) -> None:
+def _expire_unaccepted(now: datetime, changes: Changes, guard) -> None:
     timeout = timedelta(seconds=svc.dispatch_setting("accept_timeout_sec", config.ACCEPT_TIMEOUT_SEC))
     waiting = [
         c for c in svc.list_cases("active")
@@ -100,17 +114,19 @@ def _expire_unaccepted(now: datetime, changes: Changes) -> None:
         since = svc.assigned_since(c["id"], c["status"])
         if since is None or now - parse_iso(since) < timeout:
             continue
-        done = svc.expire_assignment(c["id"], ACTOR, _iso(now))
-        if not done:
-            continue
-        changes.cases.add(c["id"])
-        changes.responders.add(done["responder_id"])
-        _alert(
-            "ACCEPT_TIMEOUT", c, len(svc.tried_responders(c["id"])),
-            f"{done['responder_code']} did not accept {c['code']} in time", now, changes,
-        )
-        if svc.dispatch_setting("auto_reassign", 1) >= 1:
-            _reassign(c["id"], done["role"], changes)
+        guard()
+        with svc._tx():  # one case at a time: withdraw, alert and reassign together, then let other writers in
+            done = svc.expire_assignment(c["id"], ACTOR, _iso(now), timeout)  # decided again under the lock
+            if not done:
+                continue
+            changes.cases.add(c["id"])
+            changes.responders.add(done["responder_id"])
+            _alert(
+                "ACCEPT_TIMEOUT", c, len(svc.tried_responders(c["id"])),
+                f"{done['responder_code']} did not accept {c['code']} in time", now, changes,
+            )
+            if svc.dispatch_setting("auto_reassign", 1) >= 1:
+                _reassign(c["id"], done["role"], changes)
 
 
 def _reassign(case_id: int, role: str, changes: Changes) -> None:
@@ -154,8 +170,9 @@ def _nobody_free(case: dict, available: dict[str, set[int]]) -> bool:
     return all(not (available[t] - tried) for t in types)
 
 
-def _raise_alerts(now: datetime, cases: dict[int, dict], available: dict, changes: Changes) -> None:
+def _raise_alerts(now: datetime, cases: dict[int, dict], available: dict, changes: Changes, guard) -> None:
     for c in cases.values():
+        guard()
         if c["priority"] == "CRITICAL" and c["status"] in (S.NEW.value, S.TRIAGED.value):
             _alert("NEW_CRITICAL_SOS", c, 0, f"Critical SOS {c['code']} in {c['area']}: {c['description'] or 'no description'}", now, changes)
         if c["status"] == S.AMBULANCE_REQUESTED.value and c["bike_id"]:  # the bike reported that the patient needs a hospital
@@ -225,8 +242,9 @@ def _still_true(alert: dict, case: dict | None, available: dict) -> bool:
     return True
 
 
-def _resolve_alerts(now: datetime, cases: dict[int, dict], available: dict, changes: Changes) -> None:
-    for a in svc.open_alerts():
+def _resolve_alerts(now: datetime, alerts: list[dict], cases: dict[int, dict], available: dict, changes: Changes, guard) -> None:
+    for a in alerts:
+        guard()
         case = cases.get(a["case_id"]) if a["case_id"] else None
         if a["case_id"] and case is None:  # not active any more (closed, cancelled)
             case = None
@@ -234,15 +252,19 @@ def _resolve_alerts(now: datetime, cases: dict[int, dict], available: dict, chan
             changes.alerts.append(("resolved", svc.resolve_alert(a["id"], _iso(now))))
 
 
-def _escalate(now: datetime, changes: Changes) -> None:
+def _escalate(now: datetime, changes: Changes, guard) -> None:
     for a in svc.open_alerts():
+        guard()
         if a["acknowledged_at"] or a["escalation_level"] >= 1:
             continue
         setting = svc.alert_setting(a["alert_type"])
         if not setting or not setting["enabled"]:
             continue
         if now - parse_iso(a["created_at"]) >= timedelta(minutes=setting["escalate_after_minutes"]):
-            changes.alerts.append(("updated", svc.escalate_alert(a["id"], setting["escalate_to_roles"], _iso(now))))
+            with svc._tx():
+                current = svc.get_alert(a["id"])  # it may have been acknowledged meanwhile
+                if current["open"] and not current["acknowledged_at"] and current["escalation_level"] < 1:
+                    changes.alerts.append(("updated", svc.escalate_alert(a["id"], setting["escalate_to_roles"], _iso(now))))
 
 
 # ---------------------------------------------------------------- publishing and the loop
@@ -262,8 +284,18 @@ async def publish(changes: Changes) -> None:
 
 
 async def tick(now: datetime | None = None) -> Changes:
-    changes = run_once(now)
-    if changes:
+    """One pass, then publish what changed. Only one pass runs at a time across all instances (see services.exclusive): a
+    caller that finds another pass running returns at once with no changes, and the running pass does the work."""
+    token = None if pg.has_deadline() else pg.start_deadline(config.PG_PASS_DEADLINE_SEC)  # from a request: its own deadline applies
+    try:
+        with svc.exclusive() as lock:
+            if not lock.acquired:
+                return Changes()
+            changes = run_once(now, lock.check)
+    finally:
+        if token is not None:
+            pg.end_deadline(token)
+    if changes:  # published after the pass committed, so a dashboard that re-reads sees the new state
         await publish(changes)
     return changes
 

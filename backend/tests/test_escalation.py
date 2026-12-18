@@ -288,18 +288,29 @@ def test_alert_settings_carry_the_escalation_fields():
     assert audit and "escalate_to_roles" in str(audit[0]["after"])
 
 
+# Minutes counted from "now" on every read: they move by themselves while a slow database is being asked, stored state does not.
+_LIVE_TIMERS = ("elapsed_min", "assign_min", "on_scene_min")
+
+
+def _everything_stored(c) -> dict:
+    """Every row a pass can touch, plus the case list as the API shows it (without the live timers)."""
+    listed = c.get("/api/cases?scope=all", headers=H(c, "admin")).json()
+    for case in listed:
+        case["sla"] = {k: v for k, v in case["sla"].items() if k not in _LIVE_TIMERS}
+    tables = ("cases", "case_events", "alerts", "responder_assignments", "case_tried_responders", "responders")
+    rows = {t: [dict(r) for r in conn().execute(f"SELECT * FROM {t} ORDER BY 1, 2").fetchall()] for t in tables}
+    return {"api": listed, **rows}
+
+
 def test_the_pass_is_safe_to_run_twice():
     c = admin()
     case_in_state(c, "BIKE_ASSIGNED")
     c.post("/api/cases", json=CRITICAL_CALL, headers=H(c, "asha"))
     first = run(c, 200)
     assert first["cases"] and first["alerts"]
-    snapshot = (c.get("/api/cases?scope=all", headers=H(c, "admin")).json(),
-                [(a["id"], a["escalation_level"], a["resolved_at"]) for a in escalation.svc.open_alerts()])
+    snapshot = _everything_stored(c)
     assert run(c, 200) == {"cases": [], "alerts": []}                                      # nothing left to do
-    again = (c.get("/api/cases?scope=all", headers=H(c, "admin")).json(),
-             [(a["id"], a["escalation_level"], a["resolved_at"]) for a in escalation.svc.open_alerts()])
-    assert again == snapshot
+    assert _everything_stored(c) == snapshot
 
 
 def test_run_once_takes_an_injected_clock_and_needs_no_http():

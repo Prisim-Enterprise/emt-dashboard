@@ -18,7 +18,7 @@ from . import config
 
 
 class NotConfigured(RuntimeError):
-    """Supabase sign-in is not set up on this server (EMT_SUPABASE_URL is empty)."""
+    """Supabase sign-in is not set up on this server (neither EMT_SUPABASE_URL nor SUPABASE_URL is set)."""
 
 
 _lock = threading.Lock()
@@ -31,7 +31,7 @@ def _b64(part: str) -> bytes:
 
 
 def _fetch_jwks() -> list[dict]:
-    url = f"{config.SUPABASE_URL}/auth/v1/.well-known/jwks.json"
+    url = f"{config.LOGIN_SUPABASE_URL}/auth/v1/.well-known/jwks.json"
     with urllib.request.urlopen(url, timeout=10) as resp:  # noqa: S310 - fixed https URL from settings
         return json.loads(resp.read())["keys"]
 
@@ -68,7 +68,7 @@ def _key(kid: str) -> ecdsa.VerifyingKey | None:
 def verify(token: str) -> dict | None:
     """The claims of a valid, unexpired access token from this project's Supabase Auth; None otherwise.
     Blocking (it may fetch the keys): call it from a thread."""
-    if not config.SUPABASE_URL:
+    if not config.LOGIN_SUPABASE_URL:
         raise NotConfigured("Phone sign-in is not set up on this server yet")
     try:
         head_b64, body_b64, sig_b64 = token.split(".")
@@ -85,7 +85,7 @@ def verify(token: str) -> dict | None:
     now = time.time()
     aud = claims.get("aud")
     if (
-        claims.get("iss") != f"{config.SUPABASE_URL}/auth/v1"
+        claims.get("iss") != f"{config.LOGIN_SUPABASE_URL}/auth/v1"
         or config.SUPABASE_AUDIENCE not in (aud if isinstance(aud, list) else [aud])
         or claims.get("role") != "authenticated"
         or not isinstance(claims.get("sub"), str) or not claims["sub"]

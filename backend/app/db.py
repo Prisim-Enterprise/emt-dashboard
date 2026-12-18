@@ -1,7 +1,7 @@
 """SQLite storage using Python's built-in sqlite3.
 
 SQLAlchemy's compiled extension is blocked by Windows Application Control on the dev PC,
-so Phase 0 talks to SQLite directly. All SQL lives in this file and services.py; moving
+so Phase 0 talks to SQLite directly. All SQL lives in this file, services.py, master.py, reports.py and customer.py; moving
 to PostgreSQL + PostGIS later means replacing this layer, not the API.
 """
 
@@ -9,7 +9,7 @@ import random
 import sqlite3
 from datetime import datetime, timezone
 
-from . import config, emergency
+from . import config, emergency, pg
 from .config import DB_PATH
 from .permissions import Role
 from .security import hash_password
@@ -157,6 +157,20 @@ CREATE TABLE IF NOT EXISTS case_guidance (
     at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS ix_guidance_case ON case_guidance(case_id, at);
+-- Body areas a doctor marked on the patient's body figure (health data). A mark is never deleted: removing it
+-- sets removed_at / removed_by, so who marked and who corrected what stays on record.
+CREATE TABLE IF NOT EXISTS case_body_marks (
+    id INTEGER PRIMARY KEY,
+    case_id INTEGER NOT NULL REFERENCES cases(id),
+    region TEXT NOT NULL,                       -- body.Region
+    finding TEXT NOT NULL,                      -- body.Finding
+    note TEXT,
+    actor TEXT NOT NULL,
+    at TEXT NOT NULL,
+    removed_at TEXT,
+    removed_by TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_body_marks_case ON case_body_marks(case_id, at);
 -- The team chat thread of a case (one per case). Append-only: the triggers below refuse any edit or delete.
 -- sender_* come from the login; for a CALL row, call_with / call_outcome / text (the note) describe a call made outside the system.
 CREATE TABLE IF NOT EXISTS case_messages (
@@ -239,6 +253,14 @@ CREATE TABLE IF NOT EXISTS case_duplicate_links (
 );
 
 -- Editable rules, seeded from config.py. One SLA row per priority.
+-- Current price and on/off of each bookable service (codes in config.SERVICE_CATALOG). Seeded from config; staff edit
+-- it in the dashboard. A booking copies the price when it is made, so a later change never touches it.
+CREATE TABLE IF NOT EXISTS service_prices (
+    option TEXT PRIMARY KEY,
+    price_inr INTEGER NOT NULL CHECK (price_inr > 0),
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    updated_at TEXT
+);
 CREATE TABLE IF NOT EXISTS sla_rules (
     priority TEXT PRIMARY KEY CHECK (priority IN ('CRITICAL', 'HIGH', 'NORMAL')),
     assign_min REAL NOT NULL CHECK (assign_min > 0),
@@ -300,6 +322,8 @@ CREATE TABLE IF NOT EXISTS responder_assignments (
 );
 CREATE INDEX IF NOT EXISTS ix_assign_responder ON responder_assignments(responder_id, started_at);
 CREATE INDEX IF NOT EXISTS ix_assign_case ON responder_assignments(case_id);
+-- A responder is on one case at a time, whatever the application does.
+CREATE UNIQUE INDEX IF NOT EXISTS ux_assign_open ON responder_assignments(responder_id) WHERE ended_at IS NULL;
 -- Spells when an area had fewer available bikes than the minimum, recorded by the escalation pass (so at its interval),
 -- from the day this table was added. ended_at is NULL while the gap is still open.
 CREATE TABLE IF NOT EXISTS coverage_gaps (
@@ -375,6 +399,8 @@ CREATE TABLE IF NOT EXISTS auth_events (
     ip TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_auth_events_at ON auth_events(at);
+-- The registration limit counts wrong keys per address in a time window; every instance reads this same log.
+CREATE INDEX IF NOT EXISTS ix_auth_events_ip_at ON auth_events(ip, at);
 -- One customer-app install = one USER_APP account (no password) plus this row. Nothing about the phone is stored.
 CREATE TABLE IF NOT EXISTS app_installs (
     user_id INTEGER PRIMARY KEY REFERENCES users(id),
@@ -484,6 +510,7 @@ CREATE TABLE IF NOT EXISTS customer_items (
     id TEXT NOT NULL,
     data TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT '',         -- list order; '' = saved before this column existed
     PRIMARY KEY (install_id, kind, id)
 );
 CREATE TABLE IF NOT EXISTS customer_consent (
@@ -526,6 +553,16 @@ CREATE TABLE IF NOT EXISTS record_access_log (
     actor TEXT NOT NULL,
     at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS ix_record_access_at ON record_access_log(at);
+-- Which staff member opened which patient's profile. Kept after the profile is gone; ids only, no names.
+CREATE TABLE IF NOT EXISTS patient_access_log (
+    id INTEGER PRIMARY KEY,
+    install_id INTEGER NOT NULL,
+    patient_id TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_patient_access_at ON patient_access_log(at);
 CREATE TABLE IF NOT EXISTS bookings (
     id TEXT PRIMARY KEY,
     install_id INTEGER NOT NULL REFERENCES users(id),
@@ -570,6 +607,31 @@ CREATE TABLE IF NOT EXISTS customer_notifications (
     read_at TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_customer_notifications ON customer_notifications(install_id, created_at);
+-- A family member's photo from the customer app's profile, so responders can recognise the patient. One per patient;
+-- the file is patients/<install>/<stored_as> (app/files.py). Personal data: erased with "Delete my data".
+CREATE TABLE IF NOT EXISTS customer_patient_photos (
+    install_id INTEGER NOT NULL REFERENCES users(id),
+    patient_id TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    updated_at TEXT NOT NULL,
+    stored_as TEXT,                              -- file name; NULL = from before this column: <patient_id>.img
+    PRIMARY KEY (install_id, patient_id)
+);
+-- Files whose row is gone but which still have to be removed from storage. Written in the same transaction as the
+-- delete, so "Delete my data" is finished even if the storage was unreachable at that moment.
+CREATE TABLE IF NOT EXISTS file_deletions (
+    path TEXT PRIMARY KEY,
+    at TEXT NOT NULL
+);
+-- The patient's photo as it was when the SOS was raised (copied from the profile, so later changes don't touch the
+-- case). Health data: staff with clinical view, and the responder or hospital on the case.
+CREATE TABLE IF NOT EXISTS case_patient_photos (
+    case_id INTEGER PRIMARY KEY REFERENCES cases(id),
+    mime_type TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    at TEXT NOT NULL
+);
 -- Photos the caller added to their SOS from the app (at most 3 per case). Health data: staff with clinical view only.
 CREATE TABLE IF NOT EXISTS case_photos (
     id INTEGER PRIMARY KEY,
@@ -661,48 +723,162 @@ def parse_iso(value: str) -> datetime:
     return datetime.fromisoformat(value)
 
 
-_conn: sqlite3.Connection | None = None
+_conn = None  # sqlite3.Connection, or pg.PgConnection when DATABASE_URL is set
 
 
-def conn() -> sqlite3.Connection:
-    """One shared connection. All DB work runs on the server's event-loop thread."""
+def is_postgres() -> bool:
+    """True when the app talks to PostgreSQL (hosting). Without DATABASE_URL it uses the SQLite file (local development, tests)."""
+    return bool(config.DATABASE_URL)
+
+
+def conn():
+    """One shared connection. All DB work runs on the server's event-loop thread (or, hosted, one request at a time per
+    function instance). Both kinds offer execute(sql, args) with `?` placeholders and rows readable by name."""
     global _conn
     if _conn is None:
-        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-        _conn = sqlite3.connect(DB_PATH, check_same_thread=False, isolation_level=None)
-        _conn.row_factory = sqlite3.Row
-        _conn.execute("PRAGMA foreign_keys = ON")
-        _conn.execute("PRAGMA journal_mode = WAL")
+        if is_postgres():
+            # The adapter needs to know which tables return an id and which column each case-insensitive index protects.
+            # Translating the schema is what records that, so do it for every process, not only the one that runs the DDL
+            # (on an existing database, and so on almost every serverless instance, the DDL is skipped).
+            pg.translate_schema(SCHEMA + AUTH_SCHEMA + CUSTOMER_SCHEMA)
+            _conn = pg.PgConnection(config.DATABASE_URL, config.PG_SCHEMA)
+        else:
+            DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+            _conn = sqlite3.connect(DB_PATH, check_same_thread=False, isolation_level=None)
+            _conn.row_factory = sqlite3.Row
+            _conn.execute("PRAGMA foreign_keys = ON")
+            _conn.execute("PRAGMA journal_mode = WAL")
     return _conn
+
+
+_lock_conn = None
+
+
+def lock_conn():
+    """A second PostgreSQL connection that only holds the escalation lock (services.exclusive): the pass commits its work in
+    short transactions on conn(), and the lock has to outlive them."""
+    global _lock_conn
+    if _lock_conn is None:
+        _lock_conn = pg.PgConnection(config.DATABASE_URL, config.PG_SCHEMA)
+    return _lock_conn
+
+
+# Bump when SCHEMA / AUTH_SCHEMA / migrate() change. A PostgreSQL database that already carries this version skips the DDL at
+# start-up (a serverless function cold-starts often, and 60 CREATE statements per start is wasted work and a race).
+SCHEMA_VERSION = "5"  # 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: riders and crew, push, responder SOS, shifts
+_PG_LOCK = 7_243_001  # advisory-lock key that serialises schema creation between instances starting at the same time
+
+
+def _pg_schema_current(c) -> bool:
+    if c.execute("SELECT to_regclass('app_config') IS NOT NULL AS ok").fetchone()["ok"] is False:
+        return False
+    row = c.execute("SELECT value FROM app_config WHERE key = 'schema_version'").fetchone()
+    return bool(row) and row["value"] == SCHEMA_VERSION
+
+
+def _create_pg_schema(c) -> None:
+    c.execute("BEGIN")
+    try:
+        c.execute("SELECT pg_advisory_xact_lock(?)", (_PG_LOCK,))  # released at COMMIT; a second instance waits here, then finds the work done
+        c.executescript(pg.translate_schema(SCHEMA + AUTH_SCHEMA + CUSTOMER_SCHEMA))
+        c.execute("COMMIT")
+    except BaseException:
+        c.execute("ROLLBACK")
+        raise
+    migrate(c)
+    c.execute(
+        "INSERT INTO app_config (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (SCHEMA_VERSION,),
+    )
 
 
 def init_db(seed: bool = True) -> None:
     c = conn()
-    c.executescript(SCHEMA)
-    c.executescript(AUTH_SCHEMA)
-    c.executescript(CUSTOMER_SCHEMA)
-    migrate(c)
-    if seed and c.execute("SELECT COUNT(*) FROM areas").fetchone()[0] == 0:
-        _seed(c)
-    seed_rules(c)
-    # Demo accounts exist only in dev. Outside dev the users table starts empty.
-    if seed and config.is_dev() and c.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
-        _seed_users(c)
+    if is_postgres():
+        if not _pg_schema_current(c):
+            _create_pg_schema(c)
+    else:
+        c.executescript(SCHEMA)
+        c.executescript(AUTH_SCHEMA)
+        c.executescript(CUSTOMER_SCHEMA)
+        migrate(c)
+    try:
+        if seed and c.execute("SELECT COUNT(*) FROM areas").fetchone()[0] == 0:
+            _seed(c)
+        seed_rules(c)
+        # Demo accounts exist only in dev. Outside dev the users table starts empty.
+        if seed and config.is_dev() and c.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
+            _seed_users(c)
+    except BaseException:
+        if c.in_transaction:  # the connection is shared: a seeding transaction must not stay open behind an error
+            c.execute("ROLLBACK")
+        raise
+
+
+_RESET_TABLES = (
+    "booking_events", "bookings", "customer_items", "customer_consent", "customer_consent_log", "customer_records",
+    "record_access_log", "patient_access_log", "customer_notifications", "customer_patient_photos", "file_deletions",
+    "case_patient_photos", "case_photos", "customer_devices", "customer_accounts", "service_prices",
+    "install_sos", "app_installs", "app_config", "case_duplicate_links", "hospital_prealerts", "responder_assignments",
+    "coverage_gaps", "chat_reads", "case_messages", "case_vitals", "case_guidance", "case_body_marks", "treatment_updates", "alerts",
+    "case_tried_responders", "case_events", "users", "responders", "cases", "doctors", "hospital_specialties", "hospitals",
+    "specialties", "ambulance_partners", "wards", "areas", "divisions", "sla_rules", "priority_rules", "settings",
+    "alert_settings", "config_audit",
+)
+
+
+def _restore_script(tpl: str) -> str:
+    """One multi-statement script (a single round trip, a single transaction): empty the tables, copy the seeded rows back
+    parents first (the responders -> cases foreign key is deferred), and move each identity counter past the copied ids."""
+    parts = ["TRUNCATE TABLE " + ", ".join(_RESET_TABLES) + " RESTART IDENTITY CASCADE"]
+    parts += [f'INSERT INTO {t} SELECT * FROM "{tpl}".{t}' for t in reversed(_RESET_TABLES)]
+    parts += [
+        f"SELECT setval(pg_get_serial_sequence('{t}', 'id'), COALESCE((SELECT MAX(id) FROM {t}), 0) + 1, false)"
+        for t in _RESET_TABLES if t in pg.ID_TABLES
+    ]
+    # The seed stamps these with "now". The copy keeps the time it was taken, so a test late in a run would find every
+    # bed count and GPS position minutes old.
+    now = now_iso()
+    parts += [
+        f"UPDATE {t} SET {col} = '{now}' WHERE {col} IS NOT NULL"
+        for t, col in (("hospitals", "beds_updated_at"), ("responders", "last_seen"), ("users", "created_at"))
+    ]
+    return "; ".join(parts)
 
 
 def reset_db() -> None:
     c = conn()
+    if is_postgres():
+        # Dev and tests only (the endpoint needs EMT_ENV=dev). Emptying the tables keeps the schema, its RLS and its triggers.
+        if not config.is_dev():
+            raise RuntimeError("reset_db is for development and tests only")
+        tpl = f"{config.PG_SCHEMA}_tpl" if config.PG_SCHEMA else None
+        if tpl and c.execute("SELECT to_regnamespace(?) IS NOT NULL AS ok", (tpl,)).fetchone()["ok"]:
+            # Tests: restore the seeded rows from the copy taken on the first reset, in ONE round trip (seeding row by row
+            # over a network takes about 20 s per test).
+            c.execute(_restore_script(tpl))
+            return
+        c.execute("TRUNCATE TABLE " + ", ".join(_RESET_TABLES) + " RESTART IDENTITY CASCADE")
+        c.execute(
+            "INSERT INTO app_config (key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (SCHEMA_VERSION,),
+        )
+        init_db(seed=True)
+        if tpl:  # a throwaway test schema: keep a copy of the seeded state for the next reset
+            c.execute(f'CREATE SCHEMA "{tpl}"; ' + "; ".join(f'CREATE TABLE "{tpl}".{t} AS TABLE {t}' for t in _RESET_TABLES))
+        return
     # responders and cases reference each other, so drop with FK checks off.
     # auth_events is kept: the login log is an audit trail, not demo data. config_audit is cleared because it
     # describes the demo rows being wiped, and their ids restart from 1 (dev only; production has no reset).
     c.execute("PRAGMA foreign_keys = OFF")
     c.executescript(
-        "DROP TABLE IF EXISTS customer_items; DROP TABLE IF EXISTS customer_consent; DROP TABLE IF EXISTS customer_consent_log; DROP TABLE IF EXISTS customer_records; DROP TABLE IF EXISTS record_access_log; DROP TABLE IF EXISTS booking_events; DROP TABLE IF EXISTS bookings; DROP TABLE IF EXISTS customer_notifications; DROP TABLE IF EXISTS customer_devices; DROP TABLE IF EXISTS case_photos; DROP TABLE IF EXISTS customer_accounts;"
-        "DROP TABLE IF EXISTS vehicle_checklists; DROP TABLE IF EXISTS crew_shifts; DROP TABLE IF EXISTS responder_sos; DROP TABLE IF EXISTS push_tokens; DROP TABLE IF EXISTS rider_codes; DROP TABLE IF EXISTS riders; DROP TABLE IF EXISTS install_sos; DROP TABLE IF EXISTS app_installs; DROP TABLE IF EXISTS app_config; DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS responder_assignments; DROP TABLE IF EXISTS coverage_gaps; DROP TABLE IF EXISTS chat_reads; DROP TABLE IF EXISTS case_messages; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
+        "DROP TABLE IF EXISTS file_deletions; DROP TABLE IF EXISTS patient_access_log; DROP TABLE IF EXISTS customer_items; DROP TABLE IF EXISTS customer_consent; DROP TABLE IF EXISTS customer_consent_log; DROP TABLE IF EXISTS customer_records; DROP TABLE IF EXISTS record_access_log; DROP TABLE IF EXISTS booking_events; DROP TABLE IF EXISTS bookings; DROP TABLE IF EXISTS customer_notifications; DROP TABLE IF EXISTS customer_devices; DROP TABLE IF EXISTS case_photos; DROP TABLE IF EXISTS case_patient_photos; DROP TABLE IF EXISTS customer_patient_photos; DROP TABLE IF EXISTS customer_accounts;"
+        "DROP TABLE IF EXISTS service_prices;"
+        "DROP TABLE IF EXISTS vehicle_checklists; DROP TABLE IF EXISTS crew_shifts; DROP TABLE IF EXISTS responder_sos; DROP TABLE IF EXISTS push_tokens; DROP TABLE IF EXISTS rider_codes; DROP TABLE IF EXISTS riders; DROP TABLE IF EXISTS install_sos; DROP TABLE IF EXISTS app_installs; DROP TABLE IF EXISTS app_config; DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS responder_assignments; DROP TABLE IF EXISTS coverage_gaps; DROP TABLE IF EXISTS chat_reads; DROP TABLE IF EXISTS case_messages; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS case_body_marks; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
         "DROP TABLE IF EXISTS cases; DROP TABLE IF EXISTS doctors; DROP TABLE IF EXISTS hospital_specialties;"
         "DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS specialties; DROP TABLE IF EXISTS ambulance_partners;"
         "DROP TABLE IF EXISTS wards; DROP TABLE IF EXISTS areas; DROP TABLE IF EXISTS divisions;"
-        "DROP TABLE IF EXISTS sla_rules; DROP TABLE IF EXISTS priority_rules; DROP TABLE IF EXISTS settings; DROP TABLE IF EXISTS alert_settings;"
+        "DROP TABLE IF EXISTS sla_rules; DROP TABLE IF EXISTS priority_rules; DROP TABLE IF EXISTS settings; DROP TABLE IF EXISTS alert_settings; DROP TABLE IF EXISTS service_prices;"
         "DROP TABLE IF EXISTS config_audit;"
     )
     c.execute("PRAGMA foreign_keys = ON")
@@ -711,11 +887,14 @@ def reset_db() -> None:
 
 # ---------------------------------------------------------------- migration of databases made by earlier versions
 
-def _columns(c: sqlite3.Connection, table: str) -> set[str]:
+def _columns(c, table: str) -> set[str]:
+    if is_postgres():
+        rows = c.execute("SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ?", (table,))
+        return {r[0] for r in rows.fetchall()}
     return {r[1] for r in c.execute(f"PRAGMA table_info({table})").fetchall()}
 
 
-def _add_column(c: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+def _add_column(c, table: str, column: str, ddl: str) -> None:
     if column not in _columns(c, table):
         c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
@@ -740,9 +919,9 @@ def migrate(c: sqlite3.Connection) -> None:
         if "specialties" in _columns(c, "hospitals"):
             for h in c.execute("SELECT id, specialties FROM hospitals").fetchall():
                 for name in {n.strip() for n in (h["specialties"] or "").split(",") if n.strip()}:
-                    c.execute("INSERT OR IGNORE INTO specialties (name) VALUES (?)", (name,))
+                    c.execute("INSERT INTO specialties (name) VALUES (?) ON CONFLICT DO NOTHING", (name,))
                     sid = c.execute("SELECT id FROM specialties WHERE name = ?", (name,)).fetchone()[0]
-                    c.execute("INSERT OR IGNORE INTO hospital_specialties (hospital_id, specialty_id) VALUES (?, ?)", (h["id"], sid))
+                    c.execute("INSERT INTO hospital_specialties (hospital_id, specialty_id) VALUES (?, ?) ON CONFLICT DO NOTHING", (h["id"], sid))
             c.execute("ALTER TABLE hospitals DROP COLUMN specialties")
 
         _add_column(c, "responders", "registration_no", "TEXT")
@@ -771,8 +950,16 @@ def migrate(c: sqlite3.Connection) -> None:
         if _columns(c, "bookings"):  # the table comes with the customer schema; an older database may not have it yet
             for col in ("contact_phone", "assigned_phone"):
                 _add_column(c, "bookings", col, "TEXT")
+            # The customer's rating after the visit, and when their inbox asked for it.
+            for col, decl in (("feedback_rating", "INTEGER CHECK (feedback_rating BETWEEN 1 AND 5)"), ("feedback_comment", "TEXT"),
+                              ("feedback_at", "TEXT"), ("feedback_asked_at", "TEXT")):
+                _add_column(c, "bookings", col, decl)
+        if _columns(c, "customer_patient_photos"):
+            _add_column(c, "customer_patient_photos", "stored_as", "TEXT")
+        if _columns(c, "customer_items"):
+            _add_column(c, "customer_items", "created_at", "TEXT NOT NULL DEFAULT ''")
         # The caller's live position from the customer app, until someone is on scene.
-        for col, decl in (("caller_lat", "REAL"), ("caller_lng", "REAL"), ("caller_accuracy_m", "REAL"), ("caller_located_at", "TEXT")):
+        for col, decl in (("caller_lat", "DOUBLE PRECISION"), ("caller_lng", "DOUBLE PRECISION"), ("caller_accuracy_m", "DOUBLE PRECISION"), ("caller_located_at", "TEXT")):
             _add_column(c, "cases", col, decl)
         c.execute("UPDATE cases SET created_by = (SELECT e.actor FROM case_events e WHERE e.case_id = cases.id ORDER BY e.id LIMIT 1) WHERE created_by IS NULL")
         _add_column(c, "case_events", "kind", "TEXT")
@@ -785,8 +972,8 @@ def migrate(c: sqlite3.Connection) -> None:
         if old:
             for t in ("SLA_ASSIGN_BREACH", "SLA_ON_SCENE_BREACH"):
                 c.execute(
-                    "INSERT OR IGNORE INTO alert_settings (alert_type, enabled, roles, escalate_after_minutes, escalate_to_roles) "
-                    "VALUES (?, ?, ?, ?, ?)",
+                    "INSERT INTO alert_settings (alert_type, enabled, roles, escalate_after_minutes, escalate_to_roles) "
+                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
                     (t, old["enabled"], old["roles"], old["escalate_after_minutes"], old["escalate_to_roles"]),
                 )
             c.execute("DELETE FROM alert_settings WHERE alert_type = 'SLA_BREACH'")
@@ -828,11 +1015,11 @@ def seed_rules(c: sqlite3.Connection) -> None:
     c.execute("BEGIN")
     for priority in ("CRITICAL", "HIGH", "NORMAL"):
         c.execute(
-            "INSERT OR IGNORE INTO sla_rules (priority, assign_min, on_scene_min) VALUES (?, ?, ?)",
+            "INSERT INTO sla_rules (priority, assign_min, on_scene_min) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
             (priority, config.SLA_ASSIGN_MIN, config.SLA_ON_SCENE_MIN),
         )
     for etype, priority in emergency.DEFAULT_PRIORITY.items():
-        c.execute("INSERT OR IGNORE INTO priority_rules (emergency_type, priority) VALUES (?, ?)", (etype, priority))
+        c.execute("INSERT INTO priority_rules (emergency_type, priority) VALUES (?, ?) ON CONFLICT DO NOTHING", (etype, priority))
     for key, value in (
         ("accept_timeout_sec", config.ACCEPT_TIMEOUT_SEC),
         ("min_bikes_per_area", config.MIN_BIKES_PER_AREA),
@@ -845,11 +1032,13 @@ def seed_rules(c: sqlite3.Connection) -> None:
         ("max_sos_per_hour_per_install", config.MAX_SOS_PER_HOUR_PER_INSTALL),  # beyond this the SOS is still created, but flagged (placeholder)
         ("shift1_start_hour", 6), ("shift2_start_hour", 14), ("shift3_start_hour", 22),  # report shifts, IST hours (placeholder: 06-14, 14-22, 22-06)
     ):
-        c.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (key, value))
+        c.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT DO NOTHING", (key, value))
+    for option, (_, price, *_) in config.SERVICE_CATALOG.items():
+        c.execute("INSERT INTO service_prices (option, price_inr, active) VALUES (?, ?, 1) ON CONFLICT DO NOTHING", (option, price))
     for alert_type, roles in ALERT_DEFAULTS.items():
         c.execute(
-            "INSERT OR IGNORE INTO alert_settings (alert_type, enabled, roles, escalate_after_minutes, escalate_to_roles) "
-            "VALUES (?, 1, ?, ?, ?)",
+            "INSERT INTO alert_settings (alert_type, enabled, roles, escalate_after_minutes, escalate_to_roles) "
+            "VALUES (?, 1, ?, ?, ?) ON CONFLICT DO NOTHING",
             (alert_type, json.dumps(roles), ESCALATE_AFTER_MIN, json.dumps(ESCALATE_TO)),
         )
     c.execute("COMMIT")
@@ -932,5 +1121,5 @@ def _seed_users(c: sqlite3.Connection) -> None:
     c.execute("BEGIN")
     for username, display, role, rid, hid in rows:
         c.execute(sql, (username, display, hash_password(config.DEV_PASSWORD), role.value, rid, hid, ts))
-    c.execute("INSERT OR IGNORE INTO app_config (key, value) VALUES ('registration_key_hash', ?)", (hash_password(config.DEV_APP_KEY),))  # dev only
+    c.execute("INSERT INTO app_config (key, value) VALUES ('registration_key_hash', ?) ON CONFLICT DO NOTHING", (hash_password(config.DEV_APP_KEY),))  # dev only
     c.execute("COMMIT")

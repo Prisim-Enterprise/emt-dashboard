@@ -112,7 +112,7 @@ def test_only_dispatch_operations_and_admin_handle_bookings():
     assert c.get("/api/bookings/nope").status_code == 404
 
 
-def test_open_dashboards_hear_about_booking_changes_and_the_app_does_not():
+def test_open_dashboards_hear_about_booking_changes_and_the_app_only_its_own_inbox_entry():
     c = fresh_client()
     h = install(c)
     app_token = h["Authorization"].split()[1]
@@ -124,8 +124,44 @@ def test_open_dashboards_hear_about_booking_changes_and_the_app_does_not():
             if msg["type"] == "booking":
                 break
         assert msg == {"type": "booking", "id": b["id"]}
-        # the app's feed carries its own cases only: cancel a case of its own and the first thing it hears is that case
+        # the app hears no "booking" message, only its own new inbox entry
+        first = json.loads(app_ws.receive_text())
+        assert first["type"] == "notification" and first["notification"]["title"] == "Booking confirmed"
+        # and its own cases: cancel a case of its own and the next thing it hears is that case
         sos = c.post("/api/cases", json={"lat": 12.926, "lng": 77.585, "source": "APP"}, headers=h).json()
         c.post(f"/api/cases/{sos['id']}/caller-cancel", headers=h)
         first = json.loads(app_ws.receive_text())
         assert first["type"] == "case"
+
+
+def test_inbox_entries_reach_the_customers_open_feed_at_once_and_nobody_elses():
+    c = fresh_client()
+    h, other = install(c), install(c)
+    tok = lambda hdr: hdr["Authorization"].split()[1]
+    with c.websocket_connect(f"/ws?token={tok(h)}") as mine, c.websocket_connect(f"/ws?token={tok(other)}") as theirs, \
+            c.websocket_connect(f"/ws?token={token(c, 'asha')}") as staff:
+        with clock_override(NOW):
+            b = book(c, h)
+            got = json.loads(mine.receive_text())
+            assert got["type"] == "notification"
+            entry = got["notification"]
+            assert entry == c.get(f"{P}/notifications", headers=h).json()["data"][0]  # the same shape as the inbox list
+            assert entry["read"] is False and entry["route"] == f"/booking/{b['id']}"
+            # staff assign someone: the customer hears that too, live
+            assert c.post(f"/api/bookings/{b['id']}/assign", json={"name": "Nurse Demo"}).status_code == 200
+            got = json.loads(mine.receive_text())
+            assert got["type"] == "notification" and "Nurse Demo" in got["notification"]["body"]
+            # the other install's own booking is the first and only entry it hears; it never got the first install's
+            book(c, other, slot_index=1)
+            got = json.loads(theirs.receive_text())
+            assert got["type"] == "notification" and got["notification"]["title"] == "Booking confirmed"
+            assert c.get(f"{P}/notifications", headers=other).json()["data"][0]["id"] == got["notification"]["id"]
+        # staff never receive inbox entries: the last message they get is the "booking" one
+        seen = []
+        c.post(f"/api/cases", json={"lat": 12.926, "lng": 77.585, "source": "APP"}, headers=h)
+        while True:
+            m = json.loads(staff.receive_text())
+            seen.append(m["type"])
+            if m["type"] == "case":
+                break
+        assert "notification" not in seen

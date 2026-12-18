@@ -1,6 +1,7 @@
 """Hospital coordination: pre-alerts, bed data, specialty ranking, treatment updates, outcomes and feedback."""
 
 import logging
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from starlette.websockets import WebSocketDisconnect
@@ -10,6 +11,10 @@ from app.realtime import hub
 from helpers import SOS, H, _STEPS, case_in_state, fresh_client, token
 
 SECRET = "SECRET-PATIENT-DETAIL"
+
+
+def three_hours_ago():
+    return (datetime.now(timezone.utc) - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
 def run(c, advance_sec=0):
@@ -238,11 +243,16 @@ def test_the_bike_on_its_own_case_may_set_clinical_details_but_no_one_else_in_th
 
 # ---------------------------------------------------------------- bed data
 
+def age_beds(hours: int) -> None:
+    """Make hospital 1's bed count look `hours` old."""
+    then = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(timespec="milliseconds")
+    conn().execute("UPDATE hospitals SET beds_updated_at = ? WHERE id = 1", (then,))
+
 def test_the_hospital_updates_its_beds_and_old_counts_show_as_stale():
     c = fresh_client()
     fresh = next(h for h in c.get("/api/hospitals").json() if h["id"] == 1)
     assert fresh["beds_stale"] is False and fresh["bed_age_min"] < 5 and fresh["bed_stale_after_min"] == 120
-    conn().execute("UPDATE hospitals SET beds_updated_at = replace(strftime('%Y-%m-%dT%H:%M:%f', 'now', '-3 hours'), ' ', 'T') || 'Z' WHERE id = 1")
+    age_beds(hours=3)
     old = next(h for h in c.get("/api/hospitals").json() if h["id"] == 1)
     assert old["beds_stale"] is True and 170 < old["bed_age_min"] < 190
 
@@ -253,7 +263,7 @@ def test_the_hospital_updates_its_beds_and_old_counts_show_as_stale():
     for who in ("asha", "vikram", "B-JAY-1", "demo-app"):
         assert c.post("/api/hospitals/1/beds", json={"beds_available": 1}, headers=H(c, who)).status_code == 403, who
     # the stale age is a rule; an admin edit restarts the clock too
-    conn().execute("UPDATE hospitals SET beds_updated_at = replace(strftime('%Y-%m-%dT%H:%M:%f', 'now', '-3 hours'), ' ', 'T') || 'Z' WHERE id = 1")
+    age_beds(hours=3)
     assert c.put("/api/admin/rules/dispatch", json={"bed_stale_min": 600}, headers=H(c, "admin")).status_code == 200
     assert next(h for h in c.get("/api/hospitals").json() if h["id"] == 1)["beds_stale"] is False
     c.patch("/api/admin/hospitals/1", json={"beds_available": 9}, headers=H(c, "admin"))

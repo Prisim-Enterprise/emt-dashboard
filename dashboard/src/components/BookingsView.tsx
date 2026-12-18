@@ -25,6 +25,7 @@ interface Booking {
   paymentStatus: "pending" | "paid" | "refundInitiated" | "refunded";
   payment: { method?: string; receiptNumber?: string; paidAt?: string } | null;
   createdAt: string;
+  feedback: { rating: number; comment: string | null; at: string } | null;
   events?: { action: string; actor: string; note: string | null; at: string }[];
 }
 
@@ -42,7 +43,7 @@ const PAYMENT: Record<Booking["paymentStatus"], string> = {
 };
 const ACTION: Record<string, string> = {
   CREATED: "Booked", RESCHEDULED: "Rescheduled", CANCELLED: "Cancelled", PAID: "Paid online", MARKED_PAID: "Marked paid",
-  ASSIGNED: "Assigned", REFUND_STARTED: "Refund started", REFUND_BY_HAND: "Refund by hand",
+  ASSIGNED: "Assigned", REFUND_STARTED: "Refund started", REFUND_BY_HAND: "Refund by hand", FEEDBACK: "Rated by the customer",
 };
 
 const todayIst = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
@@ -50,6 +51,7 @@ const slotText = (b: Booking) =>
   `${istTime(b.slot.start)} – ${new Date(b.slot.end).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false })}`;
 
 export function BookingsView({ user, refresh }: { user: Me; refresh: number }) {
+  const [showServices, setShowServices] = useState(false);
   const [scope, setScope] = useState<"upcoming" | "all">("upcoming");
   const [day, setDay] = useState("");
   const [kind, setKind] = useState("");
@@ -67,6 +69,8 @@ export function BookingsView({ user, refresh }: { user: Me; refresh: number }) {
   }, [scope, day, refresh]);
 
   const shown = (list ?? []).filter((b) => !kind || b.kind === kind);
+  const ratings = shown.flatMap((b) => (b.feedback ? [b.feedback.rating] : []));
+  const average = ratings.length ? (ratings.reduce((a, r) => a + r, 0) / ratings.length).toFixed(1) : null;
   const unassigned = shown.filter((b) => b.status === "confirmed" && !b.assignedTo).length;
 
   return (
@@ -75,7 +79,9 @@ export function BookingsView({ user, refresh }: { user: Me; refresh: number }) {
         <div className="page-head">
           <h2>Bookings</h2>
           <span className="muted small">Home visits, ambulances and funeral services booked in the customer app. Times are India time. Updates live.</span>
+          <button onClick={() => setShowServices(!showServices)}>{showServices ? "Hide services and prices" : "Services and prices"}</button>
         </div>
+        {showServices && <ServicesPanel canManage={can(user, "services.manage")} />}
         <div className="toolbar">
           <select value={scope} onChange={(e) => setScope(e.target.value as "upcoming" | "all")} aria-label="Which bookings">
             <option value="upcoming">Upcoming</option>
@@ -88,7 +94,7 @@ export function BookingsView({ user, refresh }: { user: Me; refresh: number }) {
             <option value="">All services</option>
             {Object.entries(KIND).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
           </select>
-          {list && <span className="muted small">{shown.length} shown{unassigned ? ` · ${unassigned} not assigned yet` : ""}</span>}
+          {list && <span className="muted small">{shown.length} shown{unassigned ? ` · ${unassigned} not assigned yet` : ""}{average ? ` · rated ${average} of 5 on average (${ratings.length})` : ""}</span>}
         </div>
         {error && <div className="login-msg error">{error}</div>}
         <div className="bookings-layout">
@@ -103,7 +109,7 @@ export function BookingsView({ user, refresh }: { user: Me; refresh: number }) {
                   <td className="small">{b.address.addressLine ?? "–"}</td>
                   <td>{b.assignedTo ?? (b.status === "confirmed" ? <span className="pill warnpill">Not assigned</span> : <span className="muted">–</span>)}</td>
                   <td className="small nowrap">₹{b.priceInr} · {PAYMENT[b.paymentStatus]}</td>
-                  <td><span className={`pill booking-${b.status}`}>{b.status}</span></td>
+                  <td><span className={`pill booking-${b.status}`}>{b.status}</span>{b.feedback && <div className="small nowrap" aria-label={`Rated ${b.feedback.rating} of 5`}>★ {b.feedback.rating} of 5</div>}</td>
                 </tr>
               ))}
               {list && !shown.length && <tr><td colSpan={7} className="muted">No bookings match.</td></tr>}
@@ -169,6 +175,7 @@ function BookingPanel({ id, refresh, canManage, onClose }: { id: string; refresh
         <div><dt>Price</dt><dd>₹{b.priceInr} · {b.paymentMode === "payNow" ? "pay online" : "pay at the visit"} · {PAYMENT[b.paymentStatus]}{b.payment?.method ? ` (${b.payment.method})` : ""}</dd></div>
         <div><dt>Assigned</dt><dd>{b.assignedTo ? <>{b.assignedTo}{b.assignedPhone && <> · <a href={`tel:${b.assignedPhone}`}>{b.assignedPhone}</a></>}</> : <span className="muted">nobody yet</span>}</dd></div>
         <div><dt>Status</dt><dd>{b.status}{b.cancelledAt ? ` · ${istTime(b.cancelledAt)}` : ""}</dd></div>
+        {b.feedback && <div><dt>Feedback</dt><dd><b>{b.feedback.rating} of 5</b>{b.feedback.comment ? ` · "${b.feedback.comment}"` : ""} <span className="muted">· {istTime(b.feedback.at)}</span></dd></div>}
       </dl>
       {error && <div className="login-msg error">{error}</div>}
 
@@ -211,5 +218,92 @@ function BookingPanel({ id, refresh, canManage, onClose }: { id: string; refresh
         ))}
       </ul>
     </aside>
+  );
+}
+
+/** A bookable service (GET /api/services): the same list the customer app shows. */
+interface Service {
+  option: string;
+  category: string;
+  priceInr: number;
+  priceUnit: "visit" | "day";
+  durationMinutes: number;
+  active: boolean;
+  updatedAt: string | null;
+}
+
+function ServicesPanel({ canManage }: { canManage: boolean }) {
+  const [list, setList] = useState<Service[] | null>(null);
+  const [prices, setPrices] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    http.get<Service[]>("/services").then(setList).catch((e: Error) => setError(e.message));
+  }, []);
+
+  const save = async (s: Service, body: { priceInr?: number; active?: boolean }, confirmText: string) => {
+    if (!window.confirm(confirmText)) return;
+    setBusy(s.option);
+    try {
+      const updated = await http.put<Service>(`/services/${s.option}`, body);
+      setList((l) => (l ?? []).map((x) => (x.option === s.option ? updated : x)));
+      setPrices((p) => { const { [s.option]: _, ...rest } = p; return rest; });
+      setError(null);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="card">
+      <h3>Services and prices</h3>
+      <p className="muted small">
+        What the customer app offers. A new price applies to new bookings at once; bookings already made keep their price.
+        A paused service is hidden in the app and can't be booked; its existing bookings stay. Prices are in whole rupees, tax included.
+      </p>
+      {error && <div className="login-msg error">{error}</div>}
+      <table className="table">
+        <thead><tr><th>Service</th><th>Type</th><th>Price (₹)</th><th>Status</th><th>Changed</th></tr></thead>
+        <tbody>
+          {(list ?? []).map((s) => {
+            const draft = prices[s.option] ?? String(s.priceInr);
+            const value = Number(draft);
+            const changed = draft !== String(s.priceInr);
+            const valid = Number.isInteger(value) && value > 0 && value <= 100000;
+            return (
+              <tr key={s.option}>
+                <td>{SERVICE[s.option] ?? s.option}<div className="muted small">{s.durationMinutes >= 1440 ? "per day" : `${s.durationMinutes} min`}</div></td>
+                <td>{KIND[s.category] ?? s.category}</td>
+                <td className="nowrap">
+                  {canManage ? (
+                    <form onSubmit={(e) => { e.preventDefault(); if (changed && valid) save(s, { priceInr: value }, `Change ${SERVICE[s.option] ?? s.option} from ₹${s.priceInr} to ₹${value}${s.priceUnit === "day" ? " per day" : ""}?`); }}>
+                      <input type="number" min={1} max={100000} step={1} value={draft} aria-label={`Price of ${SERVICE[s.option] ?? s.option}`} style={{ width: 90 }}
+                        onChange={(e) => setPrices({ ...prices, [s.option]: e.target.value })} />
+                      {changed && <button type="submit" disabled={busy === s.option || !valid}>Save</button>}
+                    </form>
+                  ) : <>₹{s.priceInr}{s.priceUnit === "day" ? " / day" : ""}</>}
+                </td>
+                <td>
+                  <span className={`pill ${s.active ? "on" : "off"}`}>{s.active ? "Bookable" : "Paused"}</span>
+                  {canManage && (
+                    <button className="link" disabled={busy === s.option}
+                      onClick={() => save(s, { active: !s.active }, s.active
+                        ? `Pause ${SERVICE[s.option] ?? s.option}? Customers can't book it until you resume it.`
+                        : `Resume ${SERVICE[s.option] ?? s.option}? Customers can book it again.`)}>
+                      {s.active ? "Pause" : "Resume"}
+                    </button>
+                  )}
+                </td>
+                <td className="small muted">{s.updatedAt ? istTime(s.updatedAt) : "–"}</td>
+              </tr>
+            );
+          })}
+          {!list && !error && <tr><td colSpan={5} className="muted">Loading…</td></tr>}
+        </tbody>
+      </table>
+    </div>
   );
 }

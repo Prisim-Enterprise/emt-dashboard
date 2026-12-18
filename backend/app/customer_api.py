@@ -8,15 +8,18 @@ Only USER_APP accounts (an app install) may call these, and each sees only its o
 import asyncio
 import re
 from datetime import timezone
+import asyncio
+import logging
 from typing import Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from . import config
 from . import customer as cus
 from . import services as svc
+from . import files
 from . import supabase_auth as supa
 from .auth import User, require
 from .permissions import Role
@@ -25,6 +28,7 @@ from .security import make_token
 from .services import BadRequest
 
 router = APIRouter()
+log = logging.getLogger("emt.customer")
 P = "/api/app/v1"
 
 _guard = require("customer.self")
@@ -89,9 +93,11 @@ class ConsentIn(BaseModel):
 
 
 @router.delete(f"{P}/me")
-async def delete_me(user: User = Depends(install)):
+async def delete_me(background: BackgroundTasks, user: User = Depends(install)):
     """DPDP right to erasure. The install's token stops working afterwards; the app then wipes the phone."""
     cus.delete_account(user.id)
+    background.add_task(cus.purge_files)
+    await patients_changed()
     return {}
 
 
@@ -102,13 +108,21 @@ async def get_consent(user: User = Depends(install)):
 
 @router.put(f"{P}/me/consent")
 async def put_consent(body: ConsentIn, user: User = Depends(install)):
-    return cus.put_consent(user.id, body.version, body.acceptedAt)
+    out = cus.put_consent(user.id, body.version, body.acceptedAt)
+    await patients_changed()
+    return out
 
 
 @router.delete(f"{P}/me/consent")
 async def withdraw_consent(user: User = Depends(install)):
     cus.withdraw_consent(user.id)
+    await patients_changed()
     return {}
+
+
+async def patients_changed() -> None:
+    """Doctors with the Patients page open re-fetch what they are looking at. Carries no data."""
+    await hub.broadcast({"type": "patient"})
 
 
 # ---------------------------------------------------------------- profile (offline-first: create-or-replace PUTs)
@@ -121,10 +135,14 @@ def _item_routes(kind: str, plural: str) -> None:
         return {"data": cus.list_items(user.id, kind)}
 
     async def put(item_id: str, body: dict, user: User = Depends(install)):
-        return cus.put_item(user.id, kind, _id(item_id), _check_item(kind, body))
+        out = cus.put_item(user.id, kind, _id(item_id), _check_item(kind, body))
+        await patients_changed()
+        return out
 
-    async def delete(item_id: str, user: User = Depends(install)):
+    async def delete(item_id: str, background: BackgroundTasks, user: User = Depends(install)):
         cus.delete_item(user.id, kind, _id(item_id))
+        background.add_task(cus.purge_files)
+        await patients_changed()
         return {}
 
     router.add_api_route(f"{P}/me/{plural}", list_, methods=["GET"], name=f"list_{kind}s")
@@ -134,6 +152,29 @@ def _item_routes(kind: str, plural: str) -> None:
 
 for _kind, _plural in _PATHS.items():
     _item_routes(_kind, _plural)
+
+
+@router.put(f"{P}/me/patients/{{patient_id}}/photo")
+async def put_patient_photo(patient_id: str, background: BackgroundTasks, photo: UploadFile = File(...), user: User = Depends(install)):
+    """A family member's photo (JPG or PNG, 1 MB), so a responder can recognise the patient. Create or replace."""
+    await cus.put_patient_photo(user.id, _id(patient_id), await photo.read(cus.MAX_PATIENT_PHOTO_BYTES + 1))
+    background.add_task(cus.purge_files)  # the photo it replaced
+    await patients_changed()
+    return {}
+
+
+@router.get(f"{P}/me/patients/{{patient_id}}/photo")
+async def get_patient_photo(patient_id: str, user: User = Depends(install)):
+    data, mime = await cus.patient_photo(user.id, _id(patient_id))
+    return Response(data, media_type=mime, headers={"Cache-Control": "private, no-store"})
+
+
+@router.delete(f"{P}/me/patients/{{patient_id}}/photo")
+async def delete_patient_photo(patient_id: str, background: BackgroundTasks, user: User = Depends(install)):
+    cus.delete_patient_photo(user.id, _id(patient_id))
+    background.add_task(cus.purge_files)
+    await patients_changed()
+    return {}
 
 
 # ---------------------------------------------------------------- medical records
@@ -156,33 +197,45 @@ async def upload_record(
 ):
     data = await file.read(config.MAX_RECORD_BYTES + 1)
     meta = {"id": id, "patientId": patientId, "type": type, "title": title, "documentDate": documentDate, "notes": notes or None}
-    return cus.create_record(user.id, meta, file.filename or "document", data)
+    out = await cus.create_record(user.id, meta, file.filename or "document", data)
+    await patients_changed()
+    return out
 
 
 @router.get(f"{P}/records/{{record_id}}/file")
 async def record_file(record_id: str, user: User = Depends(install)):
-    path, mime, name = cus.record_file(user.id, record_id)
-    if not path.exists():
-        raise HTTPException(404, "The file is missing")
-    return FileResponse(path, media_type=mime, filename=name, headers={"Cache-Control": "no-store"})
+    data, mime, name = await cus.record_file(user.id, record_id)
+    return Response(data, media_type=mime, headers={"Cache-Control": "no-store", "Content-Disposition": files.safe_name(name)})
 
 
 @router.patch(f"{P}/records/{{record_id}}")
 async def update_record(record_id: str, body: dict, user: User = Depends(install)):
-    return cus.update_record(user.id, record_id, body, user.actor)
+    out = cus.update_record(user.id, record_id, body, user.actor)
+    await patients_changed()
+    return out
 
 
 @router.delete(f"{P}/records/{{record_id}}")
-async def delete_record(record_id: str, user: User = Depends(install)):
+async def delete_record(record_id: str, background: BackgroundTasks, user: User = Depends(install)):
     cus.delete_record(user.id, record_id, user.actor)
+    background.add_task(cus.purge_files)
+    await patients_changed()
     return {}
 
 
 # ---------------------------------------------------------------- bookings and payments
 
 async def booking_changed(booking_id: str) -> None:
-    """Tell open dashboards (staff with bookings.view) to refresh this booking. Carries the id only."""
+    """Tell open dashboards (staff with bookings.view) to refresh this booking (carries the id only), and send the
+    customer's new inbox entries to their app's open live feed."""
     await hub.broadcast({"type": "booking", "id": booking_id})
+    await send_new_notifications()
+
+
+async def send_new_notifications() -> None:
+    """Each new inbox entry goes live to its own install: {"type": "notification", "notification": <inbox entry>}."""
+    for install_id, entry in cus.take_new_notifications():
+        await hub.send_to_install(install_id, {"type": "notification", "notification": entry})
 
 
 class SlotIn(BaseModel):
@@ -199,10 +252,16 @@ class BookingIn(BaseModel):
     paymentMode: Literal["payNow", "payLater"]
     notes: str | None = Field(default=None, max_length=1000)
     contactPhone: str | None = Field(default=None, max_length=20)  # the signed-in number, for staff to call before the visit
+    expectedPriceInr: int | None = Field(default=None, ge=0)  # the price the customer saw; 409 if the catalog changed since
 
 
 class RescheduleIn(BaseModel):
     slot: SlotIn
+
+
+class BookingFeedbackIn(BaseModel):
+    rating: int = Field(ge=1, le=5)
+    comment: str | None = Field(default=None, max_length=1000)
 
 
 class PaymentIn(BaseModel):
@@ -210,6 +269,12 @@ class PaymentIn(BaseModel):
     razorpay_order_id: str = Field(max_length=80)
     razorpay_signature: str | None = Field(default=None, max_length=200)
     method: str | None = Field(default=None, max_length=40)
+
+
+@router.get(f"{P}/services")
+async def services(_: User = Depends(install)):
+    """Every bookable service with its current price, paused ones too (active: false). The app hides paused ones."""
+    return {"data": cus.list_services()}
 
 
 @router.get(f"{P}/bookings/slots")
@@ -241,6 +306,45 @@ async def cancel_booking(booking_id: str, user: User = Depends(install)):
     out = cus.cancel_booking(user.id, booking_id, user.actor)
     await booking_changed(booking_id)
     return out
+
+
+@router.post(f"{P}/bookings/{{booking_id}}/feedback")
+async def booking_feedback(booking_id: str, body: BookingFeedbackIn, user: User = Depends(install)):
+    """A 1 to 5 rating and a comment, once, after the visit is over."""
+    out = cus.give_booking_feedback(user.id, booking_id, body.rating, body.comment, user.actor)
+    await booking_changed(booking_id)
+    return out
+
+
+async def feedback_loop(interval: float) -> None:
+    """Asks customers to rate visits that have just ended."""
+    while True:
+        try:
+            if cus.ask_for_feedback():
+                await send_new_notifications()
+        except Exception:  # a bad pass must not stop the loop
+            log.exception("asking for booking feedback failed")
+        await asyncio.sleep(interval)
+
+
+async def customer_chores() -> None:
+    """Hosted: one pass of what the two loops do locally. A failure is logged and never fails the escalation call."""
+    try:
+        cus.ask_for_feedback()
+        await send_new_notifications()  # also the entries this escalation pass wrote for an SOS
+        await cus.purge_files()
+    except Exception:
+        log.exception("customer-app chores failed")
+
+
+async def file_delete_loop(interval: float) -> None:
+    """Finishes file deletions that could not be done at once (storage unreachable, server restarted)."""
+    while True:
+        try:
+            await cus.purge_files()
+        except Exception:  # a bad pass must not stop the loop
+            log.exception("removing deleted files failed")
+        await asyncio.sleep(interval)
 
 
 @router.post(f"{P}/bookings/{{booking_id}}/payment/order")

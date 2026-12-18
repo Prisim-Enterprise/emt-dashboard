@@ -141,6 +141,45 @@ def test_record_edit_sharing_and_delete():
     assert c.get(f"{P}/records/r1/file", headers=h).status_code == 404
 
 
+# ---------------------------------------------------------------- patient photos
+
+JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 64
+
+
+def test_patient_photo_is_create_or_replace_checked_and_private_to_the_install():
+    c = fresh_client()
+    h = install(c)
+    url = f"{P}/me/patients/p1/photo"
+    assert c.get(url, headers=h).status_code == 404
+    assert c.put(url, files={"photo": ("p.jpg", JPEG)}, headers=h).status_code == 200
+    assert c.get(url, headers=h).content == JPEG
+    assert c.put(url, files={"photo": ("p.png", PNG)}, headers=h).status_code == 200  # replace
+    got = c.get(url, headers=h)
+    assert got.content == PNG and got.headers["content-type"] == "image/png"
+    assert c.put(url, files={"photo": ("doc.pdf", PDF)}, headers=h).status_code == 400
+    assert c.put(url, files={"photo": ("big.jpg", JPEG + b"\x00" * (1024 * 1024))}, headers=h).status_code == 400
+    assert c.put(f"{P}/me/patients/bad%20id/photo", files={"photo": ("p.jpg", JPEG)}, headers=h).status_code == 400
+    assert c.get(url, headers=install(c)).status_code == 404  # another install's patient p1 is someone else
+    assert c.get(url, headers=H(c, "admin")).status_code == 403  # staff never read it here
+    assert c.delete(url, headers=h).status_code == 200 and c.delete(url, headers=h).status_code == 200
+    assert c.get(url, headers=h).status_code == 404
+
+
+def test_deleting_a_patient_or_the_account_removes_the_photo():
+    c = fresh_client()
+    h = install(c)
+    for pid in ("gone-1", "kept-2"):
+        c.put(f"{P}/me/patients/{pid}", json={**PATIENT, "name": f"Demo {pid}"}, headers=h)
+        c.put(f"{P}/me/patients/{pid}/photo", files={"photo": ("p.jpg", JPEG)}, headers=h)
+    c.delete(f"{P}/me/patients/gone-1", headers=h)
+    assert c.get(f"{P}/me/patients/gone-1/photo", headers=h).status_code == 404
+    assert c.get(f"{P}/me/patients/kept-2/photo", headers=h).status_code == 200
+    folder = config.UPLOAD_DIR / "patients"
+    assert not any(folder.rglob("gone-1-*")) and any(folder.rglob("kept-2-*"))
+    assert c.delete(f"{P}/me", headers=h).status_code == 200
+    assert not any(folder.rglob("kept-2-*"))  # "Delete my data" removes the files too
+
+
 # ---------------------------------------------------------------- bookings
 
 def _slot(c, h, option="generalPhysician", day="2026-12-16"):
@@ -186,6 +225,71 @@ def test_booking_price_comes_from_the_server_and_slots_are_checked():
         assert c.get(f"{P}/bookings", headers=install(c)).json() == {"data": []}
     with clock_override(NOW + timedelta(days=3)):
         assert c.get(f"{P}/bookings", headers=h).json()["data"][0]["status"] == "completed"
+
+
+def test_services_list_every_service_with_its_price_in_display_order():
+    c = fresh_client()
+    data = c.get(f"{P}/services", headers=install(c)).json()["data"]
+    assert [s["option"] for s in data] == list(config.SERVICE_CATALOG)
+    gp = data[0]
+    assert gp == {"option": "generalPhysician", "category": "doctorVisit", "priceInr": config.SERVICE_CATALOG["generalPhysician"][1],
+                  "priceUnit": "visit", "durationMinutes": 45, "active": True, "updatedAt": None}
+    freezer = next(s for s in data if s["option"] == "freezerBox")
+    assert freezer["priceUnit"] == "day" and freezer["durationMinutes"] == 1440
+
+
+def test_staff_price_change_applies_to_new_bookings_only_and_is_audited():
+    c = fresh_client()
+    h = install(c)
+    ops = H(c, "vikram")
+    with clock_override(NOW):
+        slots = _slot(c, h)
+        old = _book(c, h, slots[0]).json()
+        r = c.put("/api/services/generalPhysician", json={"priceInr": 899}, headers=ops)
+        assert r.status_code == 200 and r.json()["priceInr"] == 899, r.text
+        assert c.get(f"{P}/services", headers=h).json()["data"][0]["priceInr"] == 899
+        new = _book(c, h, slots[1]).json()
+        assert new["priceInr"] == 899
+        assert next(b for b in c.get(f"{P}/bookings", headers=h).json()["data"] if b["id"] == old["id"])["priceInr"] == 799
+        moved = c.patch(f"{P}/bookings/{old['id']}", json={"slot": slots[2]}, headers=h).json()
+        assert moved["priceInr"] == 799  # rescheduling keeps the price it was booked at
+    assert c.put("/api/services/generalPhysician", json={"priceInr": 0}, headers=ops).status_code == 422
+    assert c.put("/api/services/spaDay", json={"priceInr": 100}, headers=ops).status_code == 404
+    assert c.put("/api/services/generalPhysician", json={}, headers=ops).status_code == 422
+    audit = c.get("/api/admin/audit", params={"entity": "service"}, headers=H(c, "admin")).json()
+    assert len(audit) == 1 and audit[0]["entity_id"] == "generalPhysician" and "vikram" in audit[0]["actor"]
+
+
+def test_a_changed_price_is_refused_when_the_app_showed_the_old_one():
+    c = fresh_client()
+    h = install(c)
+    with clock_override(NOW):
+        slot = _slot(c, h)[0]
+        c.put("/api/services/generalPhysician", json={"priceInr": 899}, headers=H(c, "admin"))
+        body = {"option": "generalPhysician", "patientId": "p1", "patientName": "Demo Patient", "address": ADDRESS,
+                "slot": slot, "paymentMode": "payLater", "notes": None}
+        stale = c.post(f"{P}/bookings", json={**body, "expectedPriceInr": 799}, headers=h)
+        assert stale.status_code == 409 and "899" in stale.json()["detail"]
+        assert c.get(f"{P}/bookings", headers=h).json() == {"data": []}
+        ok = c.post(f"{P}/bookings", json={**body, "expectedPriceInr": 899}, headers=h)
+        assert ok.status_code == 200 and ok.json()["priceInr"] == 899
+
+
+def test_a_paused_service_has_no_slots_and_cannot_be_booked_but_existing_bookings_stay():
+    c = fresh_client()
+    h = install(c)
+    admin = H(c, "admin")
+    with clock_override(NOW):
+        slots = _slot(c, h)
+        b = _book(c, h, slots[0]).json()
+        assert c.put("/api/services/generalPhysician", json={"active": False}, headers=admin).json()["active"] is False
+        assert next(s for s in c.get(f"{P}/services", headers=h).json()["data"] if s["option"] == "generalPhysician")["active"] is False
+        assert _slot(c, h) == []
+        assert _book(c, h, slots[1]).status_code == 409
+        assert c.patch(f"{P}/bookings/{b['id']}", json={"slot": slots[2]}, headers=h).status_code == 200
+        assert c.get(f"{P}/bookings", headers=h).json()["data"][0]["status"] == "confirmed"
+        c.put("/api/services/generalPhysician", json={"active": True}, headers=admin)
+        assert _slot(c, h) == slots
 
 
 def test_reschedule_and_cancel_follow_the_two_hour_rule():

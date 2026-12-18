@@ -109,7 +109,11 @@ login success and failure is stored in the `auth_events` table.
 | `EMT_JWT_SECRET` | none | Token signing key, 32+ characters. In dev only, if unset, one is generated into `backend/.jwt_secret` (git-ignored) and reused. |
 | `EMT_DEV_PASSWORD` | `change-me-dev` | Password given to the demo accounts when they are seeded (dev only). Never a real credential. |
 | `EMT_SCRYPT_N` | `16384` | Password hashing cost (stored inside each hash, so it can be raised later). Tests set it very low. |
-| `EMT_DB_PATH` | `backend/emt.db` | SQLite file. |
+| `EMT_DB_PATH` | `backend/emt.db` | SQLite file (used when `DATABASE_URL` is not set). |
+| `DATABASE_URL` | none | PostgreSQL address, with its password: on the server only. See [docs/HOSTING.md](docs/HOSTING.md). |
+| `EMT_SUPABASE_URL` | `SUPABASE_URL` | The Supabase project the customer app signs in with by phone OTP. Set it when that is a different project from the one hosting the database. Sign-in is off when neither is set. |
+| `SUPABASE_SECRET_KEY` | none | The Supabase project's secret key (`sb_secret_...`). When set (with `SUPABASE_URL`), uploaded files go to a **private** Supabase Storage bucket instead of `EMT_UPLOAD_DIR`. It can read everything in the project: set it on the server only. Run `python -m app.manage check-files` once: it creates the bucket, refuses a public one and tries a made-up file. |
+| `EMT_FILES_BUCKET` | `emt-files` | The bucket's name. Supabase's database backups do not include these files: back the bucket up separately. |
 | `EMT_MSG91_AUTH_KEY`, `EMT_MSG91_TEMPLATE_ID` | none | MSG91 account and DLT-approved template for riders' sign-in codes. Without them phone sign-in is off (in dev the API shows the code instead). |
 | `EMT_MSG91_CODE_VARIABLE` | `otp` | Name of the code's variable in that template. |
 | `EMT_FIREBASE_PROJECT_ID` | none | Firebase project whose phone sign-ins are accepted at `POST /api/auth/firebase` (rider and crew apps), for example `emt-customer-app`. Not a secret: tokens are checked against Google's public keys. Without it that sign-in answers `503`. |
@@ -409,7 +413,23 @@ Windows Application Control blocks some compiled packages here, so:
 - No SQLAlchemy (its DLL is blocked). Storage is Python's built-in `sqlite3` in [backend/app/db.py](backend/app/db.py).
 - Rollup's native module is blocked, so [dashboard/package.json](dashboard/package.json) overrides it with `@rollup/wasm-node`.
 
-The production server won't have these limits; PostgreSQL + PostGIS replaces SQLite there.
+The hosted system does not have these limits and uses PostgreSQL on Supabase (next section). PostGIS is not used yet: distances are straight-line in Python.
+
+## Hosting (Supabase + Vercel)
+
+The same code runs hosted: Supabase Postgres (Mumbai) for the database, Supabase Realtime Broadcast for live updates, Supabase `pg_cron` for the escalation schedule, and Vercel for the
+Python API (`bom1`) and the dashboard. Everything about it (channels, tokens, environment variable names, set-up and deployment steps, costs) is in [docs/HOSTING.md](docs/HOSTING.md).
+Locally nothing changes: with no `DATABASE_URL` the API uses the SQLite file, the in-process WebSocket and the in-process escalation loop.
+
+- **Database.** Set `DATABASE_URL` (the Supabase pooler connection string; set it for one PowerShell session with `$env:DATABASE_URL = Read-Host "Paste the Supabase connection string"`, never in a file) and the API
+  uses PostgreSQL. `python -m app.manage init-db` creates the tables (Row Level Security on, no policy, so the public Supabase key reads nothing) and `python -m app.manage check-database` proves it.
+- **First admin on the hosted database.** With `DATABASE_URL` set, from `backend`: `..\.venv\Scripts\python.exe -m app.manage create-user --username <name> --role ADMIN`. Production creates no demo accounts.
+- **Live updates.** Hosted, the API publishes to private Realtime channels and a client gets a 5-minute token from `GET /api/realtime/token` (after the normal login) that lists the channels it may join.
+  **Revocation delay:** blocking an install, deactivating a user or changing a role takes effect on the REST API at once, but a live feed that is already open stays open until its current token expires:
+  **at most 5 minutes**; after that the client cannot get a new token. (Locally the in-process hub drops a blocked install immediately.)
+- **Escalation.** Hosted, `POST /api/internal/escalate` (secret header only, never a user token) runs one pass; `pg_cron` calls it every 5 seconds. An advisory lock makes overlapping calls safe.
+- **Tests.** The suite runs on SQLite by default (Python 3.11 and 3.12). To run it on PostgreSQL set `EMT_TEST_DATABASE_URL` (a session-mode string, port 5432) and `EMT_ALLOW_TEST_ON_THIS_DB=yes`; it uses a throwaway
+  schema and refuses to start without the opt-in. Never set that opt-in once the system holds real data.
 
 ## Placeholders to confirm with operations
 
@@ -425,6 +445,7 @@ The production server won't have these limits; PostgreSQL + PostGIS replaces SQL
 - Customer-app limits: 1 open SOS and 5 SOS per hour per install (rules, 0 = no limit); `SOS_RATE_EXCEEDED` goes to Dispatch; install token valid 180 days; 10 wrong registration keys per address per 10 minutes. All my defaults.
 - Location update frequency the apps should keep (every 5 s en route, every 15 s otherwise; the dashboard marks a position stale after 60 s) is my recommendation, not confirmed.
 - Hospitals and fleet in the seed data are demo values.
+- Hosting: Realtime token life 5 minutes (so a revoked account's live feed can stay open up to 5 minutes), escalation pass every 5 seconds, the Vercel function time limit (30 s) and the Pro-plan costs in docs/HOSTING.md are my choices and estimates, not confirmed.
 - Masking for the Auditor (first letter of names, last two digits of phones), the vitals ranges accepted, and the Doctor posting treatment only after handover are my choices, not confirmed.
 
 ## What's next

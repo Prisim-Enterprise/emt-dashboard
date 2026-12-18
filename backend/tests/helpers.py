@@ -4,6 +4,7 @@ import os
 
 from fastapi.testclient import TestClient
 
+from app.db import conn, is_postgres
 from app.main import app
 from app.permissions import Role
 
@@ -78,3 +79,29 @@ def case_in_state(c: TestClient, state: str = "NEW", sos: dict | None = None) ->
         if reached == state:
             return case
     raise AssertionError(f"unknown state {state}")
+
+
+def table_columns(table: str) -> dict[str, bool]:
+    """Column name -> whether an INSERT has to supply it, on SQLite and on PostgreSQL."""
+    if not is_postgres():
+        return {r["name"]: bool(r["notnull"] and r["dflt_value"] is None and not r["pk"]) for r in conn().execute(f"PRAGMA table_info({table})")}
+    rows = conn().execute(
+        "SELECT column_name, is_nullable, column_default, is_identity FROM information_schema.columns "
+        "WHERE table_schema = current_schema() AND table_name = ? ORDER BY ordinal_position",
+        (table,),
+    ).fetchall()
+    return {r["column_name"]: r["is_nullable"] == "NO" and r["column_default"] is None and r["is_identity"] == "NO" for r in rows}
+
+
+def insert_many(table: str, columns: list[str], rows: list[tuple], chunk: int = 500) -> None:
+    """Multi-row INSERTs: thousands of single-row ones over a network take hours."""
+    one = "(" + ",".join("?" * len(columns)) + ")"
+    for i in range(0, len(rows), chunk):
+        part = rows[i:i + chunk]
+        sql = f"INSERT INTO {table} ({','.join(columns)}) VALUES {','.join([one] * len(part))}"
+        conn().execute(sql, [value for row in part for value in row])
+
+
+def query_plan(sql: str, args: tuple) -> str:
+    prefix = "EXPLAIN " if is_postgres() else "EXPLAIN QUERY PLAN "
+    return " ".join(str(tuple(r)) for r in conn().execute(prefix + sql, args).fetchall())

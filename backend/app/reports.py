@@ -574,7 +574,7 @@ def log_export(actor: str, report: str, filters: dict, rows: int) -> None:
 
 # ---------------------------------------------------------------- audit-log feed
 
-AUDIT_TYPES = ("CASE_EVENT", "CONFIG_CHANGE", "LOGIN", "LOGIN_FAILED", "ALERT_ESCALATED", "ALERT_ACKNOWLEDGED", "REPORT_EXPORT")
+AUDIT_TYPES = ("CASE_EVENT", "CONFIG_CHANGE", "LOGIN", "LOGIN_FAILED", "ALERT_ESCALATED", "ALERT_ACKNOWLEDGED", "REPORT_EXPORT", "PATIENT_ACCESS")
 
 
 def _like(text: str) -> str:
@@ -591,14 +591,14 @@ def audit_feed(date_from: str | None, date_to: str | None, actor: str | None, ki
     start, end = _iso(f.start), _iso(f.end)
     case_id = None
     if case_code:
-        row = _one("SELECT id FROM cases WHERE code = ? COLLATE NOCASE", (case_code.strip(),))
+        row = _one("SELECT id FROM cases WHERE LOWER(code) = LOWER(?)", (case_code.strip(),))
         case_id = row["id"] if row else -1  # an unknown code matches nothing
     take = page * page_size
     items: list[dict] = []
     total = 0
 
     def actor_sql(col: str) -> tuple[str, list]:
-        return (f" AND {col} LIKE ? ESCAPE '\\'", [_like(actor)]) if actor else ("", [])
+        return (f" AND LOWER({col}) LIKE LOWER(?) ESCAPE '\\'", [_like(actor)]) if actor else ("", [])
 
     def run(count_sql: str, rows_sql: str, args: list, convert) -> None:
         nonlocal total
@@ -621,14 +621,15 @@ def audit_feed(date_from: str | None, date_to: str | None, actor: str | None, ki
     if kind in (None, "LOGIN", "LOGIN_FAILED") and case_id is None:
         a_sql, a_args = actor_sql("username")
         flt = {"LOGIN": " AND success = 1", "LOGIN_FAILED": " AND success = 0"}.get(kind or "", "")
-        where = f"at >= ? AND at < ?{a_sql}{flt}"
+        # The throttle-reset marker (dev reset) is bookkeeping for the registration limit, not a sign-in: it stays in the table only.
+        where = f"at >= ? AND at < ?{a_sql}{flt} AND reason <> 'REGISTRATION_THROTTLE_RESET'"
         run(f"SELECT COUNT(*) AS n FROM auth_events WHERE {where}",
             f"SELECT id, at, username, success, reason, ip FROM auth_events WHERE {where} ORDER BY at DESC, id DESC", [start, end, *a_args], _auth_item)
     for what, col in (("ALERT_ESCALATED", "escalated_at"), ("ALERT_ACKNOWLEDGED", "acknowledged_at")):
         if kind not in (None, what):
             continue
         if what == "ALERT_ESCALATED":  # raised by the system itself
-            a_sql, a_args = (" AND 'system:escalation' LIKE ? ESCAPE '\\'", [_like(actor)]) if actor else ("", [])
+            a_sql, a_args = (" AND 'system:escalation' LIKE LOWER(?) ESCAPE '\\'", [_like(actor)]) if actor else ("", [])
         else:
             a_sql, a_args = actor_sql("a.acknowledged_by")
         c_sql, c_args = ("", []) if case_id is None else (" AND a.case_id = ?", [case_id])
@@ -642,6 +643,15 @@ def audit_feed(date_from: str | None, date_to: str | None, actor: str | None, ki
         where = f"at >= ? AND at < ?{a_sql}"
         run(f"SELECT COUNT(*) AS n FROM export_log WHERE {where}",
             f"SELECT * FROM export_log WHERE {where} ORDER BY at DESC, id DESC", [start, end, *a_args], _export_item)
+
+    if kind in (None, "PATIENT_ACCESS") and case_id is None:
+        a_sql, a_args = actor_sql("actor")
+        where = f"at >= ? AND at < ?{a_sql}"
+        run(f"SELECT COUNT(*) AS n FROM patient_access_log WHERE {where}",
+            f"SELECT * FROM patient_access_log WHERE {where} ORDER BY at DESC, id DESC", [start, end, *a_args], lambda r: _access_item(r, 7, "profile", r["patient_id"]))
+        where += " AND action = 'OPENED'"
+        run(f"SELECT COUNT(*) AS n FROM record_access_log WHERE {where}",
+            f"SELECT * FROM record_access_log WHERE {where} ORDER BY at DESC, id DESC", [start, end, *a_args], lambda r: _access_item(r, 8, "document", r["record_id"]))
 
     items.sort(key=lambda i: (i["at"], i["_order"]), reverse=True)
     page_items = items[(page - 1) * page_size: page * page_size]
@@ -685,6 +695,12 @@ def _alert_item(r: dict, what: str) -> dict:
 def _export_item(r: dict) -> dict:
     return {"at": r["at"], "_order": (6, r["id"]), "type": "REPORT_EXPORT", "actor": r["actor"], "case_id": None, "case_code": None,
             "summary": f"Exported {r['report']} as CSV", "detail": {"report": r["report"], "filters": json.loads(r["filters"]), "rows": r["row_count"]}}
+
+
+def _access_item(r: dict, order: int, what: str, ident: str) -> dict:
+    """Ids only: the audit log never shows a patient's name."""
+    return {"at": r["at"], "_order": (order, r["id"]), "type": "PATIENT_ACCESS", "actor": r["actor"], "case_id": None, "case_code": None,
+            "summary": f"Opened a patient {what}", "detail": {"account": r["install_id"], what: ident}}
 
 
 def audit_csv(feed: dict) -> str:

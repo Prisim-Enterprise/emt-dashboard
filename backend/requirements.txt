@@ -1,9 +1,10 @@
 fastapi>=0.115
 uvicorn[standard]>=0.30
 httpx>=0.27
-# No SQLAlchemy for now: its compiled extension is blocked by Windows Application Control
-# on the dev PC. Storage uses Python's built-in sqlite3 (see app/db.py).
-PyJWT>=2.8   # pure Python for our own tokens (HS256)
-cryptography>=44   # compiled, loads on the dev PC; only to sign in to Firebase (RS256) for push messages
+# No SQLAlchemy: its compiled extension is blocked by Windows Application Control on the dev PC.
+# Storage is stdlib sqlite3 locally and pg8000 (pure Python) on Supabase Postgres: see app/db.py and app/pg.py.
+pg8000>=1.31
+PyJWT>=2.8        # password-login tokens (HS256) and the Realtime tokens (ES256)
+cryptography>=44  # ES256 signing of Realtime tokens, and RS256 to sign in to Firebase for push messages (compiled; loads on this PC, and Vercel installs a wheel)
 python-multipart>=0.0.9   # pure Python; file uploads for the customer app (medical records)
-ecdsa>=0.19   # pure Python; checks Supabase ES256 sign-in tokens
+ecdsa>=0.19   # pure Python; checks the customer app's Supabase sign-in tokens

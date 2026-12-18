@@ -131,6 +131,7 @@ def test_device_accounts_need_a_valid_link(monkeypatch, capsys):
 def test_first_admin_on_a_brand_new_production_database(monkeypatch, tmp_path, capsys):
     """The real bootstrap: empty database, EMT_ENV=prod. No demo accounts exist, then the CLI makes the admin."""
     monkeypatch.setattr(config, "ENV", "prod")
+    monkeypatch.setattr(config, "CORS_ORIGINS", ["https://dashboard.example.org"])  # production refuses to start without one
     monkeypatch.setattr(db, "_conn", None)
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "prod.db")
     try:
@@ -152,3 +153,9 @@ def test_module_entry_point_runs():
     r = subprocess.run([sys.executable, "-m", "app.manage", "create-user", "--help"], cwd=backend,
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0 and "--role" in r.stdout and "--password" not in r.stdout
+
+
+# These build their own SQLite databases (or rely on the SQLite file); the PostgreSQL run skips them.
+import pytest as _pytest  # noqa: E402
+
+pytestmark = _pytest.mark.sqlite_only

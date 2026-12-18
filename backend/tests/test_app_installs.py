@@ -13,7 +13,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from app import config, escalation
 from app.db import clock_override, conn
-from helpers import SOS, H, fresh_client, responder_ids
+from helpers import SOS, H, fresh_client, responder_ids, table_columns
 
 KEY = config.DEV_APP_KEY
 CUSTOMER_FIELDS = {"id", "code", "status", "priority", "created_at", "bike", "ambulance"}
@@ -303,9 +303,9 @@ def test_install_data_is_only_what_each_sos_already_carries():
     c = fresh_client()
     a = new_install(c)
     sos(c, a)
-    cols = {r["name"] for r in conn().execute("PRAGMA table_info(app_installs)")}
+    cols = set(table_columns("app_installs"))
     assert cols == {"user_id", "created_at", "last_seen_at", "sos_count", "blocked_at", "blocked_by"}      # no device, ip or location columns
-    assert {r["name"] for r in conn().execute("PRAGMA table_info(install_sos)")} == {"id", "install_id", "at", "case_id", "attached"}
+    assert set(table_columns("install_sos")) == {"id", "install_id", "at", "case_id", "attached"}
     user = conn().execute("SELECT username, display_name FROM users WHERE id = ?", (a["id"],)).fetchone()
     assert user["display_name"] == "App install" and user["username"].startswith("install-")
 
@@ -348,12 +348,15 @@ def test_the_customer_feed_carries_only_its_own_cases_in_customer_fields():
         assert c.post(f"/api/cases/{theirs['id']}/transition", json={"to": "CANCELLED"}, headers=asha).status_code == 200
         got_b = read_until(wb, lambda m: m["type"] == "case" and m["case"]["status"] == "CANCELLED")
     for got, own in ((got_a, mine), (got_b, theirs)):
-        assert got and {m["type"] for m in got} == {"case"}                                  # no chat, alert, responder, stats, config, hospital
-        assert {m["case"]["id"] for m in got} == {own["id"]}                                # only its own case
-        assert all(set(m["case"]) == CUSTOMER_FIELDS for m in got)
+        assert got and {m["type"] for m in got} == {"case", "notification"}                  # no chat, alert, responder, stats, config, hospital
+        cases = [m["case"] for m in got if m["type"] == "case"]
+        assert {x["id"] for x in cases} == {own["id"]}                                      # only its own case
+        assert all(set(x) == CUSTOMER_FIELDS for x in cases)
+        assert {m["notification"]["route"] for m in got if m["type"] == "notification"} == {f"/tracking/{own['id']}"}  # and its own inbox
         text = json.dumps(got)
         for leaked in (SECRET, "9845011111", "9845022222", "Ravi", "Demo Patient", "caller", "patient", "vitals", "guidance", "hospital", "created_by", "events"):
             assert leaked not in text, leaked
+    got_a = [m for m in got_a if m["type"] == "case"]
     assert any(m["case"]["bike"] for m in got_a)                       # the assigned bike shows: code, ETA, crew and contact
     open_bike = {"code", "eta_min", "crew_name", "contact_phone", "registration_no", "lat", "lng"}
     assert all(set(m["case"]["bike"]) == open_bike for m in got_a if m["case"]["bike"] and m["case"]["status"] != "CANCELLED")
@@ -370,3 +373,77 @@ def test_the_customer_feed_needs_a_valid_token():
         assert e.value.code == 4401
     with c.websocket_connect(f"/ws?token={a['access_token']}"):
         pass
+
+
+def test_waiting_is_not_extended_by_attempts_made_while_throttled():
+    c = fresh_client()
+    base = conn().execute("SELECT COALESCE(MAX(id), 0) AS n FROM auth_events").fetchone()["n"]  # the log outlives resets: look only at this test's rows
+    for _ in range(config.REGISTRATION_FAILS_PER_IP):
+        assert register(c, "guess").status_code == 403
+    first = register(c, "guess")
+    waits = [int(first.headers["retry-after"])]
+    for _ in range(5):  # a client that keeps hammering
+        r = register(c, "guess")
+        assert r.status_code == 429
+        waits.append(int(r.headers["retry-after"]))
+    assert max(waits) <= config.REGISTRATION_WINDOW_MIN * 60 and waits == sorted(waits, reverse=True)  # only ever shrinks
+    reasons = [i["reason"] for i in conn().execute("SELECT reason FROM auth_events WHERE username = 'app-register' AND id > ?", (base,)).fetchall()]
+    assert reasons.count("REGISTRATION_THROTTLED") == 6 and reasons.count("BAD_REGISTRATION_KEY") == config.REGISTRATION_FAILS_PER_IP
+
+
+def test_the_limit_is_counted_in_the_shared_log_so_a_restart_does_not_forget_it():
+    from app import auth
+
+    c = fresh_client()
+    for _ in range(config.REGISTRATION_FAILS_PER_IP):
+        assert register(c, "guess").status_code == 403
+    auth_memory = getattr(auth, "_reg_failures", None)
+    assert auth_memory is None  # no per-process memory is left to forget
+    assert register(c).status_code == 429
+
+
+def test_wrong_keys_age_out_of_the_window():
+    c = fresh_client()
+    for _ in range(config.REGISTRATION_FAILS_PER_IP):
+        assert register(c, "guess").status_code == 403
+    assert register(c).status_code == 429
+    old = (datetime.now(timezone.utc) - timedelta(minutes=config.REGISTRATION_WINDOW_MIN + 1)).isoformat(timespec="milliseconds")
+    conn().execute("UPDATE auth_events SET at = ? WHERE username = 'app-register'", (old,))
+    assert register(c).status_code == 201
+
+
+def test_a_forged_client_address_header_is_ignored_outside_vercel(monkeypatch):
+    monkeypatch.delenv("VERCEL", raising=False)
+    c = fresh_client()
+    for n in range(config.REGISTRATION_FAILS_PER_IP):  # each guess claims to come from somewhere new
+        assert c.post("/api/app/register", json={"registration_key": "guess"}, headers={"x-vercel-forwarded-for": f"203.0.113.{n}"}).status_code == 403
+    r = c.post("/api/app/register", json={"registration_key": "guess"}, headers={"x-vercel-forwarded-for": "198.51.100.7", "x-forwarded-for": "198.51.100.8"})
+    assert r.status_code == 429  # the real connection address was counted every time
+
+
+def test_on_vercel_each_customer_address_has_its_own_limit_and_a_correct_key_works_from_another_address(monkeypatch):
+    monkeypatch.setenv("VERCEL", "1")
+    c = fresh_client()
+    base = conn().execute("SELECT COALESCE(MAX(id), 0) AS n FROM auth_events").fetchone()["n"]  # the log outlives resets: look only at this test's rows
+
+    def attempt(key, ip):
+        return c.post("/api/app/register", json={"registration_key": key}, headers={"x-vercel-forwarded-for": ip})
+
+    for _ in range(config.REGISTRATION_FAILS_PER_IP):
+        assert attempt("guess", "203.0.113.5").status_code == 403
+    assert attempt("guess", "203.0.113.5").status_code == 429
+    assert attempt(KEY, "203.0.113.5").status_code == 429  # the attacker's address waits ...
+    assert attempt(KEY, "198.51.100.9").status_code == 201  # ... and nobody else is affected
+    assert attempt(KEY, "198.51.100.9, 10.0.0.1").status_code == 201  # the first address in the list is the client's
+    ips = {r["ip"] for r in conn().execute("SELECT ip FROM auth_events WHERE id > ? AND (username = 'app-register' OR reason = 'APP_REGISTERED')", (base,)).fetchall()}
+    assert {"203.0.113.5", "198.51.100.9"} <= ips and "testclient" not in ips  # the proxy's own address is never what is counted
+
+
+def test_the_throttle_reset_marker_never_appears_in_the_audit_feed_as_a_sign_in():
+    c = fresh_client()  # its dev reset writes the marker
+    assert conn().execute("SELECT COUNT(*) AS n FROM auth_events WHERE reason = 'REGISTRATION_THROTTLE_RESET'").fetchone()["n"] >= 1
+    for kind in (None, "LOGIN", "LOGIN_FAILED"):
+        feed = c.get("/api/audit-log", params={"type": kind} if kind else {}, headers=H(c, "auditor")).json()
+        assert "REGISTRATION_THROTTLE_RESET" not in json.dumps(feed)
+    shown = c.get("/api/audit-log", params={"type": "LOGIN", "actor": "app-register"}, headers=H(c, "auditor")).json()
+    assert shown["total"] == 0 and shown["items"] == []  # the count leaves it out too

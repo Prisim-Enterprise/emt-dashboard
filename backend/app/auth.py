@@ -4,13 +4,14 @@ No SQL here (that is services.py) and no crypto primitives (that is security.py)
 """
 
 import asyncio
+import os
 import secrets
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import cache
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from . import config, firebase_auth, sms
@@ -427,27 +428,36 @@ async def login_with_firebase(id_token: str, ip: str | None) -> dict:
 
 # ---------------------------------------------------------------- customer-app install registration
 
-_reg_failures: dict[str, list[float]] = {}  # ip -> monotonic times of recent wrong registration keys
+def client_ip(request: Request) -> str | None:
+    """The caller's address. Behind Vercel every request comes from the proxy, so the proxy's address would give every customer one
+    shared limit. Vercel sets x-vercel-forwarded-for itself (it overwrites whatever the caller sent), so it is trusted there and
+    only there: anywhere else a caller could write any header they like, so it is ignored."""
+    if os.environ.get("VERCEL"):
+        forwarded = request.headers.get("x-vercel-forwarded-for", "").split(",")[0].strip()
+        if forwarded:
+            return forwarded[:64]
+    return request.client.host if request.client else None
 
 
 def reset_registration_throttle() -> None:
-    _reg_failures.clear()
+    svc.reset_registration_throttle()
 
 
 async def register_install(registration_key: str, ip: str | None) -> dict:
     """A customer-app install registers once with the key an admin set and gets its own device token."""
-    now = time.monotonic()
-    where = ip or "?"
-    recent = [t for t in _reg_failures.get(where, []) if now - t < config.REGISTRATION_WINDOW_MIN * 60]
-    _reg_failures[where] = recent
+    now = datetime.now(timezone.utc)
+    window = timedelta(minutes=config.REGISTRATION_WINDOW_MIN)
+    since = (now - window).isoformat(timespec="milliseconds")
+    recent = svc.recent_wrong_registration_keys(ip, since)  # from the shared log, not this process's memory
     if len(recent) >= config.REGISTRATION_FAILS_PER_IP:
         svc.record_auth_event("app-register", None, False, "REGISTRATION_THROTTLED", ip)
-        wait = max(1, int(config.REGISTRATION_WINDOW_MIN * 60 - (now - recent[0])))
+        # free again when enough of the old wrong keys have aged out of the window
+        blocking = datetime.fromisoformat(recent[len(recent) - config.REGISTRATION_FAILS_PER_IP].replace("Z", "+00:00"))
+        wait = max(1, int((blocking + window - now).total_seconds()) + 1)
         raise HTTPException(429, "Too many wrong registration keys. Try again later.", headers={"Retry-After": str(wait)})
     stored = svc.registration_key_hash()
     ok = await asyncio.to_thread(verify_password, registration_key, stored or _dummy_hash())
     if not stored or not ok:
-        recent.append(now)
         svc.record_auth_event("app-register", None, False, "NO_KEY_SET" if not stored else "BAD_REGISTRATION_KEY", ip)
         raise HTTPException(403, "Registration is not open" if not stored else "Invalid registration key")
     row = svc.create_install(now_iso())

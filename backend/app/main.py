@@ -5,35 +5,45 @@ Docs: http://127.0.0.1:8000/docs   (use "Authorize" with the token from POST /ap
 """
 
 import asyncio
+import hmac
+import logging
+import sqlite3
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Header, HTTPException, Query, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import auth, config, escalation, privacy, push
+from . import auth, config, escalation, files, privacy, push
 from . import customer
 from . import services as svc
 from .admin_api import router as admin_router
 from .bookings_api import router as bookings_router
+from .patients_api import router as patients_router
 from .customer_api import P as CUSTOMER_PREFIX
 from .customer_api import router as customer_router
+from .customer_api import customer_chores, feedback_loop, file_delete_loop, send_new_notifications
 from .auth import User, current_user, current_user_any, require
 from .config import CORS_ORIGINS
 from .db import init_db, reset_db
+from .pg import DeadlineExceeded, OutcomeUnknown, end_deadline, start_deadline, start_usage
+from .body import Finding, Region
 from .emergency import EMERGENCY_LABEL, EmergencyType
 from .permissions import Role
 from .reports_api import router as reports_router
-from .realtime import WS_CLOSE_FORBIDDEN, WS_CLOSE_UNAUTHORIZED, hub
+from .realtime import WS_CLOSE_FORBIDDEN, WS_CLOSE_UNAUTHORIZED, RealtimeUnavailable, hub, mint_token
 from .security import jwt_secret
 from .state_machine import TRANSITIONS, Priority, Status, TransitionError
+
+log = logging.getLogger("emt.api")
 
 # Bengaluru bounding box, to reject obviously wrong coordinates.
 LAT = dict(ge=12.70, le=13.25)
@@ -43,21 +53,57 @@ LNG = dict(ge=77.30, le=77.90)
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     jwt_secret()  # fail at startup, not at the first login, if the secret is missing or weak
+    config.validate_db_limits()
+    config.validate_production()
     push.check()
     init_db()
-    task = asyncio.create_task(escalation.loop(config.ESCALATION_INTERVAL_SEC)) if config.ESCALATION_INTERVAL_SEC > 0 else None
+    tasks = [
+        asyncio.create_task(escalation.loop(config.ESCALATION_INTERVAL_SEC)),
+        asyncio.create_task(feedback_loop(config.FEEDBACK_ASK_INTERVAL_SEC)),
+        asyncio.create_task(file_delete_loop(config.FILE_DELETE_INTERVAL_SEC)),
+    ] if config.ESCALATION_INTERVAL_SEC > 0 else []
     try:
         yield
     finally:
-        if task:
+        for task in tasks:
             task.cancel()
 
 
 app = FastAPI(title="EMT Central Dashboard API", version="0.2.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["*"], allow_headers=["*"], expose_headers=["X-Must-Change-Password"])
+
+
+def _log_failure(request: Request, status: int, reason: str, elapsed: float, usage: dict) -> None:
+    """One line for every 503 and every "busy" 409: why, where and how long. The route is the template ("/api/cases/{case_id}"),
+    so no ids, query strings, headers, bodies or patient data reach the log."""
+    log.warning(
+        "request failed status=%d reason=%s method=%s route=%s elapsed_ms=%d db_connect_ms=%d db_sql_ms=%d statements=%d "
+        "slowest=%s slowest_ms=%d",
+        status, reason, request.method, getattr(request.scope.get("route"), "path", "unmatched"), elapsed * 1000,
+        usage["connect"] * 1000, usage["sql"] * 1000, usage["statements"], usage["slowest_what"], usage["slowest"] * 1000,
+    )
+
+
+@app.middleware("http")
+async def _security_headers(request: Request, call_next):
+    began, usage = time.monotonic(), start_usage()
+    token = start_deadline()  # all database work of this request shares one time limit (config.PG_REQUEST_DEADLINE_SEC)
+    try:
+        response = await call_next(request)
+    finally:
+        end_deadline(token)
+    reason = getattr(request.state, "failure_reason", None)
+    if reason or response.status_code == 503:
+        _log_failure(request, response.status_code, reason or "other", time.monotonic() - began, usage)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    if not config.is_dev():  # hosted: browsers must use https for this API from now on
+        response.headers.setdefault("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
+    return response
+
+
 # Register the admin routes directly on the app instead of include_router(): newer FastAPI keeps an included router
 # as one opaque entry, which would hide these routes from the route-coverage tests (every route must need a token).
-for _route in [*admin_router.routes, *reports_router.routes, *customer_router.routes, *bookings_router.routes]:
+for _route in [*admin_router.routes, *reports_router.routes, *customer_router.routes, *bookings_router.routes, *patients_router.routes]:
     app.router.add_api_route(_route.path, _route.endpoint, methods=sorted(_route.methods), status_code=_route.status_code, name=_route.name)
 
 
@@ -97,6 +143,8 @@ async def _tr(request: Request, e: Exception):
 
 @app.exception_handler(svc.Unavailable)
 async def _un(request: Request, e: Exception):
+    if isinstance(e, svc.Busy):
+        request.state.failure_reason = "lock_wait"
     return _error(request, 409, str(e))
 
 
@@ -120,6 +168,42 @@ async def _nc(request: Request, e: Exception):
     return _error(request, 503, str(e))
 
 
+@app.exception_handler(files.Missing)
+async def _fm(request: Request, e: Exception):
+    return _error(request, 404, str(e))
+
+
+@app.exception_handler(files.Unavailable)
+async def _fu(request: Request, e: Exception):
+    return _error(request, 503, str(e))
+
+
+@app.exception_handler(DeadlineExceeded)
+async def _slow(request: Request, e: DeadlineExceeded):
+    """Out of time for the database: the transaction was rolled back, nothing is half-saved. The caller may simply try again."""
+    request.state.failure_reason = e.reason
+    return _error(request, 503, "The system is busy; try again", {"Retry-After": "2"})
+
+
+@app.exception_handler(OutcomeUnknown)
+async def _unknown(request: Request, e: Exception):
+    """The connection dropped during the save: nobody knows whether it happened, so never say "try again" as if it did not.
+    Repeating is safe (the state machine refuses a second assignment or a second move), but look first."""
+    request.state.failure_reason = "commit_outcome_unknown"
+    return JSONResponse(status_code=503, content={
+        "detail": "The connection dropped while saving, so the change may or may not have been recorded. Check the case before repeating it.",
+        "outcome_unknown": True,
+    })
+
+
+@app.exception_handler(sqlite3.IntegrityError)
+async def _taken(_: Request, e: Exception):
+    """The database's own guarantee that a responder has one open assignment. The write lock should prevent ever reaching it."""
+    if "responder_assignments.responder_id" in str(e):
+        return JSONResponse(status_code=409, content={"detail": "That responder has just been given another case; try again"})
+    raise e
+
+
 async def push_case(case: dict) -> dict:
     await hub.broadcast({"type": "case", "case": case}, on_case=svc.responders_on_case(case))
     push.offer(case)
@@ -128,6 +212,7 @@ async def push_case(case: dict) -> dict:
         if rid:
             await hub.broadcast({"type": "responder", "responder": svc.get_responder(rid)})
     await hub.broadcast({"type": "stats", "stats": svc.stats()})
+    await send_new_notifications()  # a new status also adds an entry to the caller's inbox
     return case
 
 
@@ -194,6 +279,13 @@ class VitalsIn(BaseModel):
     taken_at: datetime | None = None  # when it was measured; default now
 
 
+class BodyMarkIn(BaseModel):
+    """A body area the doctor marks on the patient's figure. Left/right are the patient's own."""
+    region: Region
+    finding: Finding
+    note: str | None = Field(default=None, max_length=300)
+
+
 class GuidanceIn(BaseModel):
     text: str = Field(min_length=1, max_length=1000)
 
@@ -208,6 +300,8 @@ class SOSIn(BaseModel):
     priority: Priority | None = None
     emergency_type: EmergencyType | None = None  # optional; when sent (and no priority), the rules set the starting priority
     patient: PatientIn | None = None
+    # Customer app: the id of the family member in the app's profile. Their profile photo is copied onto the case.
+    patient_ref: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class RegisterIn(BaseModel):
@@ -326,32 +420,32 @@ def health():
 
 @app.post("/api/auth/login")
 async def login(body: LoginIn, request: Request):
-    ip = request.client.host if request.client else None
+    ip = auth.client_ip(request)
     return await auth.login(body.username.strip(), body.password, ip)
 
 
 @app.post("/api/auth/otp/request")
 async def request_code(body: CodeRequestIn, request: Request):
     """Send a rider's phone a one-time sign-in code. Answers the same whether or not the number is registered."""
-    return await auth.request_code(body.phone, request.client.host if request.client else None)
+    return await auth.request_code(body.phone, auth.client_ip(request))
 
 
 @app.post("/api/auth/otp/verify")
 async def login_with_code(body: CodeLoginIn, request: Request):
     """Sign a rider in with that code. They act as the bike an admin put them on."""
-    return await auth.login_with_code(body.phone, body.code, request.client.host if request.client else None)
+    return await auth.login_with_code(body.phone, body.code, auth.client_ip(request))
 
 
 @app.post("/api/auth/firebase")
 async def login_with_firebase(body: FirebaseLoginIn, request: Request):
     """Sign a rider or crew member in with the ID token of their Firebase phone sign-in. No token needed."""
-    return await auth.login_with_firebase(body.id_token, request.client.host if request.client else None)
+    return await auth.login_with_firebase(body.id_token, auth.client_ip(request))
 
 
 @app.post("/api/app/register", status_code=201)
 async def register_app_install(body: RegisterIn, request: Request):
     """A customer-app install registers once (no username or password) and gets its own device token. No token needed."""
-    return await auth.register_install(body.registration_key, request.client.host if request.client else None)
+    return await auth.register_install(body.registration_key, auth.client_ip(request))
 
 
 @app.post("/api/auth/refresh")
@@ -368,7 +462,7 @@ async def me(user: User = Depends(current_user_any)):
 @app.post("/api/me/password")
 async def change_my_password(body: PasswordChangeIn, request: Request, user: User = Depends(current_user_any)):
     """Change your own password. Also the only way forward after an admin reset (must_change_password)."""
-    return await auth.change_password(user, body.current_password, body.new_password, request.client.host if request.client else None)
+    return await auth.change_password(user, body.current_password, body.new_password, auth.client_ip(request))
 
 
 @app.post("/api/me/push-token")
@@ -479,14 +573,15 @@ async def case_candidates(
 
 
 @app.post("/api/cases", status_code=201)
-async def create_case(body: SOSIn, user: User = Depends(require("cases.create", "cases.create_call"))):
+async def create_case(body: SOSIn, background: BackgroundTasks, user: User = Depends(require("cases.create", "cases.create_call"))):
     # The user app may only raise an app SOS; phone calls and a preset priority belong to the call-taker.
     if not user.can("cases.create_call") and (body.source != "APP" or body.priority is not None):
         raise HTTPException(403, "Your role may only create app SOS cases, without a priority")
     data = body.model_dump()
+    data.pop("patient_ref")
     data["patient"] = body.patient.model_dump(exclude_unset=True) if body.patient else None
     if user.role == Role.USER_APP and svc.is_install(user.id):
-        return await _app_install_sos(data, user)
+        return await _app_install_sos(data, user, background, body.patient_ref)
     created = await push_case(svc.create_case(data, user.actor))
     await escalation.tick()  # a critical SOS alerts at once, not at the next pass
     if user.role == Role.USER_APP:  # the shared dev account: the customer screen needs only a few fields (see services.customer_view)
@@ -494,10 +589,12 @@ async def create_case(body: SOSIn, user: User = Depends(require("cases.create", 
     return created
 
 
-async def _app_install_sos(data: dict, user: User):
+async def _app_install_sos(data: dict, user: User, background: BackgroundTasks, patient_ref: str | None = None):
     """An SOS from a registered install: one open SOS at a time (a further one joins it), a per-hour limit that flags, never drops."""
     result = svc.app_sos(data, user.id, user.actor)
     case = await push_case(result["case"])
+    if patient_ref and not result["attached"]:  # after the answer: file storage must never hold up an SOS
+        background.add_task(_attach_patient_photo, case["id"], user.id, patient_ref)
     if result["flag"]:
         await escalation.publish(escalation.Changes(alerts=[("created", result["flag"])]))
     if not result["attached"]:
@@ -507,6 +604,17 @@ async def _app_install_sos(data: dict, user: User):
         out["message"] = "You already have an open emergency. Your message was added to it."
         return JSONResponse(out, status_code=200)
     return out
+
+
+async def _attach_patient_photo(case_id: int, install_id: int, patient_ref: str) -> None:
+    """The case reaches dispatch first; the photo follows as an update of it."""
+    try:
+        attached = await customer.attach_patient_photo(case_id, install_id, patient_ref)
+    except files.Unavailable:
+        log.warning("case %s goes without the patient's photo: file storage unavailable", case_id)
+        return
+    if attached:
+        await push_case(svc.get_case(case_id))
 
 
 @app.post("/api/cases/{case_id}/triage")
@@ -525,8 +633,9 @@ async def assign_bike(case_id: int, body: AssignIn, user: User = Depends(require
 async def merge_case(case_id: int, body: MergeIn, user: User = Depends(require("cases.merge"))):
     """Merge this case into another as a duplicate. Returns the primary case (with `priority_offer` if this case's
     priority was higher and `raise_priority` was not set)."""
-    before = svc.get_case(case_id, include_events=False)
-    primary = svc.merge_case(case_id, body.into_case_id, user.actor, body.raise_priority)
+    with svc._tx():
+        before = svc.get_case(case_id, include_events=False)
+        primary = svc.merge_case(case_id, body.into_case_id, user.actor, body.raise_priority)
     await push_case_and_released(before, svc.get_case(case_id))  # the duplicate: closed, responders freed
     await push_case(svc.get_case(primary["id"]))
     await escalation.tick()  # its alerts resolve at once
@@ -550,8 +659,10 @@ async def add_caller(case_id: int, body: CallerIn, user: User = Depends(require(
 @app.post("/api/cases/{case_id}/reassign")
 async def reassign(case_id: int, user: User = Depends(require("cases.assign"))):
     """No answer from the assigned responder: record them as tried and offer the case to the next nearest."""
-    before = svc.get_case(case_id, include_events=False)
-    return await push_case_and_released(before, svc.reassign(case_id, user.actor))
+    with svc._tx():
+        before = svc.get_case(case_id, include_events=False)
+        after = svc.reassign(case_id, user.actor)
+    return await push_case_and_released(before, after)
 
 
 @app.post("/api/cases/{case_id}/request-ambulance")
@@ -580,10 +691,11 @@ async def hospital_options(case_id: int, _: User = Depends(require("cases.assign
 
 
 async def _answer_prealert(case_id: int, user: User, accept: bool, body: DeclineIn | None = None) -> dict:
-    case = svc.get_case(case_id, include_events=False)
-    if user.role == Role.HOSPITAL and case["hospital_id"] != user.hospital_id:
-        raise HTTPException(403, "This pre-alert was not sent to your hospital")
-    done = svc.respond_prealert(case_id, accept, user.actor, body.reason if body else None, body.note if body else None)
+    with svc._tx():  # the permission check and the change see the same case
+        case = svc.get_case(case_id, include_events=False)
+        if user.role == Role.HOSPITAL and case["hospital_id"] != user.hospital_id:
+            raise HTTPException(403, "This pre-alert was not sent to your hospital")
+        done = svc.respond_prealert(case_id, accept, user.actor, body.reason if body else None, body.note if body else None)
     await push_case(done)
     await escalation.tick()  # a decline alerts dispatch at once
     return done
@@ -603,33 +715,39 @@ async def decline_prealert(case_id: int, body: DeclineIn, user: User = Depends(r
 @app.post("/api/cases/{case_id}/clinical")
 async def clinical(case_id: int, body: ClinicalIn, user: User = Depends(require("cases.clinical"))):
     """Needed specialty and the responder's assessment note. A responder may do this only on the case it is on."""
-    case = svc.get_case(case_id, include_events=False)
-    if user.role == Role.RESPONDER and not auth.is_assigned(user, case):
-        raise HTTPException(403, "You can only update the case you are on")
-    return await push_case(svc.update_clinical(case_id, user.actor, body.model_dump(exclude_unset=True)))
+    with svc._tx():
+        case = svc.get_case(case_id, include_events=False)
+        if user.role == Role.RESPONDER and not auth.is_assigned(user, case):
+            raise HTTPException(403, "You can only update the case you are on")
+        done = svc.update_clinical(case_id, user.actor, body.model_dump(exclude_unset=True))
+    return await push_case(done)
 
 
 @app.post("/api/cases/{case_id}/patient")
 async def patient_details(case_id: int, body: PatientIn, user: User = Depends(require("patient.edit"))):
     """Fill in or correct the patient's details. The user app only for a case it raised, a responder only for the case it is on."""
-    case = svc.get_case(case_id, include_events=False)
-    if user.role == Role.USER_APP and case["created_by"] != user.actor:
-        raise HTTPException(403, "You can only add patient details to a case you raised")
-    if user.role == Role.RESPONDER and not auth.is_assigned(user, case):
-        raise HTTPException(403, "You can only update the case you are on")
-    done = await push_case(svc.update_patient(case_id, user.actor, body.model_dump(exclude_unset=True)))
+    with svc._tx():
+        case = svc.get_case(case_id, include_events=False)
+        if user.role == Role.USER_APP and case["created_by"] != user.actor:
+            raise HTTPException(403, "You can only add patient details to a case you raised")
+        if user.role == Role.RESPONDER and not auth.is_assigned(user, case):
+            raise HTTPException(403, "You can only update the case you are on")
+        updated = svc.update_patient(case_id, user.actor, body.model_dump(exclude_unset=True))
+    done = await push_case(updated)
     return {"ok": True} if user.role == Role.USER_APP else done  # the app never gets the case record back
 
 
 @app.post("/api/cases/{case_id}/vitals")
 async def vitals(case_id: int, body: VitalsIn, user: User = Depends(require("vitals.record"))):
     """A vitals reading from the responder on the case."""
-    case = svc.get_case(case_id, include_events=False)
-    if user.role == Role.RESPONDER and not auth.is_assigned(user, case):
-        raise HTTPException(403, "You can only record vitals for the case you are on")
     values = body.model_dump(exclude={"taken_at"})
     taken = body.taken_at.astimezone(timezone.utc).isoformat(timespec="milliseconds") if body.taken_at else None
-    return await push_case(svc.record_vitals(case_id, user.actor, values, taken))
+    with svc._tx():
+        case = svc.get_case(case_id, include_events=False)
+        if user.role == Role.RESPONDER and not auth.is_assigned(user, case):
+            raise HTTPException(403, "You can only record vitals for the case you are on")
+        done = svc.record_vitals(case_id, user.actor, values, taken)
+    return await push_case(done)
 
 
 @app.post("/api/cases/{case_id}/guidance")
@@ -637,6 +755,18 @@ async def guidance(case_id: int, body: GuidanceIn, user: User = Depends(require(
     """A doctor's medical guidance. It shows in the case timeline and is pushed live to everyone watching the case,
     including the responder on it."""
     return await push_case(svc.add_guidance(case_id, user.actor, body.text))
+
+
+@app.post("/api/cases/{case_id}/body-marks")
+async def add_body_mark(case_id: int, body: BodyMarkIn, user: User = Depends(require("body.mark"))):
+    """The doctor marks where the patient is hurt or has the complaint. Pushed live to everyone watching the case."""
+    return await push_case(svc.add_body_mark(case_id, user.actor, body.region.value, body.finding.value, body.note))
+
+
+@app.delete("/api/cases/{case_id}/body-marks/{mark_id}")
+async def remove_body_mark(case_id: int, mark_id: int, user: User = Depends(require("body.mark"))):
+    """Take a mark off the figure (kept on record with who removed it)."""
+    return await push_case(svc.remove_body_mark(case_id, mark_id, user.actor))
 
 
 def _chat_case(user: User, case_id: int, need: str = "r") -> dict:
@@ -679,15 +809,19 @@ async def chat_thread(case_id: int, user: User = Depends(require("chat.view", "c
 
 @app.post("/api/cases/{case_id}/chat", status_code=201)
 async def chat_post(case_id: int, body: ChatIn, user: User = Depends(require("chat.post", "chat.scoped"))):
-    case = _chat_case(user, case_id, "rw")
-    return await _push_chat(case, svc.post_message(case_id, _sender(user), body.text))
+    with svc._tx():
+        case = _chat_case(user, case_id, "rw")
+        message = svc.post_message(case_id, _sender(user), body.text)
+    return await _push_chat(case, message)
 
 
 @app.post("/api/cases/{case_id}/chat/call", status_code=201)
 async def chat_call(case_id: int, body: CallLogIn, user: User = Depends(require("chat.call"))):
     """Log a call made outside the system (who, outcome, short note). No call is placed from here."""
-    case = _chat_case(user, case_id, "rw")
-    return await _push_chat(case, svc.log_call(case_id, _sender(user), body.who, body.outcome, body.note))
+    with svc._tx():
+        case = _chat_case(user, case_id, "rw")
+        message = svc.log_call(case_id, _sender(user), body.who, body.outcome, body.note)
+    return await _push_chat(case, message)
 
 
 @app.post("/api/cases/{case_id}/chat/read")
@@ -706,22 +840,26 @@ async def history(case_id: int, _: User = Depends(require("clinical.view"))):
 @app.post("/api/cases/{case_id}/treatment")
 async def treatment(case_id: int, body: TreatmentIn, user: User = Depends(require("treatment.update"))):
     """The destination hospital reports how the patient is doing, after handover. Shown in the case timeline."""
-    case = svc.get_case(case_id, include_events=False)
-    if user.role == Role.HOSPITAL and case["hospital_id"] != user.hospital_id:
-        raise HTTPException(403, "This case is not at your hospital")
-    if case["hospital_id"] is None:
-        raise HTTPException(400, "This case has no destination hospital")
-    return await push_case(svc.add_treatment(case_id, case["hospital_id"], body.status, body.text, user.actor))
+    with svc._tx():
+        case = svc.get_case(case_id, include_events=False)
+        if user.role == Role.HOSPITAL and case["hospital_id"] != user.hospital_id:
+            raise HTTPException(403, "This case is not at your hospital")
+        if case["hospital_id"] is None:
+            raise HTTPException(400, "This case has no destination hospital")
+        done = svc.add_treatment(case_id, case["hospital_id"], body.status, body.text, user.actor)
+    return await push_case(done)
 
 
 @app.post("/api/cases/{case_id}/feedback")
 async def feedback(case_id: int, body: FeedbackIn, user: User = Depends(require("feedback.give"))):
     """A 1 to 5 rating and a comment, from dispatch (follow-up call) or from the user app for its own case."""
-    case = svc.get_case(case_id, include_events=False)
     own_app = user.role == Role.USER_APP
-    if own_app and case["created_by"] != user.actor:
-        raise HTTPException(403, "You can only rate a case you raised")
-    done = await push_case(svc.give_feedback(case_id, body.rating, body.comment, user.actor))
+    with svc._tx():
+        case = svc.get_case(case_id, include_events=False)
+        if own_app and case["created_by"] != user.actor:
+            raise HTTPException(403, "You can only rate a case you raised")
+        rated = svc.give_feedback(case_id, body.rating, body.comment, user.actor)
+    done = await push_case(rated)
     if own_app:  # the app gets an acknowledgement, not the case record
         return {"ok": True, "rating": done["feedback_rating"], "feedback_at": done["feedback_at"]}
     return done
@@ -745,17 +883,19 @@ def _own_case(case_id: int, user: User) -> dict:
 @app.post("/api/cases/{case_id}/caller-cancel")
 async def caller_cancel(case_id: int, user: User = Depends(require("cases.caller"))):
     """The caller cancels their own SOS from the app, until a responder has reached them. The dispatcher sees it at once."""
-    before = _own_case(case_id, user)
-    customer.caller_can_cancel(before)
-    after = await push_case_and_released(before, svc.transition(case_id, Status.CANCELLED, user.actor, "Cancelled by the caller in the app"))
-    return svc.customer_view(after)
+    with svc._tx():
+        before = _own_case(case_id, user)
+        customer.caller_can_cancel(before)
+        done = svc.transition(case_id, Status.CANCELLED, user.actor, "Cancelled by the caller in the app")
+    return svc.customer_view(await push_case_and_released(before, done))
 
 
 @app.post("/api/cases/{case_id}/caller-location")
 async def caller_location(case_id: int, body: CallerLocationIn, user: User = Depends(require("cases.caller"))):
     """The caller's live position (the app sends it every 10 s or so while they wait). Ignored once someone is on scene."""
-    case = _own_case(case_id, user)
-    if customer.caller_location(case, body.lat, body.lng, body.accuracy):
+    with svc._tx():
+        saved = customer.caller_location(_own_case(case_id, user), body.lat, body.lng, body.accuracy)
+    if saved:
         await push_case(svc.get_case(case_id))
         return {"ok": True}
     return {"ok": True, "ignored": True}
@@ -765,7 +905,7 @@ async def caller_location(case_id: int, body: CallerLocationIn, user: User = Dep
 async def add_case_photo(case_id: int, photo: UploadFile = File(...), user: User = Depends(require("cases.caller"))):
     """A photo of the scene or the injury from the caller's app (JPG or PNG, 5 MB, at most 3 per case)."""
     case = _own_case(case_id, user)
-    count = customer.add_case_photo(case, await photo.read(customer.MAX_CASE_PHOTO_BYTES + 1), user.actor)
+    count = await customer.add_case_photo(case, await photo.read(customer.MAX_CASE_PHOTO_BYTES + 1), user.actor)
     await push_case(svc.get_case(case_id))
     return {"ok": True, "photo_count": count}
 
@@ -776,10 +916,19 @@ async def case_photo(case_id: int, photo_id: int, user: User = Depends(require("
     case = svc.get_case(case_id, include_events=False)
     if not auth.can_view_case(user, case) or not auth.clinical_view(user, case):
         raise HTTPException(403, "Your role is not allowed to see this case's photos")
-    path, mime = customer.case_photo(case_id, photo_id)
-    if not path.exists():
-        raise HTTPException(404, "The photo file is missing")
-    return FileResponse(path, media_type=mime, headers={"Cache-Control": "private, no-store"})
+    data, mime = await customer.case_photo(case_id, photo_id)
+    return Response(data, media_type=mime, headers={"Cache-Control": "private, no-store"})
+
+
+@app.get("/api/cases/{case_id}/patient-photo")
+async def case_patient_photo(case_id: int, user: User = Depends(require("cases.view", "cases.view_scoped"))):
+    """The patient's photo from the caller's family profile, copied when the SOS was raised. Health data: staff with
+    clinical view, and the responder or hospital on the case."""
+    case = svc.get_case(case_id, include_events=False)
+    if not auth.can_view_case(user, case) or not auth.clinical_view(user, case):
+        raise HTTPException(403, "Your role is not allowed to see this case's photos")
+    data, mime = await customer.case_patient_photo(case_id)
+    return Response(data, media_type=mime, headers={"Cache-Control": "private, no-store"})
 
 
 @app.post("/api/cases/{case_id}/transition")
@@ -795,9 +944,11 @@ async def transition(
         )
     ),
 ):
-    before = svc.get_case(case_id, include_events=False)
-    auth.authorize_transition(user, before, body.to)  # no await between this check and the change
-    return await push_case_and_released(before, svc.transition(case_id, body.to, user.actor, body.note, body.outcome, body.outcome_note))
+    with svc._tx():  # the permission check and the change see the same case
+        before = svc.get_case(case_id, include_events=False)
+        auth.authorize_transition(user, before, body.to)
+        after = svc.transition(case_id, body.to, user.actor, body.note, body.outcome, body.outcome_note)
+    return await push_case_and_released(before, after)
 
 
 # ---------------------------------------------------------------- alerts
@@ -1012,7 +1163,11 @@ async def dev_reset(_: User = Depends(require("dev.reset"))):
     """Wipe all cases and restore seed data (and demo accounts). Admin only, and only when EMT_ENV=dev."""
     if not config.is_dev():
         raise HTTPException(404, "Not found")
-    reset_db()
+    token = start_deadline(config.PG_DEV_RESET_DEADLINE_SEC)  # development only; re-seeding a real database is slow
+    try:
+        reset_db()
+    finally:
+        end_deadline(token)
     auth.reset_registration_throttle()
     auth.reset_code_throttle()
     await hub.broadcast({"type": "reset"})
@@ -1032,7 +1187,52 @@ async def dev_run_escalation(body: EscalationRunIn, _: User = Depends(require("d
     return {"cases": sorted(changes.cases), "alerts": [{"event": e, "id": a["id"], "type": a["alert_type"]} for e, a in changes.alerts]}
 
 
+# ---------------------------------------------------------------- hosted escalation
+
+async def escalation_secret(x_escalation_secret: str | None = Header(default=None)) -> None:
+    """Guard for the one endpoint a scheduler (Supabase pg_cron + pg_net) calls: the shared secret in the X-Escalation-Secret
+    header, compared in constant time. A user token never opens it, and with no secret configured it is closed for everyone
+    (the answer is the same 401 either way, so it does not reveal whether the feature is set up)."""
+    expected = config.ESCALATION_SECRET
+    if not expected or not x_escalation_secret or not hmac.compare_digest(x_escalation_secret.encode(), expected.encode()):
+        raise HTTPException(401, "Not authenticated")
+
+
+@app.post("/api/internal/escalate")
+async def internal_escalate(_: None = Depends(escalation_secret)):
+    """One escalation pass (accept timeouts, alerts, their escalation). Scheduled every 5 seconds by pg_cron through pg_net.
+    Safe to overlap: only one pass runs at a time (PostgreSQL advisory lock), the others answer {"skipped": true} at once,
+    and a pass is idempotent, so a late or doubled call never raises an alert twice or reassigns a case twice."""
+    token = start_deadline(config.PG_PASS_DEADLINE_SEC)  # a pass has its own, longer deadline than an ordinary request
+    try:
+        with svc.exclusive() as lock:
+            if not lock.acquired:
+                return {"skipped": True}
+            changes = escalation.run_once(guard=lock.check)
+    finally:
+        end_deadline(token)
+    if changes:
+        await escalation.publish(changes)
+    await customer_chores()  # a serverless function runs no loops of its own, so these ride on the same schedule
+    return {"skipped": False, "cases": sorted(changes.cases), "alerts": [{"event": e, "id": a["id"], "type": a["alert_type"]} for e, a in changes.alerts]}
+
+
 # ---------------------------------------------------------------- live updates
+
+@app.get("/api/realtime/token")
+async def realtime_token(request: Request, user: User = Depends(current_user)):
+    """A short-lived token for Supabase Realtime (hosted live updates), listing the channels this user may join.
+    The client asks again before it expires (5 minutes). A blocked install or a changed role gets a different list, or a 403,
+    at the next request, so revoking access takes effect within one token lifetime."""
+    try:
+        issued = mint_token(user)
+    except RealtimeUnavailable as e:
+        request.state.failure_reason = "realtime_not_configured"
+        raise HTTPException(503, str(e)) from e
+    if not issued["topics"]:
+        raise HTTPException(403, "Your role has no live feed")
+    return issued
+
 
 @app.websocket("/ws")
 async def ws(websocket: WebSocket, token: str | None = Query(default=None)):

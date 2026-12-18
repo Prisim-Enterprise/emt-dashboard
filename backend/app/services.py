@@ -2,6 +2,7 @@
 
 import hmac
 import json
+import logging
 import re
 import secrets
 import sqlite3
@@ -10,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import config
 from . import crew as crew_rules
-from .db import conn, now_iso, parse_iso
+from .db import conn, is_postgres, lock_conn, now_iso, parse_iso
 from .emergency import AUTO_ACTOR, EMERGENCY_LABEL
 from .geo import eta_minutes, haversine_km, point_in_boundary
 from .state_machine import (
@@ -28,12 +29,19 @@ from .state_machine import (
 S = Status
 
 
+log = logging.getLogger("emt.services")
+
+
 class NotFound(LookupError):
     pass
 
 
 class Unavailable(RuntimeError):
     """No responder / hospital can take the job right now."""
+
+
+class Busy(Unavailable):
+    """The write lock was not free in time (another change is running). Answered like Unavailable, and logged."""
 
 
 class BadRequest(ValueError):
@@ -77,7 +85,7 @@ def list_areas(include_inactive: bool = False) -> list[dict]:
     counts = {
         r["area_id"]: r
         for r in _all(
-            "SELECT area_id, SUM(status='AVAILABLE') AS available, COUNT(*) AS total "
+            "SELECT area_id, SUM(CASE WHEN status='AVAILABLE' THEN 1 ELSE 0 END) AS available, COUNT(*) AS total "
             "FROM responders WHERE type='BIKE' AND active = 1 GROUP BY area_id"
         )
     }
@@ -231,7 +239,10 @@ def get_case(case_id: int, include_events: bool = True) -> dict:
             "JOIN hospitals h ON h.id = t.hospital_id WHERE t.case_id = ? ORDER BY t.at, t.id", (case_id,))
         case["vitals"] = _all("SELECT * FROM case_vitals WHERE case_id = ? ORDER BY taken_at DESC, id DESC", (case_id,))  # newest first
         case["guidance"] = _all("SELECT id, actor, text, at FROM case_guidance WHERE case_id = ? ORDER BY at, id", (case_id,))
+        case["body_marks"] = _all(  # the marks on the figure now; removed ones stay in the table for the record
+            "SELECT id, region, finding, note, actor, at FROM case_body_marks WHERE case_id = ? AND removed_at IS NULL ORDER BY at, id", (case_id,))
         case["caller_photos"] = _all("SELECT id, mime_type, size_bytes, at FROM case_photos WHERE case_id = ? ORDER BY id", (case_id,))
+        case["patient_photo"] = _one("SELECT mime_type, size_bytes, at FROM case_patient_photos WHERE case_id = ?", (case_id,))
         case["duplicate_links"] = duplicate_links(case_id)
         case["merged_cases"] = _all("SELECT id, code, caller_name, caller_phone, description, created_at FROM cases WHERE duplicate_of = ? ORDER BY created_at", (case_id,))
     return case
@@ -334,6 +345,12 @@ def _event(case_id: int, from_s: str | None, to_s: str, actor: str, note: str | 
     )
 
 
+def _tell_caller(case: dict, status: S) -> None:
+    """The new status goes to the caller's inbox in the customer app."""
+    from . import customer  # imported here: customer builds on this module
+    customer.notify_sos(case, status.value)
+
+
 def _release(responder_id: int | None) -> None:
     if responder_id:
         conn().execute(
@@ -388,21 +405,124 @@ def _move(case: dict, target: Status, actor: str, note: str | None = None, *, ev
             sets["ambulance_id"] = None
     if target == S.HANDED_OVER and case["hospital_id"]:
         conn().execute(
-            "UPDATE hospitals SET beds_available = MAX(beds_available - 1, 0) WHERE id = ?", (case["hospital_id"],)
+            "UPDATE hospitals SET beds_available = CASE WHEN beds_available > 0 THEN beds_available - 1 ELSE 0 END WHERE id = ?", (case["hospital_id"],)
         )
     if target in (S.CANCELLED, S.DUPLICATE, S.CLOSED_NO_TRANSPORT):  # nobody is coming to the hospital after all
         _cancel_live_prealerts(case["id"], ts, actor)
     cols = ", ".join(f"{k} = ?" for k in sets)
     conn().execute(f"UPDATE cases SET {cols} WHERE id = ?", (*sets.values(), case["id"]))
     _event(case["id"], current.value, target.value, actor, note, ts, event_kind, event_ref)
+    _tell_caller({**case, **sets}, target)
+
+
+# PostgreSQL advisory-lock keys.
+ESCALATION_LOCK = 7_243_002  # held for a whole escalation pass, only ever tried (never waited for)
+WRITE_LOCK = 7_243_003       # held by every transaction that reads, decides and then writes
 
 
 class _tx:
+    """One database transaction. Re-entrant: inside another _tx it joins the outer transaction, which commits or rolls back
+    as a whole.
+
+    On PostgreSQL every instance has its own connection, so the transaction first takes one lock shared by all writers and
+    released at COMMIT / ROLLBACK. Read and validate *after* entering it: what was read before may be stale. SQLite (one
+    process, one connection) needs no lock.
+
+    Order, which rules out deadlocks: the escalation lock (only tried) before the write lock; a writer never takes the
+    escalation lock; single statements outside a transaction (GPS positions, last-seen, login counters) take no advisory
+    lock and hold nothing while they wait."""
+
+    depth = 0
+
     def __enter__(self):
-        conn().execute("BEGIN IMMEDIATE")
+        if _tx.depth == 0:
+            c = conn()
+            c.execute("BEGIN IMMEDIATE")
+            if is_postgres():
+                _lock_writes(c)
+        _tx.depth += 1
 
     def __exit__(self, exc_type, *_):
-        conn().execute("ROLLBACK" if exc_type else "COMMIT")
+        _tx.depth -= 1
+        if _tx.depth == 0:
+            conn().execute("ROLLBACK" if exc_type else "COMMIT")
+
+
+def _ms(seconds: float) -> str:
+    return str(int(seconds * 1000))
+
+
+def _lock_writes(c) -> None:
+    """Take the write lock, and in the same round trip set this transaction's limits on the server (set_config(..., true) is
+    SET LOCAL: it lasts until COMMIT / ROLLBACK, so it also works behind the transaction pooler, which keeps no session state)."""
+    try:
+        c.execute(
+            "SELECT set_config('lock_timeout', ?, true), set_config('statement_timeout', ?, true), "
+            "set_config('idle_in_transaction_session_timeout', ?, true), pg_advisory_xact_lock(?)",
+            (_ms(config.PG_LOCK_WAIT_SEC), _ms(config.PG_STATEMENT_TIMEOUT_SEC), _ms(config.PG_IDLE_IN_TX_SEC), WRITE_LOCK),
+        )
+    except Exception as e:
+        c.execute("ROLLBACK")
+        if e.args and isinstance(e.args[0], dict) and e.args[0].get("C") == "55P03":  # lock_not_available
+            raise Busy("The system is busy with another change; try again") from e
+        raise
+
+
+class LockLost(RuntimeError):
+    """The escalation lock is no longer held (its connection was cut): the pass must stop at once and write nothing more."""
+
+
+class exclusive:
+    """Run the body only if no other instance is running the escalation pass. A second caller does not wait; `acquired` is
+    False and it should do nothing.
+
+    On PostgreSQL the lock is transaction-scoped (pg_try_advisory_xact_lock) on a connection of its own, so it is safe
+    behind the Supabase transaction pooler, a crashed instance cannot leave it held, and the pass can commit its work case
+    by case: nobody waits for the whole pass. On SQLite (one process) it is always acquired and the body is one transaction."""
+
+    acquired = False
+
+    def __enter__(self):
+        if not is_postgres():
+            self._tx = _tx()
+            self._tx.__enter__()
+            self.acquired = True
+            return self
+        c = lock_conn()
+        c.execute("BEGIN")
+        try:
+            # this connection idles while the pass works on the other one; if the whole instance vanishes, the server frees the lock
+            self._generation = c.generation
+            self.acquired = bool(c.execute(
+                "SELECT set_config('idle_in_transaction_session_timeout', ?, true), pg_try_advisory_xact_lock(?) AS ok",
+                (_ms(config.PG_PASS_LOCK_IDLE_SEC), ESCALATION_LOCK),
+            ).fetchone()["ok"])
+        except BaseException:
+            c.execute("ROLLBACK")
+            raise
+        return self
+
+    def check(self) -> None:
+        """Raise LockLost unless this pass still holds the lock. The lock lives exactly as long as its transaction on its own
+        connection, so a statement that still works there proves it is held; a server that cut the session makes it fail."""
+        if not is_postgres():
+            return
+        c = lock_conn()
+        if c.generation != self._generation or not c.in_transaction:  # a later pass's connection is not ours
+            raise LockLost("The escalation lock was lost")
+        try:
+            c.execute("SELECT 1")
+        except Exception as e:
+            raise LockLost("The escalation lock was lost") from e
+
+    def __exit__(self, exc_type, *_):
+        if not is_postgres():
+            self._tx.__exit__(exc_type)
+            return
+        try:
+            lock_conn().execute("COMMIT")
+        except Exception:  # the connection went, and the lock with it; the pass's work is already committed
+            log.warning("could not release the escalation lock cleanly", exc_info=True)
 
 
 def create_case(data: dict, actor: str) -> dict:
@@ -445,6 +565,7 @@ def create_case(data: dict, actor: str) -> dict:
         code = f"EMT-{datetime.now(timezone.utc):%y%m%d}-{case_id:04d}"
         conn().execute("UPDATE cases SET code = ? WHERE id = ?", (code, case_id))
         _event(case_id, None, S.NEW.value, actor, f"SOS via {data.get('source', 'APP')}", ts)
+        _tell_caller({"id": case_id, "created_by": actor}, S.NEW)
         if auto:
             label = EMERGENCY_LABEL[etype]
             _event(case_id, S.NEW.value, S.NEW.value, AUTO_ACTOR, f"Auto: {auto} ({label.lower()}). Rule: {label} = {auto}", ts, "AUTO_PRIORITY")
@@ -461,10 +582,10 @@ def responders_on_case(case: dict) -> set[int]:
 
 
 def triage(case_id: int, priority: Priority, actor: str, note: str | None = None) -> dict:
-    case = get_case(case_id, include_events=False)
-    auto = case.get("auto_priority")  # what the rules suggested, if anything; the dispatcher's choice is recorded against it
-    kind = None if not auto else ("PRIORITY_CONFIRMED" if priority.value == auto else "PRIORITY_OVERRIDE")
     with _tx():
+        case = get_case(case_id, include_events=False)
+        auto = case.get("auto_priority")  # what the rules suggested, if anything; the dispatcher's choice is recorded against it
+        kind = None if not auto else ("PRIORITY_CONFIRMED" if priority.value == auto else "PRIORITY_OVERRIDE")
         if case["status"] == S.NEW.value:
             default = f"Priority {priority.value}" + ("" if not auto else f" (confirms auto {auto})" if kind == "PRIORITY_CONFIRMED" else f" (changed from auto {auto})")
             _move(case, S.TRIAGED, actor, note or default, priority=priority.value, event_kind=kind)
@@ -495,11 +616,11 @@ def _pick_responder(case_id: int, responder_type: str, responder_id: int | None)
 
 
 def assign_bike(case_id: int, responder_id: int | None, actor: str, note: str | None = None) -> dict:
-    case = get_case(case_id, include_events=False)
-    if case["status"] == S.NEW.value:
-        raise BadRequest("Set a priority (triage) before assigning")
-    bike = _pick_responder(case_id, "BIKE", responder_id)
     with _tx():
+        case = get_case(case_id, include_events=False)
+        if case["status"] == S.NEW.value:
+            raise BadRequest("Set a priority (triage) before assigning")
+        bike = _pick_responder(case_id, "BIKE", responder_id)
         _move(case, S.BIKE_ASSIGNED, actor, note or f"Assigned {bike['code']}", bike_id=bike["id"])
         conn().execute("UPDATE responders SET status = 'BUSY', current_case_id = ? WHERE id = ?", (case_id, bike["id"]))
         _start_assignment(bike["id"], case_id)
@@ -507,36 +628,43 @@ def assign_bike(case_id: int, responder_id: int | None, actor: str, note: str | 
 
 
 def request_ambulance(case_id: int, actor: str, note: str | None = None) -> dict:
-    case = get_case(case_id, include_events=False)
     with _tx():
+        case = get_case(case_id, include_events=False)
         _move(case, S.AMBULANCE_REQUESTED, actor, note or "Ambulance needed")
     return get_case(case_id)
 
 
 def assign_ambulance(case_id: int, responder_id: int | None, hospital_id: int | None, actor: str, note: str | None = None) -> dict:
-    case = get_case(case_id, include_events=False)
-    if case["status"] == S.TRIAGED.value:  # critical: straight to ambulance
-        request_ambulance(case_id, actor, "Direct ambulance dispatch")
-        case = get_case(case_id, include_events=False)
-    amb = _pick_responder(case_id, "AMBULANCE", responder_id)
-    if hospital_id is not None:
-        require_active_hospital(hospital_id)
-    if hospital_id is None and case["hospital_id"] is None:
-        hospital_id = choose_hospital(case_id)["id"]  # best by free beds, specialty match, then ETA
+    refused = None
     with _tx():
-        _move(case, S.AMBULANCE_ASSIGNED, actor, note or f"Assigned {amb['code']}", ambulance_id=amb["id"])
-        conn().execute("UPDATE responders SET status = 'BUSY', current_case_id = ? WHERE id = ?", (case_id, amb["id"]))
-        _start_assignment(amb["id"], case_id)
-        _set_destination(case, hospital_id or case["hospital_id"], actor)
+        case = get_case(case_id, include_events=False)
+        if case["status"] == S.TRIAGED.value:  # critical: straight to ambulance
+            request_ambulance(case_id, actor, "Direct ambulance dispatch")
+            case = get_case(case_id, include_events=False)
+        try:
+            amb = _pick_responder(case_id, "AMBULANCE", responder_id)
+            if hospital_id is not None:
+                require_active_hospital(hospital_id)
+            if hospital_id is None and case["hospital_id"] is None:
+                hospital_id = choose_hospital(case_id)["id"]  # best by free beds, specialty match, then ETA
+        except (BadRequest, Unavailable, NotFound) as e:
+            refused = e  # raised after the commit: a direct dispatch that finds no ambulance still leaves the request standing
+        else:
+            _move(case, S.AMBULANCE_ASSIGNED, actor, note or f"Assigned {amb['code']}", ambulance_id=amb["id"])
+            conn().execute("UPDATE responders SET status = 'BUSY', current_case_id = ? WHERE id = ?", (case_id, amb["id"]))
+            _start_assignment(amb["id"], case_id)
+            _set_destination(case, hospital_id or case["hospital_id"], actor)
+    if refused:
+        raise refused
     return get_case(case_id)
 
 
 def assign_hospital(case_id: int, hospital_id: int, actor: str) -> dict:
-    case = get_case(case_id, include_events=False)
-    if not case["is_active"]:
-        raise BadRequest("Case is closed")
-    require_active_hospital(hospital_id)
     with _tx():
+        case = get_case(case_id, include_events=False)
+        if not case["is_active"]:
+            raise BadRequest("Case is closed")
+        require_active_hospital(hospital_id)
         _set_destination(case, hospital_id, actor)
     return get_case(case_id)
 
@@ -547,15 +675,17 @@ _GENERIC_FORBIDDEN = {S.BIKE_ASSIGNED, S.AMBULANCE_ASSIGNED, S.TRIAGED}
 
 def transition(case_id: int, target: Status, actor: str, note: str | None = None,
                outcome: str | None = None, outcome_note: str | None = None) -> dict:
-    case = get_case(case_id, include_events=False)
-    fields, note = _outcome_fields(target, actor, note, outcome, outcome_note)
-    if target in _GENERIC_FORBIDDEN and not (target == S.TRIAGED and case["status"] == S.BIKE_ASSIGNED.value):
-        raise BadRequest(f"Use the dedicated endpoint to move a case to {target.value}")
-    if target == S.PATIENT_PICKED_UP and not case["hospital_id"]:
-        raise BadRequest("Choose a destination hospital before pickup")
-    if target == S.DUPLICATE:
-        _require_no_care_yet(case)
     with _tx():
+        case = get_case(case_id, include_events=False)
+        fields, note = _outcome_fields(target, actor, note, outcome, outcome_note)
+        # TRIAGED by hand is only a withdrawal from BIKE_ASSIGNED. From NEW it is triage; from anywhere else the state
+        # machine refuses it with a 409, which is also what someone acting on a case that has since moved on gets.
+        if target in _GENERIC_FORBIDDEN and not (target == S.TRIAGED and case["status"] != S.NEW.value):
+            raise BadRequest(f"Use the dedicated endpoint to move a case to {target.value}")
+        if target == S.PATIENT_PICKED_UP and not case["hospital_id"]:
+            raise BadRequest("Choose a destination hospital before pickup")
+        if target == S.DUPLICATE:
+            _require_no_care_yet(case)
         status = Status(case["status"])
         if status in _WITHDRAW and target == _WITHDRAW[status][0]:
             # Going back from an assigned state means this responder is not taking the case: remember it. A responder's own
@@ -578,10 +708,14 @@ def reassign(case_id: int, actor: str) -> dict:
         code = get_responder(case[column])["code"]
         _record_tried(case, "NO_ANSWER")
         _move(case, target, actor, f"{code}: no answer, reassigning")
-    try:
-        return assign_bike(case_id, None, actor, "Reassigned after no answer") if role == "BIKE" else assign_ambulance(case_id, None, None, actor, "Reassigned after no answer")
-    except Unavailable:
-        return get_case(case_id)
+        try:
+            if role == "BIKE":
+                assign_bike(case_id, None, actor, "Reassigned after no answer")
+            else:
+                assign_ambulance(case_id, None, None, actor, "Reassigned after no answer")
+        except Unavailable:
+            pass  # nobody left: the withdrawal stands
+    return get_case(case_id)
 
 
 def update_location(responder_id: int, lat: float, lng: float) -> dict:
@@ -592,14 +726,15 @@ def update_location(responder_id: int, lat: float, lng: float) -> dict:
 
 
 def set_responder_status(responder_id: int, status: str) -> dict:
-    r = get_responder(responder_id)
-    if not r["active"]:
-        raise BadRequest(f"{r['code']} is deactivated")
-    if status not in ("AVAILABLE", "OFFLINE"):
-        raise BadRequest("status must be AVAILABLE or OFFLINE")
-    if r["status"] == "BUSY":
-        raise BadRequest(f"{r['code']} is on case {r['case_code']}")
-    conn().execute("UPDATE responders SET status = ? WHERE id = ?", (status, responder_id))
+    with _tx():
+        r = get_responder(responder_id)
+        if not r["active"]:
+            raise BadRequest(f"{r['code']} is deactivated")
+        if status not in ("AVAILABLE", "OFFLINE"):
+            raise BadRequest("status must be AVAILABLE or OFFLINE")
+        if r["status"] == "BUSY":
+            raise BadRequest(f"{r['code']} is on case {r['case_code']}")
+        conn().execute("UPDATE responders SET status = ? WHERE id = ?", (status, responder_id))
     return get_responder(responder_id)
 
 
@@ -630,7 +765,7 @@ def _detect_duplicates(case_id: int, lat: float, lng: float, created_at: str) ->
     """Store a suggestion for every open case near the new one. Called inside create_case's transaction."""
     for o in _open_cases_near(lat, lng, parse_iso(created_at), exclude_id=case_id):
         conn().execute(
-            "INSERT OR IGNORE INTO case_duplicate_links (case_id, other_case_id, distance_m, minutes_apart, created_at) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO case_duplicate_links (case_id, other_case_id, distance_m, minutes_apart, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
             (case_id, o["id"], o["distance_m"], o["minutes_apart"], created_at),
         )
 
@@ -760,7 +895,8 @@ def _record_tried(case: dict, reason: str, at: str | None = None) -> None:
     _, column, _ = _WITHDRAW[Status(case["status"])]
     if case[column]:
         conn().execute(
-            "INSERT OR REPLACE INTO case_tried_responders (case_id, responder_id, reason, at) VALUES (?, ?, ?, ?)",
+            "INSERT INTO case_tried_responders (case_id, responder_id, reason, at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(case_id, responder_id) DO UPDATE SET reason = excluded.reason, at = excluded.at",
             (case["id"], case[column], reason, at or now_iso()),
         )
 
@@ -776,10 +912,11 @@ def assigned_since(case_id: int, status: str) -> str | None:
     return row["at"] if row and row["at"] else None
 
 
-def expire_assignment(case_id: int, actor: str, at: str) -> dict | None:
+def expire_assignment(case_id: int, actor: str, at: str, timeout: timedelta | None = None) -> dict | None:
     """The assigned responder did not accept in time: remember them as tried, withdraw the assignment (the case goes
     back to TRIAGED / AMBULANCE_REQUESTED, the responder is released) and log it as `actor`. Does nothing, and returns
-    None, if the case has already moved on, so running the escalation loop twice cannot withdraw twice."""
+    None, if the case has already moved on, so running the escalation loop twice cannot withdraw twice; with `timeout`, also
+    if the current assignment is younger than that (a dispatcher has just replaced the one the caller saw)."""
     with _tx():
         case = get_case(case_id, include_events=False)
         if case["status"] == S.BIKE_ASSIGNED.value:
@@ -788,9 +925,14 @@ def expire_assignment(case_id: int, actor: str, at: str) -> dict | None:
             responder_id, target, role = case["ambulance_id"], S.AMBULANCE_REQUESTED, "AMBULANCE"
         else:
             return None
+        if timeout is not None:
+            since = assigned_since(case_id, case["status"])
+            if since is None or parse_iso(at) - parse_iso(since) < timeout:
+                return None
         code = get_responder(responder_id)["code"]
         conn().execute(
-            "INSERT OR REPLACE INTO case_tried_responders (case_id, responder_id, reason, at) VALUES (?, ?, 'TIMED_OUT', ?)",
+            "INSERT INTO case_tried_responders (case_id, responder_id, reason, at) VALUES (?, ?, 'TIMED_OUT', ?) "
+            "ON CONFLICT(case_id, responder_id) DO UPDATE SET reason = excluded.reason, at = excluded.at",
             (case_id, responder_id, at),
         )
         sec = dispatch_setting("accept_timeout_sec", config.ACCEPT_TIMEOUT_SEC)
@@ -844,7 +986,7 @@ def create_alert(alert_type: str, case_id: int | None, stage: int, severity: str
     """Insert an alert unless one with the same (type, case, stage) already exists, open or resolved. Returns the new
     alert, or None when it was a duplicate: this is what makes the loop safe to run again and again."""
     cur = conn().execute(
-        "INSERT OR IGNORE INTO alerts (alert_type, case_id, stage, severity, message, roles, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO alerts (alert_type, case_id, stage, severity, message, roles, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
         (alert_type, case_id, stage, severity, message, json.dumps(sorted(set(roles))), at),
     )
     return get_alert(cur.lastrowid) if cur.rowcount else None
@@ -867,11 +1009,12 @@ def escalate_alert(alert_id: int, extra_roles: list[str], at: str) -> dict:
 
 def acknowledge_alert(alert_id: int, actor: str) -> tuple[dict, bool]:
     """Mark an alert acknowledged. Returns (alert, changed); a second acknowledgement changes nothing."""
-    a = get_alert(alert_id)
-    if a["acknowledged_at"]:
-        return a, False
-    conn().execute("UPDATE alerts SET acknowledged_by = ?, acknowledged_at = ? WHERE id = ?", (actor, now_iso(), alert_id))
-    return get_alert(alert_id), True
+    with _tx():
+        a = get_alert(alert_id)
+        if a["acknowledged_at"]:
+            return a, False
+        conn().execute("UPDATE alerts SET acknowledged_by = ?, acknowledged_at = ? WHERE id = ?", (actor, now_iso(), alert_id))
+        return get_alert(alert_id), True
 
 
 # ---------------------------------------------------------------- responder SOS (the rider or crew is in danger)
@@ -973,7 +1116,7 @@ def get_user(user_id: int) -> dict | None:
 
 
 def find_user(username: str) -> dict | None:
-    return _one(_USER_SELECT + " WHERE u.username = ?", (username,))  # column is COLLATE NOCASE
+    return _one(_USER_SELECT + " WHERE LOWER(u.username) = LOWER(?)", (username,))  # usernames are unique ignoring case
 
 
 def create_user(
@@ -981,20 +1124,21 @@ def create_user(
     responder_id: int | None = None, hospital_id: int | None = None,
 ) -> dict:
     """Insert a user. Refuses a duplicate username (case-insensitive) and a link to a record that doesn't exist."""
-    if responder_id is not None:
-        get_responder(responder_id)  # NotFound if there is no such responder
-    if hospital_id is not None and not _one("SELECT id FROM hospitals WHERE id = ?", (hospital_id,)):
-        raise NotFound(f"Hospital {hospital_id} not found")
-    try:
-        cur = conn().execute(
-            "INSERT INTO users (username, display_name, password_hash, role, responder_id, hospital_id, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (username, display_name, password_hash, role, responder_id, hospital_id, now_iso()),
-        )
-    except sqlite3.IntegrityError as e:
-        if "username" in str(e):
-            raise BadRequest(f"A user named '{username}' already exists") from e
-        raise BadRequest(f"Rejected by the database: {e}") from e
+    with _tx():
+        if responder_id is not None:
+            get_responder(responder_id)  # NotFound if there is no such responder
+        if hospital_id is not None and not _one("SELECT id FROM hospitals WHERE id = ?", (hospital_id,)):
+            raise NotFound(f"Hospital {hospital_id} not found")
+        try:
+            cur = conn().execute(
+                "INSERT INTO users (username, display_name, password_hash, role, responder_id, hospital_id, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (username, display_name, password_hash, role, responder_id, hospital_id, now_iso()),
+            )
+        except sqlite3.IntegrityError as e:
+            if "username" in str(e):
+                raise BadRequest(f"A user named '{username}' already exists") from e
+            raise BadRequest(f"Rejected by the database: {e}") from e
     return get_user(cur.lastrowid)
 
 
@@ -1012,6 +1156,28 @@ def record_auth_event(username: str, user_id: int | None, success: bool, reason:
         "INSERT INTO auth_events (at, username, user_id, success, reason, ip) VALUES (?, ?, ?, ?, ?, ?)",
         (now_iso(), username[:80], user_id, int(success), reason, ip),
     )
+
+
+_WRONG_KEY_REASONS = ("NO_KEY_SET", "BAD_REGISTRATION_KEY")  # a throttled attempt is NOT counted, so waiting is never extended
+_THROTTLE_RESET_IP = "*"  # a marker row's address; the index on (ip, at) finds the latest one fast
+
+
+def recent_wrong_registration_keys(ip: str | None, since: str) -> list[str]:
+    """Times (oldest first) of the wrong registration keys from this address since `since`, after the latest throttle reset.
+    Read from the auth log, so every instance of the API shares one limit."""
+    c = conn()
+    marker = c.execute("SELECT MAX(at) AS at FROM auth_events WHERE ip = ?", (_THROTTLE_RESET_IP,)).fetchone()["at"]
+    rows = c.execute(
+        "SELECT at FROM auth_events WHERE ip = ? AND at > ? AND username = 'app-register' AND success = 0 "
+        "AND reason IN (?, ?) ORDER BY at",
+        (ip or "?", max(since, marker or ""), *_WRONG_KEY_REASONS),
+    ).fetchall()
+    return [r["at"] for r in rows]
+
+
+def reset_registration_throttle() -> None:
+    """Forget earlier wrong keys (dev reset). The log is kept; a marker row says where counting starts again."""
+    record_auth_event("app-register", None, True, "REGISTRATION_THROTTLE_RESET", _THROTTLE_RESET_IP)
 
 
 def register_login_failure(user_id: int) -> bool:
@@ -1071,27 +1237,36 @@ def find_rider(phone: str) -> dict | None:
 def set_rider_code(rider_id: int, code_hash: str, ttl_sec: int) -> None:
     """Replaces any earlier code."""
     until = (datetime.now(timezone.utc) + timedelta(seconds=ttl_sec)).isoformat(timespec="milliseconds")
-    conn().execute("INSERT OR REPLACE INTO rider_codes (rider_id, code_hash, expires_at, tries) VALUES (?, ?, ?, 0)", (rider_id, code_hash, until))
+    conn().execute(
+        "INSERT INTO rider_codes (rider_id, code_hash, expires_at, tries) VALUES (?, ?, ?, 0) "
+        "ON CONFLICT(rider_id) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, tries = 0",
+        (rider_id, code_hash, until),
+    )
 
 
 def use_rider_code(rider_id: int, code_hash: str) -> bool:
     """One try at the rider's code. It works once, until it expires, and for a limited number of tries."""
-    row = _one("SELECT * FROM rider_codes WHERE rider_id = ?", (rider_id,))
-    if not row or row["tries"] >= config.OTP_MAX_TRIES or parse_iso(row["expires_at"]) <= datetime.now(timezone.utc):
-        return False
-    if not hmac.compare_digest(row["code_hash"], code_hash):
-        conn().execute("UPDATE rider_codes SET tries = tries + 1 WHERE rider_id = ?", (rider_id,))
-        return False
-    conn().execute("DELETE FROM rider_codes WHERE rider_id = ?", (rider_id,))
-    conn().execute("UPDATE riders SET last_login_at = ? WHERE id = ?", (now_iso(), rider_id))
-    return True
+    with _tx():  # hosted, several instances check codes at once: the check and the use must be one step
+        row = _one("SELECT * FROM rider_codes WHERE rider_id = ?", (rider_id,))
+        if not row or row["tries"] >= config.OTP_MAX_TRIES or parse_iso(row["expires_at"]) <= datetime.now(timezone.utc):
+            return False
+        if not hmac.compare_digest(row["code_hash"], code_hash):
+            conn().execute("UPDATE rider_codes SET tries = tries + 1 WHERE rider_id = ?", (rider_id,))
+            return False
+        conn().execute("DELETE FROM rider_codes WHERE rider_id = ?", (rider_id,))
+        conn().execute("UPDATE riders SET last_login_at = ? WHERE id = ?", (now_iso(), rider_id))
+        return True
 
 
 # ---------------------------------------------------------------- push: which phones to tell about an offer
 
 def save_push_token(token: str, user_id: int, rider_id: int | None) -> None:
     """A phone belongs to whoever signed in on it last."""
-    conn().execute("INSERT OR REPLACE INTO push_tokens (token, user_id, rider_id, updated_at) VALUES (?, ?, ?, ?)", (token, user_id, rider_id, now_iso()))
+    conn().execute(
+        "INSERT INTO push_tokens (token, user_id, rider_id, updated_at) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT(token) DO UPDATE SET user_id = excluded.user_id, rider_id = excluded.rider_id, updated_at = excluded.updated_at",
+        (token, user_id, rider_id, now_iso()),
+    )
 
 
 def remove_push_token(token: str, user_id: int | None = None) -> None:
@@ -1333,26 +1508,26 @@ def _outcome_fields(target: Status, actor: str, note: str | None, outcome: str |
 
 def update_clinical(case_id: int, actor: str, changes: dict) -> dict:
     """Needed specialty and the responder's assessment note. Only the keys present in `changes` are touched."""
-    case = get_case(case_id, include_events=False)
-    if not case["is_active"]:
-        raise BadRequest("Case is closed")
-    sets: dict = {}
-    notes = []
-    if "needed_specialty_id" in changes:
-        sid = changes["needed_specialty_id"]
-        if sid is not None:
-            sp = _one("SELECT name FROM specialties WHERE id = ? AND active = 1", (sid,))
-            if not sp:
-                raise NotFound(f"Specialty {sid} not found")
-        sets["needed_specialty_id"] = sid
-        notes.append(f"Needed specialty: {sp['name']}" if sid is not None else "Needed specialty cleared")
-    if "assessment_note" in changes:
-        sets["assessment_note"] = (changes["assessment_note"] or "").strip() or None
-        notes.append("Assessment note updated")  # the text itself is shown on the case, not copied into the timeline
-    if not sets:
-        raise BadRequest("Send a needed specialty or an assessment note")
-    ts = now_iso()
     with _tx():
+        case = get_case(case_id, include_events=False)
+        if not case["is_active"]:
+            raise BadRequest("Case is closed")
+        sets: dict = {}
+        notes = []
+        if "needed_specialty_id" in changes:
+            sid = changes["needed_specialty_id"]
+            if sid is not None:
+                sp = _one("SELECT name FROM specialties WHERE id = ? AND active = 1", (sid,))
+                if not sp:
+                    raise NotFound(f"Specialty {sid} not found")
+            sets["needed_specialty_id"] = sid
+            notes.append(f"Needed specialty: {sp['name']}" if sid is not None else "Needed specialty cleared")
+        if "assessment_note" in changes:
+            sets["assessment_note"] = (changes["assessment_note"] or "").strip() or None
+            notes.append("Assessment note updated")  # the text itself is shown on the case, not copied into the timeline
+        if not sets:
+            raise BadRequest("Send a needed specialty or an assessment note")
+        ts = now_iso()
         cols = ", ".join(f"{k} = ?" for k in sets)
         conn().execute(f"UPDATE cases SET {cols}, updated_at = ? WHERE id = ?", (*sets.values(), ts, case_id))
         _event(case_id, case["status"], case["status"], actor, "; ".join(notes), ts, "CLINICAL")
@@ -1360,15 +1535,15 @@ def update_clinical(case_id: int, actor: str, changes: dict) -> dict:
 
 
 def add_treatment(case_id: int, hospital_id: int, status: str, text: str, actor: str) -> dict:
-    case = get_case(case_id, include_events=False)
-    if case["hospital_id"] != hospital_id:
-        raise BadRequest("This case is not going to that hospital")
-    if case["status"] not in (S.HANDED_OVER.value, S.CLOSED.value):
-        raise BadRequest("Treatment updates start after the hospital has taken over the patient")
-    if status not in TREATMENT_STATUSES:
-        raise BadRequest(f"status must be one of: {', '.join(TREATMENT_STATUSES)}")
-    ts = now_iso()
     with _tx():
+        case = get_case(case_id, include_events=False)
+        if case["hospital_id"] != hospital_id:
+            raise BadRequest("This case is not going to that hospital")
+        if case["status"] not in (S.HANDED_OVER.value, S.CLOSED.value):
+            raise BadRequest("Treatment updates start after the hospital has taken over the patient")
+        if status not in TREATMENT_STATUSES:
+            raise BadRequest(f"status must be one of: {', '.join(TREATMENT_STATUSES)}")
+        ts = now_iso()
         conn().execute(
             "INSERT INTO treatment_updates (case_id, hospital_id, status, text, actor, at) VALUES (?, ?, ?, ?, ?, ?)",
             (case_id, hospital_id, status, (text or "").strip(), actor, ts),
@@ -1378,11 +1553,11 @@ def add_treatment(case_id: int, hospital_id: int, status: str, text: str, actor:
 
 
 def give_feedback(case_id: int, rating: int, comment: str | None, actor: str) -> dict:
-    case = get_case(case_id, include_events=False)
-    if case["status"] not in (S.CLOSED.value, S.CLOSED_NO_TRANSPORT.value):
-        raise BadRequest("Feedback can be recorded once the case is closed")
-    ts = now_iso()
     with _tx():
+        case = get_case(case_id, include_events=False)
+        if case["status"] not in (S.CLOSED.value, S.CLOSED_NO_TRANSPORT.value):
+            raise BadRequest("Feedback can be recorded once the case is closed")
+        ts = now_iso()
         conn().execute(
             "UPDATE cases SET feedback_rating = ?, feedback_comment = ?, feedback_by = ?, feedback_at = ?, updated_at = ? WHERE id = ?",
             (rating, (comment or "").strip() or None, actor, ts, ts, case_id),
@@ -1415,13 +1590,13 @@ def _write_patient(case_id: int, patient: dict) -> None:
 
 def update_patient(case_id: int, actor: str, patient: dict) -> dict:
     """Fill in or correct who the patient is. Every field is optional; only the keys sent are changed."""
-    case = get_case(case_id, include_events=False)
-    if not case["is_active"]:
-        raise BadRequest("Case is closed")
-    if not any(k in patient for k in PATIENT_KEYS):
-        raise BadRequest("Send at least one patient detail")
-    ts = now_iso()
     with _tx():
+        case = get_case(case_id, include_events=False)
+        if not case["is_active"]:
+            raise BadRequest("Case is closed")
+        if not any(k in patient for k in PATIENT_KEYS):
+            raise BadRequest("Send at least one patient detail")
+        ts = now_iso()
         _write_patient(case_id, patient)
         conn().execute("UPDATE cases SET updated_at = ? WHERE id = ?", (ts, case_id))
         _event(case_id, case["status"], case["status"], actor, "Patient details updated", ts, "PATIENT")  # what changed is not copied here
@@ -1429,20 +1604,20 @@ def update_patient(case_id: int, actor: str, patient: dict) -> dict:
 
 
 def record_vitals(case_id: int, actor: str, values: dict, taken_at: str | None) -> dict:
-    case = get_case(case_id, include_events=False)
-    if not case["is_active"]:
-        raise BadRequest("Case is closed")
-    present = {k: values[k] for k in VITAL_KEYS if values.get(k) is not None}
-    if not present:
-        raise BadRequest("Send at least one measurement")
-    if (present.get("bp_systolic") is None) != (present.get("bp_diastolic") is None):
-        raise BadRequest("Blood pressure needs both the systolic and the diastolic value")
-    ts = now_iso()
-    taken = taken_at or ts
-    if parse_iso(taken) > parse_iso(ts) + timedelta(minutes=5):
-        raise BadRequest("The reading time is in the future")
-    cols = list(present)
     with _tx():
+        case = get_case(case_id, include_events=False)
+        if not case["is_active"]:
+            raise BadRequest("Case is closed")
+        present = {k: values[k] for k in VITAL_KEYS if values.get(k) is not None}
+        if not present:
+            raise BadRequest("Send at least one measurement")
+        if (present.get("bp_systolic") is None) != (present.get("bp_diastolic") is None):
+            raise BadRequest("Blood pressure needs both the systolic and the diastolic value")
+        ts = now_iso()
+        taken = taken_at or ts
+        if parse_iso(taken) > parse_iso(ts) + timedelta(minutes=5):
+            raise BadRequest("The reading time is in the future")
+        cols = list(present)
         conn().execute(
             f"INSERT INTO case_vitals ({', '.join(cols)}, taken_at, recorded_at, actor, case_id) VALUES ({', '.join('?' * len(cols))}, ?, ?, ?, ?)",
             (*present.values(), taken, ts, actor, case_id),
@@ -1452,16 +1627,51 @@ def record_vitals(case_id: int, actor: str, values: dict, taken_at: str | None) 
 
 
 def add_guidance(case_id: int, actor: str, text: str) -> dict:
-    case = get_case(case_id, include_events=False)
-    if not case["is_active"]:
-        raise BadRequest("Case is closed")
-    text = (text or "").strip()
-    if not text:
-        raise BadRequest("Write the guidance")
-    ts = now_iso()
     with _tx():
+        case = get_case(case_id, include_events=False)
+        if not case["is_active"]:
+            raise BadRequest("Case is closed")
+        text = (text or "").strip()
+        if not text:
+            raise BadRequest("Write the guidance")
+        ts = now_iso()
         conn().execute("INSERT INTO case_guidance (case_id, actor, text, at) VALUES (?, ?, ?, ?)", (case_id, actor, text, ts))
         conn().execute("UPDATE cases SET updated_at = ? WHERE id = ?", (ts, case_id))
+    return get_case(case_id)
+
+
+def add_body_mark(case_id: int, actor: str, region: str, finding: str, note: str | None) -> dict:
+    """A doctor marks a body area on the patient's figure. The timeline records who, not what (health data)."""
+    with _tx():  # read and decide under the write lock, like every other change
+        case = get_case(case_id, include_events=False)
+        if not case["is_active"]:
+            raise BadRequest("Case is closed")
+        note = (note or "").strip() or None
+        ts = now_iso()
+        conn().execute(
+            "INSERT INTO case_body_marks (case_id, region, finding, note, actor, at) VALUES (?, ?, ?, ?, ?, ?)",
+            (case_id, region, finding, note, actor, ts),
+        )
+        conn().execute("UPDATE cases SET updated_at = ? WHERE id = ?", (ts, case_id))
+        _event(case_id, case["status"], case["status"], actor, "Body area marked", ts, "BODY_MARK")
+    return get_case(case_id)
+
+
+def remove_body_mark(case_id: int, mark_id: int, actor: str) -> dict:
+    """Take a mark off the figure. The row stays, with who removed it and when."""
+    with _tx():  # two doctors removing the same mark: the second one sees it removed and gets 400, not a second removal
+        case = get_case(case_id, include_events=False)
+        if not case["is_active"]:
+            raise BadRequest("Case is closed")
+        mark = _one("SELECT id, removed_at FROM case_body_marks WHERE id = ? AND case_id = ?", (mark_id, case_id))
+        if not mark:
+            raise NotFound(f"Body mark {mark_id} not found on this case")
+        if mark["removed_at"]:
+            raise BadRequest("This mark was already removed")
+        ts = now_iso()
+        conn().execute("UPDATE case_body_marks SET removed_at = ?, removed_by = ? WHERE id = ?", (ts, actor, mark_id))
+        conn().execute("UPDATE cases SET updated_at = ? WHERE id = ?", (ts, case_id))
+        _event(case_id, case["status"], case["status"], actor, "Body area mark removed", ts, "BODY_MARK")
     return get_case(case_id)
 
 
@@ -1501,7 +1711,7 @@ def create_install(at: str) -> dict:
     with _tx():
         for _ in range(5):
             username = f"install-{secrets.token_hex(4)}"
-            if not _one("SELECT 1 AS x FROM users WHERE username = ?", (username,)):
+            if not _one("SELECT 1 AS x FROM users WHERE LOWER(username) = LOWER(?)", (username,)):
                 break
         cur = conn().execute(
             "INSERT INTO users (username, display_name, password_hash, role, created_at) VALUES (?, 'App install', '!', 'USER_APP', ?)",
@@ -1544,25 +1754,23 @@ def app_sos(data: dict, user_id: int, actor: str) -> dict:
     ts = now_iso()
     max_open = int(dispatch_setting("max_open_sos_per_install", config.MAX_OPEN_SOS_PER_INSTALL))
     per_hour = int(dispatch_setting("max_sos_per_hour_per_install", config.MAX_SOS_PER_HOUR_PER_INSTALL))
-    open_cases = _all(_CASE_SELECT + f" WHERE c.created_by = ? AND c.status NOT IN ({','.join('?' * len(TERMINAL))}) ORDER BY c.created_at DESC, c.id DESC",
-                      (actor, *[t.value for t in TERMINAL]))
-    attached = max_open > 0 and len(open_cases) >= max_open
-    if attached:
-        case_id = open_cases[0]["id"]
-        with _tx():
+    with _tx():
+        open_cases = _all(_CASE_SELECT + f" WHERE c.created_by = ? AND c.status NOT IN ({','.join('?' * len(TERMINAL))}) ORDER BY c.created_at DESC, c.id DESC",
+                          (actor, *[t.value for t in TERMINAL]))
+        attached = max_open > 0 and len(open_cases) >= max_open
+        if attached:
+            case_id = open_cases[0]["id"]
             line = _caller_line({"caller_name": data.get("caller_name"), "caller_phone": data.get("caller_phone"), "description": data.get("description", "")})
             _event(case_id, open_cases[0]["status"], open_cases[0]["status"], actor, line + " (second SOS from the same app)", ts, "ADDITIONAL_CALLER")
             conn().execute("UPDATE cases SET updated_at = ? WHERE id = ?", (ts, case_id))
-    else:
-        case_id = create_case(data, actor)["id"]
-    with _tx():
+        else:
+            case_id = create_case(data, actor)["id"]
         conn().execute("INSERT INTO install_sos (install_id, at, case_id, attached) VALUES (?, ?, ?, ?)", (user_id, ts, case_id, int(attached)))
         conn().execute("UPDATE app_installs SET sos_count = sos_count + 1 WHERE user_id = ?", (user_id,))
-    flag = None
-    n = _sos_in_last_hour(user_id, ts)
-    if per_hour > 0 and n > per_hour:
-        note = f"Flagged: this app install has sent {n} SOS in the last hour (limit {per_hour})"
-        with _tx():
+        flag = None
+        n = _sos_in_last_hour(user_id, ts)
+        if per_hour > 0 and n > per_hour:
+            note = f"Flagged: this app install has sent {n} SOS in the last hour (limit {per_hour})"
             case = get_case(case_id, include_events=False)
             _event(case_id, case["status"], case["status"], actor, note, ts, "SOS_RATE_EXCEEDED")
             setting = alert_setting("SOS_RATE_EXCEEDED")
@@ -1625,26 +1833,28 @@ def _add_message(case_id: int, kind: str, sender: dict, text: str, call_with: st
 
 
 def post_message(case_id: int, sender: dict, text: str) -> dict:
-    case = get_case(case_id, include_events=False)
-    if not case["is_active"]:
-        raise BadRequest("Case is closed")
-    text = (text or "").strip()
-    if not text:
-        raise BadRequest("Write a message")
-    return _add_message(case_id, "MESSAGE", sender, text)
+    with _tx():
+        case = get_case(case_id, include_events=False)
+        if not case["is_active"]:
+            raise BadRequest("Case is closed")
+        text = (text or "").strip()
+        if not text:
+            raise BadRequest("Write a message")
+        return _add_message(case_id, "MESSAGE", sender, text)
 
 
 def log_call(case_id: int, sender: dict, who: str, outcome: str, note: str | None) -> dict:
     """A call made outside the system, recorded as a note in the thread: who was called, how it went, and a short note."""
-    case = get_case(case_id, include_events=False)
-    if not case["is_active"]:
-        raise BadRequest("Case is closed")
-    who = (who or "").strip()
-    if not who:
-        raise BadRequest("Say who was called")
-    if outcome not in CALL_OUTCOMES:
-        raise BadRequest(f"outcome must be one of: {', '.join(CALL_OUTCOMES)}")
-    return _add_message(case_id, "CALL", sender, (note or "").strip(), call_with=who, call_outcome=outcome)
+    with _tx():
+        case = get_case(case_id, include_events=False)
+        if not case["is_active"]:
+            raise BadRequest("Case is closed")
+        who = (who or "").strip()
+        if not who:
+            raise BadRequest("Say who was called")
+        if outcome not in CALL_OUTCOMES:
+            raise BadRequest(f"outcome must be one of: {', '.join(CALL_OUTCOMES)}")
+        return _add_message(case_id, "CALL", sender, (note or "").strip(), call_with=who, call_outcome=outcome)
 
 
 def mark_chat_read(case_id: int, reader_actor: str, up_to: int | None = None) -> int:
@@ -1654,7 +1864,7 @@ def mark_chat_read(case_id: int, reader_actor: str, up_to: int | None = None) ->
         up_to = (row or {}).get("m") or 0
     conn().execute(
         "INSERT INTO chat_reads (case_id, reader_actor, last_read_id) VALUES (?, ?, ?) "
-        "ON CONFLICT(case_id, reader_actor) DO UPDATE SET last_read_id = MAX(last_read_id, excluded.last_read_id)",
+        "ON CONFLICT(case_id, reader_actor) DO UPDATE SET last_read_id = CASE WHEN excluded.last_read_id > chat_reads.last_read_id THEN excluded.last_read_id ELSE chat_reads.last_read_id END",
         (case_id, reader_actor, up_to),
     )
     return chat_last_read(case_id, reader_actor)

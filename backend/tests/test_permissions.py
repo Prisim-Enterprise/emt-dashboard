@@ -39,6 +39,7 @@ def to(status):
 ROWS = [
     Row("GET /me", "NEW", "GET", lambda x: "/api/me", None, EVERYONE),
     Row("GET /meta", "NEW", "GET", lambda x: "/api/meta", None, EVERYONE),
+    Row("GET /realtime/token", "NEW", "GET", lambda x: "/api/realtime/token", None, EVERYONE),
     Row("GET /areas", "NEW", "GET", lambda x: "/api/areas", None, {R.ADMIN, R.DISPATCH, R.OPERATIONS, R.AUDITOR}),
     Row("GET /hospitals", "NEW", "GET", lambda x: "/api/hospitals", None,
         {R.ADMIN, R.DISPATCH, R.OPERATIONS, R.AUDITOR, R.RESPONDER}),
@@ -71,6 +72,8 @@ ROWS = [
     Row("POST patient", "BIKE_ON_SCENE", "POST", lambda x: f"/api/cases/{x['case']}/patient", {"name": "Demo Patient"}, {R.ADMIN, R.DISPATCH}),
     Row("POST vitals", "BIKE_ON_SCENE", "POST", lambda x: f"/api/cases/{x['case']}/vitals", {"pulse": 80}, {R.ADMIN}),
     Row("POST guidance", "BIKE_ON_SCENE", "POST", lambda x: f"/api/cases/{x['case']}/guidance", {"text": "Keep the airway open"}, {R.ADMIN, R.DOCTOR}),
+    Row("POST body-marks", "BIKE_ON_SCENE", "POST", lambda x: f"/api/cases/{x['case']}/body-marks",
+        {"region": "CHEST_L", "finding": "PAIN"}, {R.ADMIN, R.DOCTOR}),  # DELETE: see test_body_marks.py
     Row("GET history", "NEW", "GET", lambda x: f"/api/cases/{x['case']}/history", None, {R.ADMIN, R.DISPATCH, R.OPERATIONS, R.DOCTOR}),
     Row("GET chat", "BIKE_ON_SCENE", "GET", lambda x: f"/api/cases/{x['case']}/chat", None, STAFF_READERS),
     Row("POST chat", "BIKE_ON_SCENE", "POST", lambda x: f"/api/cases/{x['case']}/chat", {"text": "hello"}, {R.ADMIN, R.DISPATCH, R.OPERATIONS, R.DOCTOR}),
@@ -117,10 +120,18 @@ ROWS = [
     Row("POST /dev/reset", "NEW", "POST", lambda x: "/api/dev/reset", None, {R.ADMIN}),
     # ---- customer app (/api/app/v1): app installs only, never staff
     Row("GET /bookings (staff)", "NEW", "GET", lambda x: "/api/bookings", None, {R.ADMIN, R.DISPATCH, R.OPERATIONS}),
+    Row("GET /patients (doctors)", "NEW", "GET", lambda x: "/api/patients", None, {R.ADMIN, R.DOCTOR}),
     Row("GET /app/v1/me/patients", "NEW", "GET", lambda x: "/api/app/v1/me/patients", None, {R.USER_APP}),
     Row("PUT /app/v1/me/patients/{id}", "NEW", "PUT", lambda x: "/api/app/v1/me/patients/p1",
         {"name": "Demo", "relation": "self"}, {R.USER_APP}),
     Row("GET /app/v1/bookings", "NEW", "GET", lambda x: "/api/app/v1/bookings", None, {R.USER_APP}),
+    # POST /app/v1/bookings/{id}/feedback needs a finished visit, so its role checks are in test_booking_feedback
+    Row("GET /app/v1/services", "NEW", "GET", lambda x: "/api/app/v1/services", None, {R.USER_APP}),
+    # GET of a photo is 404 until one is uploaded, so its role checks are in test_caller_sos / test_customer_app
+    Row("DELETE /app/v1/me/patients/{id}/photo", "NEW", "DELETE", lambda x: "/api/app/v1/me/patients/p1/photo", None, {R.USER_APP}),
+    Row("GET /services (staff)", "NEW", "GET", lambda x: "/api/services", None, {R.ADMIN, R.DISPATCH, R.OPERATIONS}),
+    Row("PUT /services/{option}", "NEW", "PUT", lambda x: "/api/services/injection", {"priceInr": 450},
+        {R.ADMIN, R.OPERATIONS}),
     Row("GET /app/v1/records", "NEW", "GET", lambda x: "/api/app/v1/records", None, {R.USER_APP}),
     Row("GET /app/v1/notifications", "NEW", "GET", lambda x: "/api/app/v1/notifications", None, {R.USER_APP}),
     # ---- master data, rules, users (roadmap item 2)

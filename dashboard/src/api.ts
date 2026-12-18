@@ -1,8 +1,10 @@
 import { getToken, logout, markMustChangePassword } from "./auth";
-import type { AlertItem, AuditFeed, Report, Area, Case, ChatMessage, ChatThread, HistoryItem, Hospital, HospitalOptions, NearbyCase, PatientInput, Priority, Responder, Stats, Status } from "./types";
+import { API_BASE } from "./config";
+import type { AlertItem, AuditFeed, BodyFinding, BodyRegion, Report, Area, Case, ChatMessage, ChatThread, HistoryItem, Hospital, HospitalOptions, NearbyCase, PatientInput, Priority, Responder, Stats, Status } from "./types";
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number, readonly fields: Record<string, string> = {}) {
+  /** `outcomeUnknown`: the connection dropped while the server was saving, so the change may or may not be recorded. Never retry blindly. */
+  constructor(message: string, readonly status: number, readonly fields: Record<string, string> = {}, readonly outcomeUnknown = false) {
     super(message);
   }
 }
@@ -22,7 +24,7 @@ function fieldErrors(detail: unknown): Record<string, string> {
 
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
   const token = getToken();
-  const res = await fetch(`/api${path}`, {
+  const res = await fetch(`${API_BASE}/api${path}`, {
     method,
     headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -32,8 +34,10 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
   if (!res.ok) {
     let detail = res.statusText;
     let fields: Record<string, string> = {};
+    let outcomeUnknown = false;
     try {
       const j = await res.json();
+      outcomeUnknown = j.outcome_unknown === true;
       if (typeof j.detail === "string") detail = j.detail;
       else {
         fields = fieldErrors(j.detail);
@@ -42,7 +46,7 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
     } catch {
       /* keep statusText */
     }
-    throw new ApiError(detail, res.status, fields); // a 403 carries the server's own wording
+    throw new ApiError(detail, res.status, fields, outcomeUnknown); // a 403 carries the server's own wording
   }
   return res.json() as Promise<T>;
 }
@@ -50,7 +54,7 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
 /** Downloads a CSV the server builds (needs the token, so it is fetched and saved rather than linked). */
 async function download(path: string): Promise<void> {
   const token = getToken();
-  const res = await fetch(`/api${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  const res = await fetch(`${API_BASE}/api${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
   if (res.status === 401) logout("Your session has ended or expired. Please sign in again.");
   if (!res.ok) {
     let detail = res.statusText;
@@ -131,6 +135,8 @@ export const api = {
   feedback: (id: number, rating: number, comment?: string) => post<Case>(`/cases/${id}/feedback`, { rating, comment }),
   patient: (id: number, b: PatientInput) => post<Case>(`/cases/${id}/patient`, b),
   guidance: (id: number, text: string) => post<Case>(`/cases/${id}/guidance`, { text }),
+  bodyMark: (id: number, b: { region: BodyRegion; finding: BodyFinding; note?: string }) => post<Case>(`/cases/${id}/body-marks`, b),
+  removeBodyMark: (id: number, markId: number) => req<Case>("DELETE", `/cases/${id}/body-marks/${markId}`),
   treatment: (id: number, status: string, text?: string) => post<Case>(`/cases/${id}/treatment`, { status, text }),
   chat: (id: number) => get<ChatThread>(`/cases/${id}/chat`),
   chatPost: (id: number, text: string) => post<ChatMessage>(`/cases/${id}/chat`, { text }),

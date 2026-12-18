@@ -396,6 +396,7 @@ def render(rec: Recording) -> str:
         for a, bs in table.items():
             moves += f"| {vehicle.lower()} | `{a.value}` | {', '.join(f'`{b.value}`' for b in sorted(bs, key=lambda x: x.value))} |\n"
 
+
     x1 = _ep(rec, "POST", "/api/app/register", f"Register this install. Returns the install's own device token, valid for about {f['token_days']} days. Store it securely (keychain or keystore) and use it for everything else. Call this once per install, not on every start. Errors: `403` for a wrong key or when registration is closed, `429` after too many wrong keys from one address.", "register")
     x2 = _ep(rec, "POST", "/api/auth/refresh", "Swap a still-valid token for a fresh one. Call it when `expires_at` is within a few days. If the token has already expired the call fails with `401` and the app must register again (a new install: its earlier cases are no longer listed for it, but the dashboard still has them).", "refresh")
     x3 = _ep(rec, "POST", "/api/cases", "Raise an SOS. `source` must be `APP` and `priority` must be left out (the rules or the dispatcher set it). Only `lat` and `lng` are required. `emergency_type` is optional (see section 0: it sets the case's starting priority). `patient` may carry the patient details (same fields as the patient endpoint). The response contains only what the customer screen needs. If the install already has an open SOS the response is `200` with `attached: true` instead of `201`: see 1.2 step 5. Sending more than the allowed number of SOS in an hour never refuses an SOS; the dashboard flags it for a dispatcher and the response looks the same.", "sos", "sos_attached")
@@ -453,6 +454,7 @@ def render(rec: Recording) -> str:
     x29 = _ep(rec, "GET", "/api/responders", "A responder device gets a list holding only its own record (position, status, current case).", "responders_list")
     x30 = _ep(rec, "GET", "/api/hospitals", "The hospitals, their beds and specialties (read only), for showing where a patient is going.", "hospitals_list")
     x31 = _ep(rec, "GET", "/api/cases", "The case you are on, as a list of zero or one. Use it after reconnecting.", "responder_cases")
+    x32b = _ep(rec, "GET", "/api/cases/{case_id}/patient-photo", "The patient's photo from the caller's family profile (raw JPG or PNG), copied when the SOS was raised, so the crew can recognise them. The case has `patient_photo` (`mime_type`, `size_bytes`, `at`) when there is one, else `null` (and this route is `404`). Only while you are on the case.")
     x32a = _ep(rec, "GET", "/api/cases/{case_id}/photos/{photo_id}", "A photo the caller added from the customer app (raw JPG or PNG). The case lists them in `caller_photos` (`id`, `mime_type`, `size_bytes`, `at`). Only while you are on the case.")
     x32 = _ep(rec, "GET", "/api/cases/{case_id}", "The full case you are on: caller and patient details, vitals, assessment, timeline, chat. Only while you are assigned to it; anything else is `403`.", "responder_case")
     x33 = _ep(rec, "POST", "/api/cases/{case_id}/transition", "Move the case along the lifecycle. A rider may make only the moves in the table below; any other target is `403`, an edge the lifecycle does not have is `409`.", "decline", "accept", "on_scene", "request_ambulance")
@@ -605,8 +607,8 @@ An admin can **block** an install. From then on every call from it, including `r
 ### 1.5 Live updates
 
 Connect to `wss://<host>/ws?token=<token>` (the token goes in the query string because browsers and many mobile socket libraries cannot set headers on a WebSocket).
-The app receives **only `case` messages, only for cases its install created, and only the customer fields**. It never receives chat, alerts, responders,
-stats, hospital beds or configuration messages. The server sends nothing else and ignores anything the app sends (a periodic ping text is fine as a keep-alive).
+The app receives **`case` messages, only for cases its install created, and only the customer fields**, and **`notification` messages, only for its own inbox**
+(section "Customer app"). It never receives chat, alerts, responders, stats, hospital beds or configuration messages. The server sends nothing else and ignores anything the app sends (a periodic ping text is fine as a keep-alive).
 
 A `case` message when a bike has been assigned:
 
@@ -616,6 +618,8 @@ Fields: `type` (always `case`); `case.id`; `case.code` (the code to read out to 
 
 The feed ends with close code **4401** (token missing, bad or expired: refresh or register again) or **4403** (not allowed: the install is blocked). Reconnect with a back-off of a few seconds.
 Nothing is replayed after a reconnect, so call `GET /api/cases` once when the feed reopens.
+
+{HOSTED_FEED}
 
 ### 1.6 What the customer app can never see
 
@@ -638,14 +642,17 @@ Tests: `backend/tests/test_customer_app.py`, `backend/tests/test_supabase_sign_i
 |---|---|
 | Phone sign-in | `POST /auth/supabase` `{{ "accessToken": "<Supabase Auth access token>" }}`, sent with the install's own token, after the app signs in by phone OTP through Supabase Auth. The token is checked against the project's public keys (ES256, `EMT_SUPABASE_URL`; nothing secret on this server). Returns `{{ install_id, access_token, token_type, expires_at, phone, switched }}`: use that `access_token` from then on, for REST, `/ws` and SOS alike. A first sign-in claims the install it comes from (what was saved before signing in stays); the same person on another phone gets their own account back (`switched: true`); another person on a phone that is already someone's gets a new account. A refused token: `403`; not set up: `503`. On sign-out the app drops the token and registers again. Bookings then carry the verified number |
 | Account | `DELETE /me` erases the install's profile, consent, records, inbox and devices, removes personal details from its bookings, unlinks the phone sign-in, and switches the install off (its token stops working). SOS cases stay. `GET`, `PUT` and `DELETE /me/consent`; every change is kept in a consent log |
-| Profile | `GET /me/patients`, `PUT /me/patients/{{id}}`, `DELETE /me/patients/{{id}}`; the same for `/me/emergency-contacts` (at most 5, 10-digit mobiles) and `/me/addresses`. Ids come from the phone; `PUT` is create-or-replace and `DELETE` succeeds if already gone |
+| Profile | `GET /me/patients`, `PUT /me/patients/{{id}}`, `DELETE /me/patients/{{id}}`; the same for `/me/emergency-contacts` (at most 5, 10-digit mobiles) and `/me/addresses`. Ids come from the phone; `PUT` is create-or-replace and `DELETE` succeeds if already gone. A family member's photo: `PUT /me/patients/{{id}}/photo` (multipart `photo`, JPG or PNG checked by content, 1 MB, create-or-replace), `GET` (raw image, `404` if none), `DELETE`; deleting the patient or the account deletes it. An SOS with `patient_ref` (that family member's id) gets a copy of the photo for the crew (`GET /api/cases/{{id}}/patient-photo`, clinical view and the responder or hospital on the case only) |
 | Records | `GET /records`; `POST /records` (multipart `id, patientId, type, title, documentDate, notes, file`; create-or-return by id; JPG, PNG or PDF checked by content; 10 MB); `GET /records/{{id}}/file`; `PATCH /records/{{id}}` (sharing consent, logged, or an edit); `DELETE /records/{{id}}` |
-| Bookings | `GET /bookings/slots?option=&date=` (the day in IST; fixed windows, at least an hour ahead, a week at most), `POST /bookings` (price set by the server), `GET /bookings`, `PATCH /bookings/{{id}}` (reschedule), `POST /bookings/{{id}}/cancel` (no change within 2 hours of the start: `409`), `POST /bookings/{{id}}/payment/order`, `POST /bookings/{{id}}/payment/verify` |
-| Inbox | `GET /notifications` (newest first; booking and payment events add entries), `POST /notifications/{{id}}/read`, `POST /notifications/read-all` |
+| Services | `GET /services`: `{{ data: [{{ option, category, priceInr, priceUnit: "visit\|day", durationMinutes, active, updatedAt }}] }}`, every service in display order, paused ones too (`active: false`, the app hides them). Staff change prices and pause services on the Bookings page (`GET /api/services`, `PUT /api/services/{{option}}` `{{ priceInr?, active? }}`, permission `services.manage`: Admin and Operations; audited) |
+| Bookings | `GET /bookings/slots?option=&date=` (the day in IST; fixed windows, at least an hour ahead, a week at most; empty for a paused service), `POST /bookings` (price copied from the current catalog; `expectedPriceInr`, if sent, must match it or `409`; a paused service: `409`; later price changes never touch a booking), `GET /bookings`, `PATCH /bookings/{{id}}` (reschedule), `POST /bookings/{{id}}/cancel` (no change within 2 hours of the start: `409`), `POST /bookings/{{id}}/payment/order`, `POST /bookings/{{id}}/payment/verify`, `POST /bookings/{{id}}/feedback` `{{ rating: 1-5, comment? }}` (once, after the visit is over; otherwise `409`; returns the booking). A booking carries `feedback: {{ rating, comment, at }}` or `null`; staff see it on the Bookings page |
+| Inbox | `GET /notifications` (newest first; booking, payment and SOS events add entries). SOS entries (`type: "sos"`): received, responder on the way, responder arrived, ambulance on the way, on the way to hospital, reached the hospital, completed, cancelled, joined with another report; never clinical detail or the hospital's name; `route` is `/tracking/{{case id}}` while open and `/cases/{{case id}}` once over. An assignment the crew has not accepted yet adds none. When a visit ends, "How was our service?" asks for a rating, once (not for funeral services), `POST /notifications/{{id}}/read`, `POST /notifications/read-all`. Each new entry is also sent at once on the install's live feed (`/ws`) as `{{ "type": "notification", "notification": {{ id, type, createdAt, title, body, route, read }} }}`, the same shape as the list. Nothing is replayed: load the list after every (re)connect |
 | Push | `POST /me/devices` (upsert), `DELETE /me/devices/{{token}}` |
 
-Not yet: real prices (placeholders in `config.SERVICE_CATALOG` until operations confirms them), Razorpay orders, webhooks and refunds (only test payments,
-and only in dev), sending push (needs the Firebase server credentials), staff screens for bookings and for records shared with doctors, encryption of stored files.
+**Doctors' side (dashboard).** `GET /api/patients?q=&case_id=&page=`, `GET /api/patients/{{install}}/{{patient}}`, `.../photo` and `GET /api/patients/{{install}}/records/{{id}}/file` need `patients.view` (doctors and admins). They show customers whose consent version is 2 or later, and only documents whose `sharedWithDoctorsAt` is set; anything else is `404`. Every profile or document opened is in the audit log (`PATIENT_ACCESS`). Files answer `503` while the file storage is unreachable: try again later.
+
+Not yet: confirmed prices (the starting ones in `config.SERVICE_CATALOG` are placeholders until operations sets the real ones on the Bookings page), Razorpay orders, webhooks and refunds (only test payments,
+and only in dev), sending push (needs the Firebase server credentials), encryption of stored files.
 
 ---
 
@@ -700,6 +707,7 @@ Not for bike riders: `GET /api/crew/me`, `POST /api/crew/shift/start`, `POST /ap
 {x31}
 {x32}
 {x32a}
+{x32b}
 {x33}
 Moves a field app may make (`backend/app/auth.py`, `FIELD_MOVES`):
 
@@ -734,6 +742,8 @@ A case a dispatcher takes away from you (a timeout, a reassignment) simply stops
 An `sos` message (`sos`: the same object `POST .../sos` returns) arrives whenever your vehicle's SOS is raised, acknowledged by the control room or resolved.
 Close codes: **4401** (token missing, bad or expired), **4403** (not allowed: a temporary password has not been changed). Nothing is replayed after a reconnect: call `GET /api/cases` when the feed reopens.
 
+{HOSTED_FEED}
+
 ### 2.6 What the rider app can never see
 
 * Any case it is not assigned to, and the list of all cases, other responders (position, status or phone), stats, alerts, reports, the audit log, master data, users.
@@ -756,6 +766,7 @@ same locations as section 0. The endpoints it may call are exactly the rider app
 | `POST /api/auth/refresh` | Refresh the token |
 | `POST /api/me/push-token`, `POST /api/me/push-token/remove` | Push messages about offers on this phone |
 | `GET /api/me` | Who this token is; `responder_id` is the ambulance |
+| `GET /api/realtime/token` | Token and channels for the hosted live feed (section 2.5) |
 | `POST /api/me/password` | Change the password |
 | `GET /api/meta` | Status names, the lifecycle and `control_room_phone` |
 | `GET /api/health` | Is the API up |
@@ -772,6 +783,7 @@ same locations as section 0. The endpoints it may call are exactly the rider app
 | `GET /api/cases` | The case it is on |
 | `GET /api/cases/{{case_id}}` | The full case (patient, vitals, assessment, destination hospital) |
 | `GET /api/cases/{{case_id}}/photos/{{photo_id}}` | A photo the caller added from the app |
+| `GET /api/cases/{{case_id}}/patient-photo` | The patient's photo from the caller's family profile (`404` if none) |
 | `POST /api/cases/{{case_id}}/transition` | Accept, decline, pick up, arrive |
 | `POST /api/cases/{{case_id}}/vitals` | Vitals during transport |
 | `POST /api/cases/{{case_id}}/patient` | Patient details |
@@ -830,8 +842,10 @@ apps above never call them.
 |---|---|
 | `POST /api/auth/login`, `POST /api/auth/refresh`, `GET /api/me`, `POST /api/me/password`, `GET /api/meta`, `GET /api/health` | As for the other apps |
 | `GET /api/cases` | The cases routed to this hospital |
+| `GET /api/realtime/token` | Token and channels for the hosted live feed (its channel is `emt:hospital:<id>`; steps in section 2.5) |
 | `GET /api/cases/{{case_id}}` | One such case, in full (it receives the patient) |
 | `GET /api/cases/{{case_id}}/photos/{{photo_id}}` | A photo the caller added from the app |
+| `GET /api/cases/{{case_id}}/patient-photo` | The patient's photo from the caller's family profile (`404` if none) |
 | `POST /api/cases/{{case_id}}/prealert/accept` | Accept the pre-alert (the ambulance is on its way) |
 | `POST /api/cases/{{case_id}}/prealert/decline` | Decline it (`reason`: `NO_BEDS`, `NO_SPECIALIST` or `OTHER`); dispatch picks another hospital |
 | `POST /api/cases/{{case_id}}/transition` | Only `HANDED_OVER`, only for its own cases |
@@ -851,6 +865,23 @@ Everything an app sends is a row in the case's audit trail under the app's own a
 and the reports (turnaround per stage, SLA, resource use, hospitals, outcomes and feedback) are built from those rows. The recorded run above was case `{case_id}` of this demo database.
 """
     return d
+
+
+HOSTED_FEED = """**In the hosted system the feed comes from Supabase Realtime, not `/ws`.** The hosted API runs as serverless functions, which cannot hold a
+socket, so it publishes the same messages (same JSON, same filtering) to private Realtime channels. To listen:
+
+1. `GET /api/realtime/token` with your bearer token returns `{"token": "<jwt>", "expires_in": 300, "topics": ["emt:..."]}`. `topics` is the list of channels
+   you may join (your own and no others: `emt:responder:<id>` for a responder device, `emt:hospital:<id>` for a hospital, `emt:install:<actor>` for a
+   customer install). `403` means this account has no live feed (blocked install, temporary password still to change); `401` means sign in again.
+2. Open `wss://<project>.supabase.co/realtime/v1/websocket?apikey=<publishable key>&vsn=1.0.0` and, for each topic, send a `phx_join` on
+   `realtime:<topic>` with `config: {"broadcast": {"self": false}, "presence": {"key": ""}, "private": true}` and `access_token: <token>`. A Supabase Realtime
+   client library does the same with `realtime.setAuth(<token>)` and `channel(<topic>, {config: {private: true}})`. The publishable key is public by design;
+   an app never holds any other Supabase key.
+3. Each message arrives as the Broadcast event `emt` whose payload is the message described in this section.
+4. Before the token expires (about 4 minutes in) call `GET /api/realtime/token` again and send the new token on each channel as an `access_token` event. A channel
+   whose token expires without renewal is closed. Revoking an account (blocking an install, deactivating a user) takes effect within the 5-minute token life.
+5. If a join fails (for example right after a brand-new project starts), wait a few seconds and join again with a fresh token. Nothing is replayed after a
+   reconnect: reload with `GET /api/cases`."""
 
 
 def write_document(path: Path = DOC_PATH) -> str:

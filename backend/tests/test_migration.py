@@ -170,3 +170,9 @@ def test_the_old_sla_breach_alert_setting_becomes_the_two_new_types():
     assert set(r for r in rows) | {"NEW_CRITICAL_SOS", "NO_RESPONDER_AVAILABLE", "POSSIBLE_DUPLICATE",
                                                   "HOSPITAL_DECLINED", "HOSPITAL_NO_RESPONSE", "SOS_RATE_EXCEEDED", "AMBULANCE_NEEDED", "RESPONDER_SOS"} == {
         r[0] for r in old.execute("SELECT alert_type FROM alert_settings")}
+
+
+# These build their own SQLite databases (or rely on the SQLite file); the PostgreSQL run skips them.
+import pytest as _pytest  # noqa: E402
+
+pytestmark = _pytest.mark.sqlite_only

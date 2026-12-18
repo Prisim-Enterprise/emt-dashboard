@@ -1,5 +1,10 @@
 import { useState, type FormEvent } from "react";
 import { LoginError, login } from "../auth";
+import { BodyFigure } from "./BodyFigure";
+import { BrandMark } from "./icons";
+
+const none = new Set<never>();
+const noTint = new Map<never, never>();
 
 /** Sign-in screen. `notice` explains why the user was sent back here (expired session, etc.). */
 export function Login({ notice }: { notice: string | null }) {
@@ -24,12 +29,27 @@ export function Login({ notice }: { notice: string | null }) {
 
   return (
     <div className="login-page">
+      <div className="login-art" aria-hidden="true">
+        <div className="brand">
+          <span className="brand-logo" style={{ background: "rgba(255,255,255,0.14)" }}><BrandMark /></span>
+          <div className="brand-title" style={{ color: "white" }}>Prisim<b>EMT</b></div>
+        </div>
+        <div>
+          <h1>Every second, every patient, one screen.</h1>
+          <p>Live SOS, bikes, ambulances, hospitals and the patient's vitals for Bengaluru's emergency medical teams.</p>
+        </div>
+        <div className="login-figure">
+          <BodyFigure view="front" marks={[]} canMark={false} selected={null} onSelect={() => undefined}
+            linked={none} vitalState={noTint} activeMark={null} onHoverMark={() => undefined} />
+        </div>
+      </div>
+      <div className="login-side">
       <form className="login-card" onSubmit={submit}>
         <div className="brand">
-          <span className="brand-mark">EMT</span>
+          <span className="brand-logo"><BrandMark /></span>
           <div>
-            <div className="brand-title">Central Dashboard</div>
-            <div className="muted small">Bengaluru emergency medical operations</div>
+            <div className="brand-title">Prisim<b>EMT</b></div>
+            <div className="muted small">Central dashboard · Bengaluru</div>
           </div>
         </div>
         <h2>Sign in</h2>
@@ -54,6 +74,7 @@ export function Login({ notice }: { notice: string | null }) {
           {busy ? "Signing in…" : "Sign in"}
         </button>
       </form>
+      </div>
     </div>
   );
 }

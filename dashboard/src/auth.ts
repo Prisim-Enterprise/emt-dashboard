@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { API_BASE } from "./config";
 import type { Me, Role, Status } from "./types";
 
 // The session lives in memory and is mirrored to sessionStorage (so a page reload keeps you signed in, but a
@@ -74,7 +75,7 @@ export function logout(notice: string | null = null): void {
 export async function login(username: string, password: string): Promise<void> {
   let res: Response;
   try {
-    res = await fetch("/api/auth/login", {
+    res = await fetch(`${API_BASE}/api/auth/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ username: username.trim(), password }),

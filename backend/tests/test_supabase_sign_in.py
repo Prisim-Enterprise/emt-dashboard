@@ -18,7 +18,7 @@ from helpers import fresh_client
 KID = "test-key-1"
 _SK = ecdsa.SigningKey.generate(curve=ecdsa.NIST256p, hashfunc=hashlib.sha256)
 _OTHER = ecdsa.SigningKey.generate(curve=ecdsa.NIST256p, hashfunc=hashlib.sha256)
-ISS = f"{config.SUPABASE_URL}/auth/v1"
+ISS = f"{config.LOGIN_SUPABASE_URL}/auth/v1"
 
 
 def _b64(raw: bytes) -> str:
@@ -114,7 +114,7 @@ def test_needs_an_install_token_and_staff_cannot_use_it():
 
 
 def test_off_when_no_project_is_configured(monkeypatch):
-    monkeypatch.setattr(config, "SUPABASE_URL", "")
+    monkeypatch.setattr(config, "LOGIN_SUPABASE_URL", "")
     c = fresh_client()
     r = c.post("/api/app/v1/auth/supabase", json={"accessToken": supa_token()}, headers=install(c))
     assert r.status_code == 503
