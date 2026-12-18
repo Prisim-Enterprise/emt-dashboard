@@ -173,6 +173,9 @@ ROWS = [
     Row("POST /admin/users", "NEW", "POST", lambda x: "/api/admin/users",
         {"username": "matrix.user", "display_name": "M", "role": "DOCTOR"}, {R.ADMIN}),
     Row("PATCH /admin/users/{id}", "NEW", "PATCH", lambda x: "/api/admin/users/2", {"display_name": "Renamed"}, {R.ADMIN}),
+    Row("GET /admin/users/{id}/profile", "NEW", "GET", lambda x: "/api/admin/users/2/profile", None, {R.ADMIN}),
+    Row("GET /admin/users/{id}/requests", "NEW", "GET", lambda x: "/api/admin/users/2/requests", None, {R.ADMIN}),
+    Row("PUT /admin/users/{id}/profile", "NEW", "PUT", lambda x: "/api/admin/users/2/profile", {"designation": "Demo"}, {R.ADMIN}),
     Row("POST /admin/users/{id}/reset-password", "NEW", "POST", lambda x: "/api/admin/users/2/reset-password", None, {R.ADMIN}),
     Row("POST /admin/users/{id}/deactivate", "NEW", "POST", lambda x: "/api/admin/users/2/deactivate", None, {R.ADMIN}),
 ]

@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { http } from "../../api";
-import type { AdminUser, Me, Role } from "../../types";
+import type { AdminUser, Me, Priority, Role, Status } from "../../types";
+import { STATUS_LABEL } from "../../format";
+import { href } from "../../router";
 import { ROLE_LABEL } from "../../auth";
 import { ConfirmDialog, Field, FormModal, Modal, StatusPill, Toolbar, matches, useRemote, useSubmit } from "./ui";
 
@@ -42,6 +44,7 @@ export function UsersPage({ me, refresh }: { me: Me; refresh: number }) {
   const [toggling, setToggling] = useState<AdminUser | null>(null);
   const [resetting, setResetting] = useState<AdminUser | null>(null);
   const [secret, setSecret] = useState<{ username: string; password: string } | null>(null);
+  const [viewing, setViewing] = useState<AdminUser | null>(null);
   const tSub = useSubmit();
   const rSub = useSubmit();
 
@@ -78,12 +81,13 @@ export function UsersPage({ me, refresh }: { me: Me; refresh: number }) {
             const self = u.id === me.id;
             return (
               <tr key={u.id} className={u.active ? "" : "inactive"}>
-                <td><b>{u.username}</b>{self && <span className="pill partner">You</span>}</td>
+                <td><button className="link" onClick={() => setViewing(u)} title="Open details"><b>{u.username}</b></button>{self && <span className="pill partner">You</span>}</td>
                 <td>{u.display_name}</td>
                 <td><span className={`role-badge role-${u.role}`}>{ROLE_LABEL[u.role]}</span></td>
                 <td className="small">{u.last_login_at ? new Date(u.last_login_at).toLocaleString() : <span className="muted">never</span>}</td>
                 <td><StatusPill active={u.active} />{u.must_change_password && <span className="pill warnpill">Must change password</span>}</td>
                 <td className="row-actions">
+                  <button onClick={() => setViewing(u)}>Details</button>
                   <button onClick={() => setEditing(u)}>Edit</button>
                   {!self && <button onClick={() => { rSub.clear(); setResetting(u); }}>Reset password</button>}
                   {!self && <button className={u.active ? "danger" : ""} onClick={() => { tSub.clear(); setToggling(u); }}>{u.active ? "Deactivate" : "Activate"}</button>}
@@ -114,6 +118,7 @@ export function UsersPage({ me, refresh }: { me: Me; refresh: number }) {
           message={<>Reset the password of <b>{resetting.username}</b>? Their current password stops working now. You will get a temporary password to pass on, and they must change it when they sign in.</>}
         />
       )}
+      {viewing && <UserProfileDialog user={viewing} onClose={() => setViewing(null)} />}
       {secret && <TempPassword username={secret.username} password={secret.password} onClose={() => setSecret(null)} />}
     </div>
   );
@@ -160,5 +165,182 @@ function UserForm({ existing, self, onClose, onSaved }: {
         </Field>
       )}
     </FormModal>
+  );
+}
+
+// ---------------------------------------------------------------- profile (personal, licence, certification)
+
+type ProfileKey =
+  | "phone" | "email" | "date_of_birth" | "gender" | "blood_group" | "address" | "emergency_contact_name" | "emergency_contact_phone"
+  | "employee_id" | "designation" | "joined_on" | "licence_number" | "licence_class" | "licence_expires_on"
+  | "certification" | "certification_expires_on" | "notes";
+interface UserProfile {
+  user: AdminUser;
+  vehicle: { code: string; type: "BIKE" | "AMBULANCE"; registration_no: string | null } | null;
+  profile: Record<ProfileKey, string | null>;
+  updated_at: string | null;
+  updated_by: string | null;
+}
+interface ProfileField { key: ProfileKey; label: string; kind?: "date" | "long" | "email" | "tel"; options?: string[]; expiry?: boolean }
+const PROFILE_SECTIONS: { title: string; fields: ProfileField[] }[] = [
+  { title: "Personal details", fields: [
+    { key: "phone", label: "Phone", kind: "tel" }, { key: "email", label: "Email", kind: "email" },
+    { key: "date_of_birth", label: "Date of birth", kind: "date" }, { key: "gender", label: "Gender", options: ["MALE", "FEMALE", "OTHER"] },
+    { key: "blood_group", label: "Blood group", options: ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"] },
+    { key: "address", label: "Address", kind: "long" },
+  ] },
+  { title: "Emergency contact", fields: [
+    { key: "emergency_contact_name", label: "Name" }, { key: "emergency_contact_phone", label: "Phone", kind: "tel" },
+  ] },
+  { title: "Employment", fields: [
+    { key: "employee_id", label: "Employee ID" }, { key: "designation", label: "Designation" }, { key: "joined_on", label: "Joined on", kind: "date" },
+  ] },
+  { title: "Driving licence", fields: [
+    { key: "licence_number", label: "Licence number" }, { key: "licence_class", label: "Class", },
+    { key: "licence_expires_on", label: "Valid until", kind: "date", expiry: true },
+  ] },
+  { title: "Certification", fields: [
+    { key: "certification", label: "Certificate / registration" }, { key: "certification_expires_on", label: "Valid until", kind: "date", expiry: true },
+  ] },
+  { title: "Notes", fields: [{ key: "notes", label: "Notes", kind: "long" }] },
+];
+const ALL_PROFILE_KEYS = PROFILE_SECTIONS.flatMap((s) => s.fields.map((f) => f.key));
+const nice = (s: string) => s[0] + s.slice(1).toLowerCase();
+
+/** "Expired" or "expires in N days" next to a licence or certificate date that needs attention (within 60 days). */
+function Expiry({ day }: { day: string }) {
+  const days = Math.ceil((Date.parse(`${day}T23:59:59`) - Date.now()) / 86_400_000);
+  if (Number.isNaN(days) || days > 60) return null;
+  return <span className={`pill ${days < 0 ? "expired" : "warnpill"}`}>{days < 0 ? "Expired" : days === 0 ? "Expires today" : `Expires in ${days} day${days === 1 ? "" : "s"}`}</span>;
+}
+
+interface AttendedRequest {
+  case_id: number; code: string; priority: Priority; status: Status; area: string | null;
+  first_at: string; last_at: string;
+  steps: { at: string; from_status: Status | null; to_status: Status; kind: string | null }[];
+}
+const IST = "Asia/Kolkata";
+const dayOf = (iso: string) => new Date(iso).toLocaleDateString("en-IN", { timeZone: IST, weekday: "short", day: "2-digit", month: "short", year: "numeric" });
+const timeOf = (iso: string) => new Date(iso).toLocaleTimeString("en-IN", { timeZone: IST, hour: "2-digit", minute: "2-digit", hour12: true });
+const STEP_KIND: Record<string, string> = { CLINICAL: "Patient details recorded", DOCTOR_DECISION: "Doctor's decision", DOCTOR_TIMEOUT: "Forwarded to dispatch", PRIORITY_RAISED: "Priority raised", ADDITIONAL_CALLER: "Another caller added" };
+const stepLabel = (s: AttendedRequest["steps"][number]) =>
+  (s.kind && (STEP_KIND[s.kind] ?? nice(s.kind.replace(/_/g, " ")))) || (s.from_status === s.to_status ? "Updated" : STATUS_LABEL[s.to_status] ?? s.to_status);
+
+/** Which requests this account attended, with the day and time of every step it took (India time). */
+function RequestsAttended({ userId }: { userId: number }) {
+  const remote = useRemote<{ actor: string; items: AttendedRequest[] }>(`/admin/users/${userId}/requests`);
+  const items = remote.data?.items;
+  return (
+    <section>
+      <h3>Requests attended{items ? ` (${items.length})` : ""}</h3>
+      {remote.error && <div className="login-msg error">{remote.error}</div>}
+      {!items && !remote.error && <p className="muted">Loading…</p>}
+      {items && !items.length && <p className="muted">This account has not worked on any request yet.</p>}
+      {items && items.length > 0 && (
+        <table className="table attended">
+          <thead><tr><th>Request</th><th>Day</th><th>What they did, and when</th><th>Now</th></tr></thead>
+          <tbody>
+            {items.map((r) => (
+              <tr key={r.case_id}>
+                <td><a href={href("case", String(r.case_id))}><b>{r.code}</b></a><div className="muted small">{r.area ?? "–"} · {nice(r.priority)}</div></td>
+                <td className="small">{dayOf(r.first_at)}{dayOf(r.last_at) !== dayOf(r.first_at) && <><br />to {dayOf(r.last_at)}</>}</td>
+                <td className="small">{r.steps.map((s, i) => <div key={i}><b>{timeOf(s.at)}</b> {stepLabel(s)}</div>)}</td>
+                <td className="small">{STATUS_LABEL[r.status] ?? r.status}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {items && items.length > 0 && <p className="muted small">Times are India time. The newest 100 requests are shown.</p>}
+    </section>
+  );
+}
+
+/** One user's account, personal, employment, licence and certification details. Admins fill these in; nobody else sees them. */
+function UserProfileDialog({ user, onClose }: { user: AdminUser; onClose: () => void }) {
+  const [reload, setReload] = useState(0);
+  const remote = useRemote<UserProfile>(`/admin/users/${user.id}/profile`, reload);
+  const [draft, setDraft] = useState<Record<ProfileKey, string> | null>(null);
+  const s = useSubmit(ALL_PROFILE_KEYS);
+  const p = remote.data;
+
+  const startEdit = () => {
+    if (!p) return;
+    s.clear();
+    setDraft(Object.fromEntries(ALL_PROFILE_KEYS.map((k) => [k, p.profile[k] ?? ""])) as Record<ProfileKey, string>);
+  };
+  const save = async () => {
+    if (!draft || !p) return;
+    const changed = Object.fromEntries(ALL_PROFILE_KEYS.filter((k) => draft[k].trim() !== (p.profile[k] ?? "")).map((k) => [k, draft[k]]));
+    if (!Object.keys(changed).length) { setDraft(null); return; }
+    const r = await s.run(() => http.put(`/admin/users/${user.id}/profile`, changed));
+    if (r) { setDraft(null); setReload((n) => n + 1); }
+  };
+
+  const input = (f: ProfileField) => {
+    const value = draft![f.key];
+    const on = (e: { target: { value: string } }) => setDraft({ ...draft!, [f.key]: e.target.value });
+    if (f.options) return <select value={value} onChange={on}><option value="">Not set</option>{f.options.map((o) => <option key={o} value={o}>{f.key === "gender" ? nice(o) : o}</option>)}</select>;
+    if (f.kind === "long") return <textarea rows={2} value={value} onChange={on} maxLength={f.key === "notes" ? 1000 : 400} />;
+    return <input type={f.kind === "date" ? "date" : f.kind === "email" ? "email" : "text"} inputMode={f.kind === "tel" ? "tel" : undefined} value={value} onChange={on} />;
+  };
+
+  return (
+    <Modal title={user.display_name} onClose={onClose} wide>
+      {remote.error && <div className="login-msg error">{remote.error}</div>}
+      {!p && !remote.error && <p className="muted">Loading…</p>}
+      {p && (
+        <div className="profile">
+          <section>
+            <h3>Account</h3>
+            <dl className="facts">
+              <div><dt>Username</dt><dd><b>{p.user.username}</b></dd></div>
+              <div><dt>Role</dt><dd><span className={`role-badge role-${p.user.role}`}>{ROLE_LABEL[p.user.role]}</span> <StatusPill active={p.user.active} /></dd></div>
+              {p.vehicle && <div><dt>{p.vehicle.type === "BIKE" ? "Bike" : "Ambulance"}</dt><dd>{p.vehicle.code}{p.vehicle.registration_no ? ` · ${p.vehicle.registration_no}` : ""}</dd></div>}
+              <div><dt>Created</dt><dd>{new Date(p.user.created_at).toLocaleDateString()}</dd></div>
+              <div><dt>Last sign-in</dt><dd>{p.user.last_login_at ? new Date(p.user.last_login_at).toLocaleString() : "Never"}</dd></div>
+            </dl>
+          </section>
+          {PROFILE_SECTIONS.map((sec) => (
+            <section key={sec.title}>
+              <h3>{sec.title}</h3>
+              {draft ? (
+                <div className="two">
+                  {sec.fields.map((f) => <Field key={f.key} label={f.label} error={s.fields[f.key]}>{input(f)}</Field>)}
+                </div>
+              ) : (
+                <dl className="facts">
+                  {sec.fields.map((f) => {
+                    const v = p.profile[f.key];
+                    return (
+                      <div key={f.key}>
+                        <dt>{f.label}</dt>
+                        <dd>{v ? <>{f.key === "gender" ? nice(v) : v}{f.expiry && <> <Expiry day={v} /></>}</> : <span className="muted">Not entered</span>}</dd>
+                      </div>
+                    );
+                  })}
+                </dl>
+              )}
+            </section>
+          ))}
+          {!draft && <RequestsAttended userId={user.id} />}
+          {s.error && <div className="login-msg error">{s.error}</div>}
+          {!draft && p.updated_at && <p className="muted small">Details last changed {new Date(p.updated_at).toLocaleString()} by {p.updated_by}.</p>}
+          <div className="actions">
+            {draft ? (
+              <>
+                <button onClick={() => setDraft(null)} disabled={s.busy}>Cancel</button>
+                <button className="primary" onClick={save} disabled={s.busy}>{s.busy ? "Saving…" : "Save details"}</button>
+              </>
+            ) : (
+              <>
+                <button onClick={onClose}>Close</button>
+                <button className="primary" onClick={startEdit}>Edit details</button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+    </Modal>
   );
 }

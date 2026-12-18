@@ -32,6 +32,18 @@ export function FleetPage({ refresh }: { refresh: number }) {
   );
 }
 
+/** How a vehicle is held: the organisation's own, rented from a vendor, or (ambulances) run by a partner. */
+type VehicleClass = "OWN" | "RENTED" | "PARTNER";
+const classOf = (r: Responder): VehicleClass => (r.operator === "PARTNER" ? "PARTNER" : r.ownership === "RENTED" ? "RENTED" : "OWN");
+const CLASS_LABEL: Record<VehicleClass, string> = { OWN: "Own fleet", RENTED: "Rented", PARTNER: "Partner" };
+
+/** "Ended" or "ends in N days" for a rental agreement that needs attention (within 30 days). */
+function RentEnds({ day }: { day: string }) {
+  const days = Math.ceil((Date.parse(`${day}T23:59:59`) - Date.now()) / 86_400_000);
+  if (Number.isNaN(days) || days > 30) return null;
+  return <span className={`pill ${days < 0 ? "expired" : "warnpill"}`}>{days < 0 ? "Rental ended" : days === 0 ? "Ends today" : `Ends in ${days} day${days === 1 ? "" : "s"}`}</span>;
+}
+
 function Vehicles({ rows, areas, partners, onChanged, onWarnings }: {
   rows: Responder[]; areas: Area[]; partners: Partner[]; onChanged: () => void; onWarnings: (w: string[]) => void;
 }) {
@@ -39,10 +51,13 @@ function Vehicles({ rows, areas, partners, onChanged, onWarnings }: {
   const [inactive, setInactive] = useState(false);
   const [type, setType] = useState("");
   const [area, setArea] = useState("");
+  const [klass, setKlass] = useState("");
   const [editing, setEditing] = useState<Responder | "new" | null>(null);
   const shown = rows.filter(
-    (r) => (inactive || r.active) && (matches(r.code, search) || matches(r.registration_no ?? "", search)) && (!type || r.type === type) && (!area || String(r.area_id) === area),
+    (r) => (inactive || r.active) && (matches(r.code, search) || matches(r.registration_no ?? "", search) || matches(r.rented_from ?? "", search))
+      && (!type || r.type === type) && (!area || String(r.area_id) === area) && (!klass || classOf(r) === klass),
   );
+  const count = (k: VehicleClass) => rows.filter((r) => r.active && classOf(r) === k).length;
   return (
     <>
       <Toolbar search={search} onSearch={setSearch} showInactive={inactive} onShowInactive={setInactive} placeholder="Search code or registration…">
@@ -53,10 +68,14 @@ function Vehicles({ rows, areas, partners, onChanged, onWarnings }: {
           <option value="">All areas</option>
           {areas.filter((a) => a.active).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
         </select>
+        <select value={klass} onChange={(e) => setKlass(e.target.value)} aria-label="Class filter">
+          <option value="">Own, rented and partner</option>
+          {(["OWN", "RENTED", "PARTNER"] as VehicleClass[]).map((k) => <option key={k} value={k}>{CLASS_LABEL[k]} ({count(k)})</option>)}
+        </select>
         <button className="primary" onClick={() => setEditing("new")}>+ New vehicle</button>
       </Toolbar>
       <table className="table">
-        <thead><tr><th>Code</th><th>Type</th><th>Area</th><th>Registration</th><th>Level</th><th>Operator</th><th>Now</th><th>Status</th><th /></tr></thead>
+        <thead><tr><th>Code</th><th>Type</th><th>Area</th><th>Registration</th><th>Level</th><th>Class</th><th>Now</th><th>Status</th><th /></tr></thead>
         <tbody>
           {shown.map((r) => (
             <tr key={r.id} className={r.active ? "" : "inactive"}>
@@ -65,7 +84,10 @@ function Vehicles({ rows, areas, partners, onChanged, onWarnings }: {
               <td>{r.area}</td>
               <td>{r.registration_no ?? <span className="muted">–</span>}</td>
               <td>{r.ambulance_level ?? <span className="muted">–</span>}</td>
-              <td>{r.type === "AMBULANCE" ? (r.operator === "PARTNER" ? `Partner: ${r.partner ?? "?"}` : "Own") : <span className="muted">–</span>}</td>
+              <td>
+                {classOf(r) === "PARTNER" ? `Partner: ${r.partner ?? "?"}` : classOf(r) === "RENTED" ? <><span className="pill rented">Rented</span> {r.rented_from}</> : "Own fleet"}
+                {classOf(r) === "RENTED" && r.rent_until && <div className="muted small">until {r.rent_until} <RentEnds day={r.rent_until} /></div>}
+              </td>
               <td className="small">{r.status.toLowerCase()}{r.case_code ? ` · ${r.case_code}` : ""}</td>
               <td><StatusPill active={r.active} /></td>
               <td className="row-actions">
@@ -93,16 +115,19 @@ function VehicleForm({ existing, areas, partners, onClose, onSaved }: {
     type: existing?.type ?? "BIKE", code: existing?.code ?? "", area_id: existing ? String(existing.area_id) : "",
     registration_no: existing?.registration_no ?? "", crew_name: existing?.crew_name ?? "", contact_phone: existing?.contact_phone ?? "",
     ambulance_level: existing?.ambulance_level ?? "",
-    operator: existing?.operator ?? "OWN", partner_id: existing?.partner_id ? String(existing.partner_id) : "",
+    klass: (existing ? classOf(existing) : "OWN") as VehicleClass, partner_id: existing?.partner_id ? String(existing.partner_id) : "",
+    rented_from: existing?.rented_from ?? "", rent_until: existing?.rent_until ?? "",
   });
-  const s = useSubmit(["code", "area_id", "registration_no", "crew_name", "contact_phone", "ambulance_level", "operator", "partner_id", "type"]);
+  const s = useSubmit(["code", "area_id", "registration_no", "crew_name", "contact_phone", "ambulance_level", "operator", "partner_id", "type", "ownership", "rented_from", "rent_until"]);
   const set = (k: keyof typeof v) => (e: { target: { value: string } }) => setV({ ...v, [k]: e.target.value });
   const amb = v.type === "AMBULANCE";
   const save = async () => {
     const common = { code: v.code, area_id: v.area_id ? Number(v.area_id) : undefined, registration_no: v.registration_no.trim() || null,
-      crew_name: v.crew_name.trim() || null, contact_phone: v.contact_phone.trim() || null };
+      crew_name: v.crew_name.trim() || null, contact_phone: v.contact_phone.trim() || null,
+      ownership: v.klass === "RENTED" ? "RENTED" : "OWNED",
+      ...(v.klass === "RENTED" ? { rented_from: v.rented_from.trim() || null, rent_until: v.rent_until || null } : {}) }; // owned: the server clears the rental details
     const ambFields = amb
-      ? { ambulance_level: v.ambulance_level || null, operator: v.operator, ...(v.operator === "PARTNER" && v.partner_id ? { partner_id: Number(v.partner_id) } : {}) } // OWN: the server clears the partner itself
+      ? { ambulance_level: v.ambulance_level || null, operator: v.klass === "PARTNER" ? "PARTNER" : "OWN", ...(v.klass === "PARTNER" && v.partner_id ? { partner_id: Number(v.partner_id) } : {}) } // OWN: the server clears the partner itself
       : {};
     const r = await s.run(() =>
       existing
@@ -132,6 +157,15 @@ function VehicleForm({ existing, areas, partners, onClose, onSaved }: {
         <Field label="Crew name" error={s.fields.crew_name} hint="Shown to the caller while this vehicle is on its way"><input value={v.crew_name} onChange={set("crew_name")} /></Field>
         <Field label="Contact number" error={s.fields.contact_phone} hint="The caller can call this while the vehicle is on its way"><input value={v.contact_phone} onChange={set("contact_phone")} placeholder="98450 00000" /></Field>
       </div>
+      <div className="two">
+        <Field label="Class" error={s.fields.ownership ?? s.fields.operator} hint="Own fleet, rented from a vendor, or (ambulances) run by a partner">
+          <select value={!amb && v.klass === "PARTNER" ? "OWN" : v.klass} onChange={set("klass")}>
+            <option value="OWN">Own fleet</option><option value="RENTED">Rented</option>{amb && <option value="PARTNER">Partner</option>}
+          </select>
+        </Field>
+        {v.klass === "RENTED" && <Field label="Rented from" error={s.fields.rented_from}><input value={v.rented_from} onChange={set("rented_from")} placeholder="Vendor name" /></Field>}
+        {v.klass === "RENTED" && <Field label="Rented until" error={s.fields.rent_until} hint="Optional: when the rental agreement ends"><input type="date" value={v.rent_until} onChange={set("rent_until")} /></Field>}
+      </div>
       {amb && (
         <div className="two">
           <Field label="Level" error={s.fields.ambulance_level}>
@@ -139,10 +173,7 @@ function VehicleForm({ existing, areas, partners, onClose, onSaved }: {
               <option value="">Choose…</option><option value="BLS">BLS (basic life support)</option><option value="ALS">ALS (advanced life support)</option>
             </select>
           </Field>
-          <Field label="Operator" error={s.fields.operator}>
-            <select value={v.operator} onChange={set("operator")}><option value="OWN">Own fleet</option><option value="PARTNER">Partner</option></select>
-          </Field>
-          {v.operator === "PARTNER" && (
+          {v.klass === "PARTNER" && (
             <Field label="Partner" error={s.fields.partner_id}>
               <select value={v.partner_id} onChange={set("partner_id")}>
                 <option value="">Choose…</option>

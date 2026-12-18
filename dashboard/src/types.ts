@@ -193,6 +193,10 @@ export interface Responder {
   ambulance_level: "BLS" | "ALS" | null;
   operator: "OWN" | "PARTNER";
   partner_id: number | null;
+  /** Own fleet or rented (a partner's ambulance is neither); who it is rented from and until when. */
+  ownership?: "OWNED" | "RENTED";
+  rented_from?: string | null;
+  rent_until?: string | null;
   partner: string | null;
   area_id: number;
 }

@@ -343,3 +343,28 @@ def test_audit_log_filters_by_actor_entity_and_date():
     assert c.get("/api/admin/audit?until=2000-01-01").json() == []
     assert c.get("/api/admin/audit?since=2999-01-01").json() == []
     assert c.get("/api/admin/audit?until=not-a-date").status_code == 400
+
+
+def test_vehicles_are_classed_as_own_fleet_or_rented():
+    c = admin()
+    jay = area_id(c, "Jayanagar")
+    own = c.post("/api/admin/responders", json={"type": "BIKE", "code": "B-OWN-9", "area_id": jay}).json()
+    assert own["ownership"] == "OWNED" and own["rented_from"] is None
+    r = c.post("/api/admin/responders", json={"type": "BIKE", "code": "B-RENT-9", "area_id": jay, "ownership": "RENTED",
+                                               "rented_from": " Demo Rentals ", "rent_until": "2027-03-31"})
+    assert r.status_code == 201, r.text
+    rented = r.json()
+    assert (rented["ownership"], rented["rented_from"], rented["rent_until"]) == ("RENTED", "Demo Rentals", "2027-03-31")
+    # a rented vehicle needs a vendor; a partner's ambulance is not ours to rent; dates must be dates
+    assert c.post("/api/admin/responders", json={"type": "BIKE", "code": "B-RENT-8", "area_id": jay, "ownership": "RENTED"}).status_code == 400
+    partner = c.get("/api/partners").json()[0]["id"]
+    assert c.post("/api/admin/responders", json={"type": "AMBULANCE", "code": "AMB-RP", "area_id": jay, "ambulance_level": "BLS", "operator": "PARTNER",
+                                                  "partner_id": partner, "ownership": "RENTED", "rented_from": "Demo Rentals"}).status_code == 400
+    assert c.patch(f"/api/admin/responders/{rented['id']}", json={"rent_until": "31-03-2027"}).status_code == 422
+    # other edits keep the class; returning it to the owned fleet clears the rental details
+    kept = c.patch(f"/api/admin/responders/{rented['id']}", json={"registration_no": "KA-00-DEMO-9"}).json()
+    assert kept["ownership"] == "RENTED" and kept["rented_from"] == "Demo Rentals"
+    back = c.patch(f"/api/admin/responders/{rented['id']}", json={"ownership": "OWNED"}).json()
+    assert (back["ownership"], back["rented_from"], back["rent_until"]) == ("OWNED", None, None)
+    listed = {x["code"]: x["ownership"] for x in c.get("/api/responders").json()}
+    assert listed["B-OWN-9"] == "OWNED" and listed["B-JAY-1"] == "OWNED"
