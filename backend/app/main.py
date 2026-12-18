@@ -961,6 +961,7 @@ async def dev_reset(_: User = Depends(require("dev.reset"))):
         reset_db()
     finally:
         end_deadline(token)
+    svc.forget_role_overrides()
     auth.reset_registration_throttle()
     await hub.broadcast({"type": "reset"})
     return {"ok": True}

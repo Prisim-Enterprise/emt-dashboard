@@ -420,6 +420,15 @@ CREATE TABLE IF NOT EXISTS announcements (
     withdrawn_at TEXT,
     withdrawn_by TEXT
 );
+-- The admin's changes to what a staff role may do (permissions.py holds the defaults). granted 1 = given, 0 = taken away.
+CREATE TABLE IF NOT EXISTS role_permission_overrides (
+    role TEXT NOT NULL,
+    permission TEXT NOT NULL,
+    granted INTEGER NOT NULL CHECK (granted IN (0, 1)),
+    updated_at TEXT NOT NULL,
+    updated_by TEXT NOT NULL,
+    PRIMARY KEY (role, permission)
+);
 -- Every login attempt. No foreign key on user_id: the log must outlive the user row.
 CREATE TABLE IF NOT EXISTS auth_events (
     id INTEGER PRIMARY KEY,
@@ -724,7 +733,7 @@ def lock_conn():
 
 # Bump when SCHEMA / AUTH_SCHEMA / migrate() change. A PostgreSQL database that already carries this version skips the DDL at
 # start-up (a serverless function cold-starts often, and 60 CREATE statements per start is wasted work and a race).
-SCHEMA_VERSION = "7"  # 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case; 6: user_profiles, rented vehicles; 7: announcements
+SCHEMA_VERSION = "8"  # 8: role_permission_overrides; 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case; 6: user_profiles, rented vehicles; 7: announcements
 _PG_LOCK = 7_243_001  # advisory-lock key that serialises schema creation between instances starting at the same time
 
 
@@ -780,7 +789,7 @@ _RESET_TABLES = (
     "case_patient_photos", "case_photos", "customer_devices", "customer_accounts", "service_prices",
     "install_sos", "app_installs", "app_config", "case_duplicate_links", "hospital_prealerts", "responder_assignments",
     "coverage_gaps", "chat_reads", "case_messages", "case_vitals", "case_guidance", "case_body_marks", "treatment_updates", "alerts",
-    "case_tried_responders", "case_events", "user_profiles", "announcements", "users", "responders", "cases", "doctors", "hospital_specialties", "hospitals",
+    "case_tried_responders", "case_events", "user_profiles", "announcements", "role_permission_overrides", "users", "responders", "cases", "doctors", "hospital_specialties", "hospitals",
     "specialties", "ambulance_partners", "wards", "areas", "divisions", "sla_rules", "priority_rules", "settings",
     "alert_settings", "config_audit",
 )
@@ -833,7 +842,7 @@ def reset_db() -> None:
     c.executescript(
         "DROP TABLE IF EXISTS file_deletions; DROP TABLE IF EXISTS patient_access_log; DROP TABLE IF EXISTS customer_items; DROP TABLE IF EXISTS customer_consent; DROP TABLE IF EXISTS customer_consent_log; DROP TABLE IF EXISTS customer_records; DROP TABLE IF EXISTS record_access_log; DROP TABLE IF EXISTS booking_events; DROP TABLE IF EXISTS bookings; DROP TABLE IF EXISTS customer_notifications; DROP TABLE IF EXISTS customer_devices; DROP TABLE IF EXISTS case_photos; DROP TABLE IF EXISTS case_patient_photos; DROP TABLE IF EXISTS customer_patient_photos; DROP TABLE IF EXISTS customer_accounts;"
         "DROP TABLE IF EXISTS service_prices;"
-        "DROP TABLE IF EXISTS install_sos; DROP TABLE IF EXISTS app_installs; DROP TABLE IF EXISTS app_config; DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS responder_assignments; DROP TABLE IF EXISTS coverage_gaps; DROP TABLE IF EXISTS chat_reads; DROP TABLE IF EXISTS case_messages; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS case_body_marks; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS user_profiles; DROP TABLE IF EXISTS announcements; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
+        "DROP TABLE IF EXISTS install_sos; DROP TABLE IF EXISTS app_installs; DROP TABLE IF EXISTS app_config; DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS responder_assignments; DROP TABLE IF EXISTS coverage_gaps; DROP TABLE IF EXISTS chat_reads; DROP TABLE IF EXISTS case_messages; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS case_body_marks; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS user_profiles; DROP TABLE IF EXISTS announcements; DROP TABLE IF EXISTS role_permission_overrides; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
         "DROP TABLE IF EXISTS cases; DROP TABLE IF EXISTS doctors; DROP TABLE IF EXISTS hospital_specialties;"
         "DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS specialties; DROP TABLE IF EXISTS ambulance_partners;"
         "DROP TABLE IF EXISTS wards; DROP TABLE IF EXISTS areas; DROP TABLE IF EXISTS divisions;"

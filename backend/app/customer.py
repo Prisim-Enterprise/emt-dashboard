@@ -492,7 +492,9 @@ def announcement_entries(announcement_id: int) -> list[tuple[int, str, dict]]:
 
 def _notification_out(r: dict) -> dict:
     return {"id": str(r["id"]), "type": r["type"], "createdAt": r["created_at"], "title": r["title"], "body": r["body"],
-            "route": r["route"], "read": r["read_at"] is not None}
+            "route": r["route"], "read": r["read_at"] is not None,
+            # An admin announcement: the app pops it up until the user has seen it (and marks it read).
+            "announcement": r.get("announcement_id") is not None}
 
 
 def take_new_notifications() -> list[tuple[int, dict]]:

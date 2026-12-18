@@ -70,7 +70,7 @@ export function UsersPage({ me, refresh }: { me: Me; refresh: number }) {
       <Toolbar search={search} onSearch={setSearch} showInactive={inactive} onShowInactive={setInactive} placeholder="Search username or name…">
         <select value={role} onChange={(e) => setRole(e.target.value)} aria-label="Role filter">
           <option value="">All roles</option>
-          {[...STAFF, ...DEVICE].map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
+          {STAFF.map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
         </select>
         <button className="primary" onClick={() => setEditing("new")}>+ New user</button>
       </Toolbar>

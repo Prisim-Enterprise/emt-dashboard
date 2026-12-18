@@ -84,6 +84,7 @@ ALL = "*"  # ADMIN holds every permission
 #                         (health data; every opening is logged), WebSocket "patient"
 #   announcements.manage  GET/POST /admin/announcements, withdraw one (admin: messages to the field apps)
 #   announcements.read    GET /announcements: the announcements addressed to the caller's own kind of app
+#   roles.manage          GET/PUT /admin/role-permissions: what each staff role may do (admin only, never grantable)
 #   dev.reset             POST /dev/reset (also needs EMT_ENV=dev)
 PERMISSIONS: dict[Role, frozenset[str]] = {
     Role.ADMIN: frozenset({ALL}),
@@ -112,11 +113,81 @@ PERMISSIONS: dict[Role, frozenset[str]] = {
 }
 
 
+# The roles an admin may adjust on the Roles page. ADMIN always holds everything; device roles are fixed, because their
+# permissions go with per-record rules in auth.py.
+EDITABLE_ROLES = (Role.DISPATCH, Role.OPERATIONS, Role.DOCTOR, Role.AUDITOR)
+
+# What the admin may give to or take from those roles: (permission, group, what it allows, health data?).
+# Anything not listed here stays as written above: account and role administration (users.manage, roles.manage),
+# dev.reset, and the permissions that only make sense for a field device.
+EDITABLE: tuple[tuple[str, str, str, bool], ...] = (
+    ("cases.view", "Emergencies", "See the emergency queue and open a case", False),
+    ("clinical.view", "Emergencies", "See patient names, phones and clinical details on a case", True),
+    ("cases.create", "Emergencies", "Raise a new case", False),
+    ("cases.create_call", "Emergencies", "Log a phone call as a case and set its priority", False),
+    ("cases.triage", "Emergencies", "Set or change a case's priority", False),
+    ("cases.decide", "Emergencies", "Make the doctor's decision: priority and bike or ambulance", False),
+    ("cases.assign", "Emergencies", "Assign a bike or an ambulance", False),
+    ("cases.assign_hospital", "Emergencies", "Choose the destination hospital", False),
+    ("cases.transition.any", "Emergencies", "Move a case to any status", False),
+    ("cases.transition.handover_close", "Emergencies", "Mark a case handed over or closed", False),
+    ("cases.merge", "Emergencies", "Join duplicate cases", False),
+    ("cases.clinical", "Emergencies", "Write the assessment note and needed specialty", True),
+    ("patient.edit", "Emergencies", "Edit patient details on a case", True),
+    ("guidance.give", "Emergencies", "Give medical guidance on a case", True),
+    ("body.mark", "Emergencies", "Mark injuries on the body figure", True),
+    ("treatment.update", "Emergencies", "Record treatment updates after handover", True),
+    ("feedback.give", "Emergencies", "Record caller feedback on a case", False),
+    ("chat.view", "Case chat", "Read case chat threads", False),
+    ("chat.post", "Case chat", "Post in case chat threads", False),
+    ("chat.call", "Case chat", "Log a call made outside the system", False),
+    ("alerts.view", "Alerts", "See the alerts addressed to the role", False),
+    ("alerts.ack", "Alerts", "Acknowledge alerts", False),
+    ("ops.view", "Fleet and map", "See areas, vehicles and the live numbers", False),
+    ("hospitals.view", "Fleet and map", "See hospitals and their beds", False),
+    ("responders.manage", "Fleet and map", "Change a vehicle's status", False),
+    ("patients.view", "Patient records", "Open customers' family profiles and the documents they shared with doctors", True),
+    ("bookings.view", "Bookings", "See customer bookings", False),
+    ("bookings.manage", "Bookings", "Assign, mark paid and cancel bookings", False),
+    ("services.manage", "Bookings", "Change service prices, pause or resume a service", False),
+    ("reports.view", "Reports and audit", "See and export reports", False),
+    ("audit.view", "Reports and audit", "See and export the audit log", False),
+    ("config.audit_view", "Reports and audit", "See the log of admin changes", False),
+    ("master.view", "Administration", "See master data and rules", False),
+    ("master.manage", "Administration", "Change hierarchy, hospitals, doctors and fleet", False),
+    ("rules.manage", "Administration", "Change SLA rules, priorities and alert settings", False),
+    ("installs.manage", "Administration", "Block app installs and set the registration key", False),
+    ("announcements.manage", "Administration", "Send announcements to the apps", False),
+)
+EDITABLE_KEYS = frozenset(e[0] for e in EDITABLE)
+
+# Admin changes to the table above, as {role name: {permission: granted}}. services.py supplies it from the database
+# (role_permission_overrides); until then, and for anything not overridden, the table above decides.
+_overrides_source = lambda: {}  # noqa: E731
+
+
+def set_overrides_source(source) -> None:
+    global _overrides_source
+    _overrides_source = source
+
+
+def granted_to(role: Role) -> frozenset[str]:
+    """What the role holds right now: its defaults with the admin's changes applied."""
+    base = PERMISSIONS[role]
+    if role not in EDITABLE_ROLES:
+        return base
+    changes = _overrides_source().get(role.value)
+    if not changes:
+        return base
+    changes = {p: on for p, on in changes.items() if p in EDITABLE_KEYS}  # a stale row can never grant anything else
+    return frozenset((base | {p for p, on in changes.items() if on}) - {p for p, on in changes.items() if not on})
+
+
 def has_permission(role: Role, permission: str) -> bool:
-    granted = PERMISSIONS[role]
+    granted = granted_to(role)
     return ALL in granted or permission in granted
 
 
 def permissions_of(role: Role) -> list[str]:
-    granted = PERMISSIONS[role]
+    granted = granted_to(role)
     return ["*"] if ALL in granted else sorted(granted)

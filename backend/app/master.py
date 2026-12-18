@@ -17,7 +17,8 @@ from . import config
 from . import customer
 from .db import ALERT_DEFAULTS, now_iso
 from .geo import BoundaryError, validate_boundary
-from .permissions import DEVICE_ROLES, Role
+from .permissions import DEVICE_ROLES, EDITABLE, EDITABLE_KEYS, EDITABLE_ROLES, PERMISSIONS, Role, granted_to
+from .services import forget_role_overrides
 from .services import (
     BadRequest,
     NotFound,
@@ -797,6 +798,61 @@ def reset_user_password(user_id: int, password_hash: str, actor: str) -> dict:
         after = public_user(_user(user_id))
         audit(actor, "user", user_id, "reset_password", before, after)
     return after
+
+
+# ---------------------------------------------------------------- what each staff role may do
+
+def role_permissions() -> dict:
+    """The Roles page: every permission an admin may give or take, and what each editable role holds now and by default."""
+    forget_role_overrides()  # the admin's page always shows what is stored
+    return {
+        "roles": [r.value for r in EDITABLE_ROLES],
+        "permissions": [{"key": k, "group": g, "label": label, "health_data": health} for k, g, label, health in EDITABLE],
+        "granted": {r.value: sorted(granted_to(r) & EDITABLE_KEYS) for r in EDITABLE_ROLES},
+        "defaults": {r.value: sorted(PERMISSIONS[r] & EDITABLE_KEYS) for r in EDITABLE_ROLES},
+    }
+
+
+def _editable_role(role: str) -> Role:
+    found = next((r for r in EDITABLE_ROLES if r.value == role), None)
+    if not found:
+        raise BadRequest("Only the Dispatch, Operations, Doctor and Auditor roles can be changed")
+    return found
+
+
+def set_role_permission(role: str, permission: str, granted: bool, actor: str) -> dict:
+    """Give a permission to a staff role or take it away. Setting it back to the default removes the stored change.
+    One transaction with its config_audit row."""
+    r = _editable_role(role)
+    if permission not in EDITABLE_KEYS:
+        raise BadRequest(f"{permission} cannot be changed here")
+    with _tx():
+        forget_role_overrides()
+        before = permission in granted_to(r)
+        if granted == (permission in PERMISSIONS[r]):
+            conn().execute("DELETE FROM role_permission_overrides WHERE role = ? AND permission = ?", (r.value, permission))
+        else:
+            conn().execute(
+                "INSERT INTO role_permission_overrides (role, permission, granted, updated_at, updated_by) VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT (role, permission) DO UPDATE SET granted = excluded.granted, updated_at = excluded.updated_at, updated_by = excluded.updated_by",
+                (r.value, permission, 1 if granted else 0, now_iso(), actor),
+            )
+        if before != granted:
+            audit(actor, "role_permission", r.value, "grant" if granted else "revoke", {permission: before}, {permission: granted})
+    forget_role_overrides()
+    return role_permissions()
+
+
+def reset_role_permissions(role: str, actor: str) -> dict:
+    """Put one role back to its defaults."""
+    r = _editable_role(role)
+    with _tx():
+        rows = _all("SELECT permission, granted FROM role_permission_overrides WHERE role = ? ORDER BY permission", (r.value,))
+        if rows:
+            conn().execute("DELETE FROM role_permission_overrides WHERE role = ?", (r.value,))
+            audit(actor, "role_permission", r.value, "reset", {x["permission"]: bool(x["granted"]) for x in rows}, None)
+    forget_role_overrides()
+    return role_permissions()
 
 
 # ---------------------------------------------------------------- announcements to the field apps

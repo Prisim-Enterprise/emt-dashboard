@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, http } from "./api";
-import { can } from "./auth";
+import { can, updateUser } from "./auth";
 import { openLive, type LiveLink } from "./live";
 import type { AlertItem, Area, Case, ChatMessage, Hospital, Me, Responder, Stats } from "./types";
 
@@ -170,6 +170,8 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
         } else if (msg.type === "config") {
           // An admin changed master data: refetch what the map and dropdowns show, once, after a short pause
           // so a burst of edits causes one refresh. No page reload needed.
+          // Role permissions changed: read this user's own permissions again, so menus and buttons follow without a new sign-in.
+          if (msg.entity === "role_permission") http.get<Me>("/me").then(updateUser).catch(() => undefined);
           window.clearTimeout(configTimer.current);
           configTimer.current = window.setTimeout(() => {
             if (seeOps) api.responders().then((r) => setResponders(byId(r))).catch(() => undefined);
