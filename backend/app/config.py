@@ -82,6 +82,9 @@ def validate_production() -> None:
 
 JWT_SECRET_FILE = Path(__file__).resolve().parent.parent / ".jwt_secret"  # dev only; git-ignored
 TOKEN_TTL_HOURS = 12
+# How long an instance keeps the admin's role-permission changes before reading them again: a change made on one
+# instance reaches the others within this time.
+ROLE_PERMISSIONS_CACHE_SEC = float(os.environ.get("EMT_ROLE_PERMISSIONS_CACHE_SEC", "10"))
 
 # How often finished visits are checked for "How was our service?" inbox entries. Runs only when the escalation loop does.
 FEEDBACK_ASK_INTERVAL_SEC = 60

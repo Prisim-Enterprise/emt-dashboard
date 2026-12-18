@@ -438,6 +438,37 @@ async def reset_password(user_id: int, user: User = Depends(users_manage)):
     return {"user": updated, "temporary_password": password}
 
 
+# ---------------------------------------------------------------- what each staff role may do
+
+class RolePermissionIn(BaseModel):
+    permission: str = Field(min_length=1, max_length=60)
+    granted: bool
+
+
+roles_manage = require("roles.manage")
+
+
+@router.get("/api/admin/role-permissions")
+async def get_role_permissions(_: User = Depends(roles_manage)):
+    return master.role_permissions()
+
+
+@router.put("/api/admin/role-permissions/{role}")
+async def put_role_permission(role: str, body: RolePermissionIn, user: User = Depends(roles_manage)):
+    """Give one permission to a staff role or take it away. The server applies it at once (other instances within
+    seconds); open dashboards are told to read their own permissions again."""
+    out = master.set_role_permission(role, body.permission, body.granted, user.actor)
+    await hub.broadcast({"type": "config", "entity": "role_permission", "action": "update", "id": role})
+    return out
+
+
+@router.post("/api/admin/role-permissions/{role}/reset")
+async def reset_role_permissions(role: str, user: User = Depends(roles_manage)):
+    out = master.reset_role_permissions(role, user.actor)
+    await hub.broadcast({"type": "config", "entity": "role_permission", "action": "reset", "id": role})
+    return out
+
+
 # ---------------------------------------------------------------- announcements to the field apps
 
 class AnnouncementIn(BaseModel):

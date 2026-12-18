@@ -63,7 +63,7 @@ def test_the_customer_app_gets_it_in_its_inbox():
     for install in (a, b):
         entries = inbox(c, install)
         assert [(e["type"], e["title"], e["body"], e["read"]) for e in entries] == [("general", "Service notice", "Demo: bookings are closed on Sunday", False)]
-        assert entries[0]["route"] is None
+        assert entries[0]["route"] is None and entries[0]["announcement"] is True  # the app pops these up
     assert inbox(c, a)[0]["id"] != inbox(c, b)[0]["id"]                          # each install has its own copy to mark as read
     assert c.post(f"/api/admin/installs/{blocked['id']}/unblock").status_code == 200
     assert inbox(c, blocked) == []                                               # a blocked install got no copy

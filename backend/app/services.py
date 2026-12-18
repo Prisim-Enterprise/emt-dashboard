@@ -8,7 +8,9 @@ import sqlite3
 from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 
-from . import config
+import time
+
+from . import config, permissions
 from .db import conn, is_postgres, lock_conn, now_iso, parse_iso
 from .emergency import AUTO_ACTOR, EMERGENCY_LABEL
 from .geo import eta_minutes, haversine_km, point_in_boundary
@@ -1089,6 +1091,32 @@ _USER_SELECT = (
     "SELECT u.*, r.code AS responder_code, r.type AS responder_type, i.blocked_at AS install_blocked_at FROM users u "
     "LEFT JOIN responders r ON r.id = u.responder_id LEFT JOIN app_installs i ON i.user_id = u.id"
 )
+
+
+# ---------------------------------------------------------------- role permissions (the admin's changes)
+
+_role_overrides: tuple[float, dict[str, dict[str, bool]]] | None = None  # (read at, {role: {permission: granted}})
+
+
+def role_overrides() -> dict[str, dict[str, bool]]:
+    """The admin's changes to the role table, read from the database at most every ROLE_PERMISSIONS_CACHE_SEC."""
+    global _role_overrides
+    now = time.monotonic()
+    if _role_overrides is None or now - _role_overrides[0] >= config.ROLE_PERMISSIONS_CACHE_SEC:
+        out: dict[str, dict[str, bool]] = {}
+        for r in _all("SELECT role, permission, granted FROM role_permission_overrides"):
+            out.setdefault(r["role"], {})[r["permission"]] = bool(r["granted"])
+        _role_overrides = (now, out)
+    return _role_overrides[1]
+
+
+def forget_role_overrides() -> None:
+    """Read them again on the next check (after a change on this instance, or a dev reset)."""
+    global _role_overrides
+    _role_overrides = None
+
+
+permissions.set_overrides_source(role_overrides)
 
 
 def get_user(user_id: int) -> dict | None:

@@ -452,5 +452,6 @@ Admin > Announcements sends a message to the kinds of app the admin ticks: user 
   that kind of app (`id`, `title`, `body`, `created_at`), newest first. A bike sees bike announcements, an ambulance
   sees ambulance ones.
 - Apps with an open live feed also get `{"type": "announcement", "action": "new" | "withdrawn", "announcement": {...}}`.
-- The user app needs no change: the announcement is copied into each install's notification inbox (type `general`).
+- The user app gets a copy in each install's notification inbox (type `general`, `announcement: true`) and pops it up
+  until the user taps OK; an announcement sent while the app was closed pops up when it is next opened.
 - Withdrawing an announcement hides it from the apps and removes it from the user app inboxes; it stays in the admin's list.
