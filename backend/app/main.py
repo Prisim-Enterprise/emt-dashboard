@@ -300,6 +300,13 @@ class TriageIn(BaseModel):
     note: str | None = None
 
 
+class DoctorDecisionIn(BaseModel):
+    """The doctor's decision after calling the caller."""
+    vehicle: Literal["BIKE", "AMBULANCE"]
+    priority: Priority
+    note: str | None = Field(default=None, max_length=500)  # for dispatch and the crew; health data
+
+
 class AssignIn(BaseModel):
     responder_id: int | None = None  # omit to pick the nearest available
 
@@ -552,6 +559,16 @@ async def _attach_patient_photo(case_id: int, install_id: int, patient_ref: str)
 @app.post("/api/cases/{case_id}/triage")
 async def triage(case_id: int, body: TriageIn, user: User = Depends(require("cases.triage"))):
     done = await push_case(svc.triage(case_id, body.priority, user.actor, body.note))
+    await escalation.tick()
+    return done
+
+
+@app.post("/api/cases/{case_id}/doctor-decision")
+async def doctor_decision(case_id: int, body: DoctorDecisionIn, user: User = Depends(require("cases.decide"))):
+    """The doctor has called the caller: this sets the priority and says which vehicle goes, a bike or an ambulance.
+    Dispatch then assigns that vehicle (the other one is refused). Allowed until a responder is assigned, so it can be changed.
+    A new case nobody decided within `doctor_decision_timeout_sec` is forwarded to dispatch, who then decide themselves."""
+    done = await push_case(svc.doctor_decide(case_id, body.vehicle, body.priority, user.actor, body.note))
     await escalation.tick()
     return done
 

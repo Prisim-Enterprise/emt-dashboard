@@ -12,7 +12,7 @@ MASK = "•••"
 # Fields that are health data (or free text about the patient). They are removed, not masked.
 CLINICAL_FIELDS = (
     "patient_age", "patient_sex", "patient_conditions", "patient_allergies",
-    "assessment_note", "needed_specialty", "needed_specialty_id", "outcome_note", "feedback_comment", "emergency_type",
+    "assessment_note", "doctor_decision_note", "needed_specialty", "needed_specialty_id", "outcome_note", "feedback_comment", "emergency_type",
 )
 # Lists of clinical records, only present on a case's detail.
 CLINICAL_LISTS = ("vitals", "guidance", "treatment_updates", "body_marks", "caller_photos")

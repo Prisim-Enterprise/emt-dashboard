@@ -145,6 +145,8 @@ export const api = {
   chatUnread: () => get<Record<string, number>>("/chat/unread"),
   history: (id: number) => get<HistoryItem[]>(`/cases/${id}/history`),
   triage: (id: number, priority: Priority) => post<Case>(`/cases/${id}/triage`, { priority }),
+  doctorDecision: (id: number, vehicle: "BIKE" | "AMBULANCE", priority: Priority, note?: string) =>
+    post<Case>(`/cases/${id}/doctor-decision`, { vehicle, priority, note }),
   reassign: (id: number) => post<Case>(`/cases/${id}/reassign`),
   assignBike: (id: number, responder_id?: number) => post<Case>(`/cases/${id}/assign-bike`, { responder_id }),
   requestAmbulance: (id: number) => post<Case>(`/cases/${id}/request-ambulance`),

@@ -175,6 +175,7 @@ class PriorityRuleIn(BaseModel):
 
 class DispatchSettingsIn(BaseModel):
     accept_timeout_sec: int | None = Field(default=None, ge=5, le=3600)
+    doctor_decision_timeout_sec: int | None = Field(default=None, ge=0, le=3600)  # a new case waits this long for the doctor; 0 = no doctor step
     min_bikes_per_area: int | None = Field(default=None, ge=0, le=50)
     duplicate_radius_m: int | None = Field(default=None, ge=10, le=5000)  # SOS this close to an open case may be a duplicate
     duplicate_window_min: int | None = Field(default=None, ge=1, le=240)  # ...if they arrived within this many minutes

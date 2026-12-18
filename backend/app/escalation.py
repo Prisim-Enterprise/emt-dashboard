@@ -37,6 +37,8 @@ SEVERITY = {
     "SOS_RATE_EXCEEDED": "WARNING",
     "SLA_ASSIGN_BREACH": "WARNING",
     "SLA_ON_SCENE_BREACH": "WARNING",
+    "DOCTOR_DECISION_NEEDED": "CRITICAL",
+    "DOCTOR_NO_RESPONSE": "CRITICAL",
 }
 # The accept timer has been won once the responder is moving: these statuses end an ACCEPT_TIMEOUT alert.
 _ACCEPTED = {
@@ -153,6 +155,8 @@ def _alert(alert_type: str, case: dict, stage: int, message: str, now: datetime,
 def _needs_responder(case: dict) -> list[str]:
     """Responder types a case is waiting for, or [] if it is not waiting for one."""
     if case["status"] == S.TRIAGED.value:
+        if case.get("doctor_decision"):  # dispatch sends what the doctor decided
+            return [case["doctor_decision"]]
         return ["BIKE", "AMBULANCE"] if case["priority"] == "CRITICAL" else ["BIKE"]
     if case["status"] == S.AMBULANCE_REQUESTED.value:
         return ["AMBULANCE"]
@@ -170,6 +174,7 @@ def _nobody_free(case: dict, available: dict[str, set[int]]) -> bool:
 def _raise_alerts(now: datetime, cases: dict[int, dict], available: dict, changes: Changes, guard) -> None:
     for c in cases.values():
         guard()
+        _doctor_step(now, c, changes)
         if c["priority"] == "CRITICAL" and c["status"] in (S.NEW.value, S.TRIAGED.value):
             _alert("NEW_CRITICAL_SOS", c, 0, f"Critical SOS {c['code']} in {c['area']}: {c['description'] or 'no description'}", now, changes)
         if _nobody_free(c, available):
@@ -187,6 +192,18 @@ def _raise_alerts(now: datetime, cases: dict[int, dict], available: dict, change
             _alert("SLA_ASSIGN_BREACH", c, 0, f"{c['code']} has waited {sla['assign_min']:g} min for a responder (target {sla['assign_target_min']:g})", now, changes)
         if sla["on_scene_breached"] and sla["on_scene_at"] is None:
             _alert("SLA_ON_SCENE_BREACH", c, 0, f"{c['code']}: no responder on scene after {sla['on_scene_min']:g} min (target {sla['on_scene_target_min']:g})", now, changes)
+
+
+def _doctor_step(now: datetime, c: dict, changes: Changes) -> None:
+    """A new case is the doctor's first: they are alerted. With no decision in time it is forwarded to dispatch, once."""
+    until = c.get("doctor_wait_until")
+    if until and now < parse_iso(until):
+        _alert("DOCTOR_DECISION_NEEDED", c, 0, f"New SOS {c['code']} in {c['area']}: call the caller, then set the priority and the vehicle", now, changes)
+    elif until and svc.forward_to_dispatch(c["id"], _iso(now), ACTOR):
+        c["doctor_forwarded_at"], c["doctor_wait_until"] = _iso(now), None  # the rest of this pass sees it forwarded
+        changes.cases.add(c["id"])
+    if c.get("doctor_forwarded_at") and c["status"] == S.NEW.value:
+        _alert("DOCTOR_NO_RESPONSE", c, 0, f"No doctor's decision for {c['code']} in {c['area']}: set the priority and assign", now, changes)
 
 
 def _hospital_alerts(now: datetime, c: dict, changes: Changes) -> None:
@@ -214,6 +231,10 @@ def _still_true(alert: dict, case: dict | None, available: dict) -> bool:
     kind, status = alert["alert_type"], Status(case["status"])
     if kind == "NEW_CRITICAL_SOS":
         return case["priority"] == "CRITICAL" and status in (S.NEW, S.TRIAGED)
+    if kind == "DOCTOR_DECISION_NEEDED":
+        return bool(case.get("doctor_wait_until"))  # over once the doctor decided, dispatch took it or it was forwarded
+    if kind == "DOCTOR_NO_RESPONSE":
+        return status == S.NEW
     if kind == "ACCEPT_TIMEOUT":
         return status not in _ACCEPTED
     if kind == "NO_RESPONDER_AVAILABLE":
