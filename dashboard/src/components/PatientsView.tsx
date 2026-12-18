@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { blobUrl, http } from "../api";
 import { href } from "../router";
+import { STATUS_LABEL } from "../format";
+import type { Status } from "../types";
 import { istTime } from "./ReportsView";
 
 interface PatientRow {
@@ -32,6 +34,8 @@ interface Patient extends Omit<PatientRow, "sharedRecords"> {
   insuranceProvider?: string | null;
   insurancePolicyNumber?: string | null;
   hasPhoto: boolean;
+  /** Every SOS the account raised, newest first; cancelled ones stay listed. */
+  requests?: { caseId: number; code: string; status: Status; priority: string; createdAt: string; updatedAt: string }[];
   emergencyContacts: { id: string; name?: string; phone?: string; relation?: string }[];
   addresses: { id: string; label?: string; addressLine?: string; landmark?: string | null }[];
   records: PatientRecord[];
@@ -172,6 +176,19 @@ function PatientPanel({ row, refresh, onClose }: { row: PatientRow; refresh: num
             <div><dt>Account phone</dt><dd>{p.phone ?? "–"}</dd></div>
             <div><dt>Last changed</dt><dd>{istTime(p.updatedAt)}</dd></div>
           </dl>
+          <h4>SOS requests from this account</h4>
+          <p className="muted small">Every request stays here, including ones the caller cancelled.</p>
+          {!p.requests?.length && <p className="muted">None yet.</p>}
+          <ul className="patient-records">
+            {(p.requests ?? []).map((r) => (
+              <li key={r.caseId}>
+                <a href={href("case", String(r.caseId))}>{r.code}</a>
+                <div className={`small ${r.status === "CANCELLED" ? "warn" : "muted"}`}>
+                  {STATUS_LABEL[r.status] ?? r.status} · {r.priority[0] + r.priority.slice(1).toLowerCase()} · {istTime(r.createdAt)}
+                </div>
+              </li>
+            ))}
+          </ul>
           <h4>Shared documents</h4>
           <p className="muted small">Only documents the customer chose to share with EMT doctors appear here.</p>
           {!records.length && <p className="muted">None shared.</p>}
