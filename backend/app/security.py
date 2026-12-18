@@ -82,26 +82,42 @@ def jwt_secret() -> str:
     return _secret
 
 
+def code_hash(rider_id: int, code: str) -> str:
+    """For a one-time code: six digits are guessable from any plain hash, so it is keyed with the server's secret."""
+    return hmac.new(jwt_secret().encode(), f"rider-code:{rider_id}:{code}".encode(), hashlib.sha256).hexdigest()
+
+
 # ---------------------------------------------------------------- tokens
 
 ALGORITHM = "HS256"
 
 
-def make_token(user_id: int, hours: float | None = None) -> tuple[str, datetime]:
+def make_token(user_id: int, hours: float | None = None, rider_id: int | None = None) -> tuple[str, datetime]:
     """Returns (token, expiry). The token carries only the user id; role and active flag are read from
-    the database on every request, so a role change or deactivation takes effect immediately."""
+    the database on every request, so a role change or deactivation takes effect immediately.
+    `rider_id`: the person who signed in for a bike with a phone code (checked on every request too)."""
     now = datetime.now(timezone.utc)
     exp = now + timedelta(hours=hours or config.TOKEN_TTL_HOURS)
-    token = jwt.encode({"sub": str(user_id), "iat": now, "exp": exp}, jwt_secret(), algorithm=ALGORITHM)
+    claims = {"sub": str(user_id), "iat": now, "exp": exp}
+    if rider_id is not None:
+        claims["rider"] = rider_id
+    token = jwt.encode(claims, jwt_secret(), algorithm=ALGORITHM)
     return token, exp
 
 
 def read_token(token: str) -> tuple[int, datetime] | None:
     """Returns (user_id, expiry) for a valid, unexpired token; None otherwise."""
+    claims = read_claims(token)
+    return claims[:2] if claims else None
+
+
+def read_claims(token: str) -> tuple[int, datetime, int | None] | None:
+    """As read_token, plus the rider id (None for a password sign-in)."""
     try:
         claims = jwt.decode(
             token, jwt_secret(), algorithms=[ALGORITHM], options={"require": ["exp", "iat", "sub"]}
         )
-        return int(claims["sub"]), datetime.fromtimestamp(claims["exp"], timezone.utc)
+        rider = claims.get("rider")
+        return int(claims["sub"]), datetime.fromtimestamp(claims["exp"], timezone.utc), None if rider is None else int(rider)
     except (jwt.PyJWTError, ValueError, TypeError):
         return None

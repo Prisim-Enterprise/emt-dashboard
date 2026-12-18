@@ -85,6 +85,11 @@ label.toggle { flex-direction: row; gap: 6px; align-items: center; font-size: 12
 .case-card.selected { border-color: var(--accent); border-left-color: var(--accent); background: #1e2a46; }
 .case-card .code { font-weight: 600; flex: 1; }
 .case-card .desc { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.unit-line { color: #93c5fd; }
+.queue-tabs .tab { padding: 4px 8px; font-size: 12px; }
+.amb-state { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 10px; background: #1f2937; color: #cbd5e1; white-space: nowrap; }
+.amb-state.available { background: #14532d; color: #bbf7d0; }
+.amb-state.busy { background: #78350f; color: #fde68a; }
 .timer { font-variant-numeric: tabular-nums; font-size: 12px; color: var(--muted); }
 .timer.bad { color: #f87171; font-weight: 700; }
 .sla-flag { font-size: 11px; color: #f87171; font-weight: 600; }

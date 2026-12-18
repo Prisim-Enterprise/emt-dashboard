@@ -3,6 +3,7 @@ uvicorn[standard]>=0.30
 httpx>=0.27
 # No SQLAlchemy for now: its compiled extension is blocked by Windows Application Control
 # on the dev PC. Storage uses Python's built-in sqlite3 (see app/db.py).
-PyJWT>=2.8   # pure Python (HS256 only; no cryptography package needed)
+PyJWT>=2.8   # pure Python for our own tokens (HS256)
+cryptography>=44   # compiled, loads on the dev PC; only to sign in to Firebase (RS256) for push messages
 python-multipart>=0.0.9   # pure Python; file uploads for the customer app (medical records)
-ecdsa>=0.19   # pure Python; checks Supabase ES256 sign-in tokens (PyJWT's ES256 would need the compiled cryptography package)
+ecdsa>=0.19   # pure Python; checks Supabase ES256 sign-in tokens

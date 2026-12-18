@@ -7,8 +7,9 @@ import { ConfirmDialog, Field, FormModal, Modal, StatusPill, Toolbar, matches, u
 const STAFF: Role[] = ["ADMIN", "DISPATCH", "OPERATIONS", "DOCTOR", "AUDITOR"];
 const DEVICE: Role[] = ["USER_APP", "RESPONDER", "HOSPITAL"];
 
-/** A temporary password is shown exactly once: the server never returns it again. */
-function TempPassword({ username, password, onClose }: { username: string; password: string; onClose: () => void }) {
+/** A temporary password is shown exactly once: the server never returns it again. A vehicle's app login keeps the
+ *  password it is given (the team hands it to the crew); a person must choose their own at first sign-in. */
+export function TempPassword({ username, password, vehicle, onClose }: { username: string; password: string; vehicle?: boolean; onClose: () => void }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
@@ -19,9 +20,11 @@ function TempPassword({ username, password, onClose }: { username: string; passw
     }
   };
   return (
-    <Modal title="Temporary password" onClose={onClose}>
+    <Modal title={vehicle ? "App login" : "Temporary password"} onClose={onClose}>
       <div className="form">
-        <div>Temporary password for <b>{username}</b>. They must choose their own at first sign-in.</div>
+        {vehicle
+          ? <div>Sign-in for the app of <b>{username}</b>: username <b>{username}</b> and this password. Give both to the crew; the app keeps using this password until you reset it.</div>
+          : <div>Temporary password for <b>{username}</b>. They must choose their own at first sign-in.</div>}
         <div className="secret" data-testid="temp-password">{password}</div>
         <div className="login-msg locked"><b>This won't be shown again.</b> Copy it now and pass it on securely; if it is lost, reset the password again.</div>
         <div className="actions">
@@ -41,7 +44,7 @@ export function UsersPage({ me, refresh }: { me: Me; refresh: number }) {
   const [editing, setEditing] = useState<AdminUser | "new" | null>(null);
   const [toggling, setToggling] = useState<AdminUser | null>(null);
   const [resetting, setResetting] = useState<AdminUser | null>(null);
-  const [secret, setSecret] = useState<{ username: string; password: string } | null>(null);
+  const [secret, setSecret] = useState<{ username: string; password: string; vehicle?: boolean } | null>(null);
   const tSub = useSubmit();
   const rSub = useSubmit();
 
@@ -57,7 +60,7 @@ export function UsersPage({ me, refresh }: { me: Me; refresh: number }) {
   const doReset = async () => {
     if (!resetting) return;
     const r = await rSub.run(() => http.post<{ temporary_password: string }>(`/admin/users/${resetting.id}/reset-password`));
-    if (r) { setSecret({ username: resetting.username, password: r.temporary_password }); setResetting(null); users.reload(); }
+    if (r) { setSecret({ username: resetting.username, password: r.temporary_password, vehicle: resetting.role === "RESPONDER" }); setResetting(null); users.reload(); }
   };
 
   return (
@@ -94,7 +97,7 @@ export function UsersPage({ me, refresh }: { me: Me; refresh: number }) {
           {!shown.length && <tr><td colSpan={6} className="muted">Nothing to show.</td></tr>}
         </tbody>
       </table>
-      <p className="muted small">Device accounts (field apps) are created with the command line tool and keep their role.</p>
+      <p className="muted small">Bike and ambulance app logins are created on the Fleet page (Create login); hospital devices with the command line tool. Device accounts keep their role.</p>
 
       {editing && (
         <UserForm existing={editing === "new" ? null : editing} self={editing !== "new" && editing.id === me.id} onClose={() => setEditing(null)}
@@ -111,10 +114,12 @@ export function UsersPage({ me, refresh }: { me: Me; refresh: number }) {
       {resetting && (
         <ConfirmDialog
           title="Reset password" confirmLabel="Reset password" danger busy={rSub.busy} error={rSub.error ?? Object.values(rSub.fields)[0] ?? null} onConfirm={doReset} onCancel={() => setResetting(null)}
-          message={<>Reset the password of <b>{resetting.username}</b>? Their current password stops working now. You will get a temporary password to pass on, and they must change it when they sign in.</>}
+          message={resetting.role === "RESPONDER"
+            ? <>Reset the app password of <b>{resetting.username}</b>? The app is signed out at once and the current password stops working. You will get a new password to give the crew.</>
+            : <>Reset the password of <b>{resetting.username}</b>? Their current password stops working now. You will get a temporary password to pass on, and they must change it when they sign in.</>}
         />
       )}
-      {secret && <TempPassword username={secret.username} password={secret.password} onClose={() => setSecret(null)} />}
+      {secret && <TempPassword username={secret.username} password={secret.password} vehicle={secret.vehicle} onClose={() => setSecret(null)} />}
     </div>
   );
 }

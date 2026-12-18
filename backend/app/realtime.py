@@ -26,10 +26,14 @@ MESSAGE_PERMISSION: dict[str, str | None] = {
     "config": "cases.view",
     # An alert goes only to clients whose role is one of the alert's recipients (see Hub.broadcast roles=).
     "alert": "alerts.view",
+    # An SOS changed (raised, acknowledged, resolved): staff who see alerts, and the vehicle that raised it.
+    "sos": "alerts.view",
     # A customer booking changed; carries only its id, so the Bookings page re-fetches it.
     "booking": "bookings.view",
     # A hospital's bed count changed: no case data in it.
     "hospital": "hospitals.view",
+    # An ambulance crew member started or ended a shift or did a vehicle check (names, roles, readiness; no patient data).
+    "crew_shift": "crew.view",
 }
 WS_CLOSE_UNAUTHORIZED = 4401  # missing, bad or expired token
 WS_CLOSE_FORBIDDEN = 4403     # valid token, but this role may not use the live feed
@@ -41,13 +45,13 @@ class Hub:
         # A client with a responder id is a responder device: it receives only "case" and "chat" messages for the case it is on.
         # A client with a hospital id is a hospital device: only "chat" messages for cases it is the destination of.
         # A client with a customer actor is a customer-app install: only "case" messages for cases it created, as the customer screen sees them.
-        self.clients: dict[WebSocket, tuple[Callable[[str], bool], datetime, str | None, int | None, int | None, str | None, int | None]] = {}
+        self.clients: dict[WebSocket, tuple[Callable[[str], bool], datetime, str | None, int | None, int | None, str | None, int | None, int | None]] = {}
 
     async def connect(self, ws: WebSocket, can: Callable[[str], bool], expires: datetime, role: str | None = None,
                       responder_id: int | None = None, hospital_id: int | None = None, customer_actor: str | None = None,
-                      user_id: int | None = None) -> None:
+                      user_id: int | None = None, rider_id: int | None = None) -> None:
         await ws.accept()
-        self.clients[ws] = (can, expires, role, responder_id, hospital_id, customer_actor, user_id)
+        self.clients[ws] = (can, expires, role, responder_id, hospital_id, customer_actor, user_id, rider_id)
 
     async def drop_user(self, user_id: int, code: int) -> None:
         """Close every open socket of one account (an install an admin has just blocked)."""
@@ -56,6 +60,17 @@ class Hub:
                 self.clients.pop(ws, None)
                 try:
                     await ws.close(code=code)
+                except Exception:
+                    pass
+
+    async def drop_rider(self, rider_id: int, responder_id: int | None) -> None:
+        """End the rider's live feed on every bike but `responder_id` (None: all), after an admin moved or deactivated them.
+        Other riders of the same bike stay connected."""
+        for ws, client in list(self.clients.items()):
+            if client[7] == rider_id and client[3] != responder_id:
+                self.clients.pop(ws, None)
+                try:
+                    await ws.close(code=WS_CLOSE_UNAUTHORIZED)
                 except Exception:
                     pass
 
@@ -72,7 +87,7 @@ class Hub:
         needed = MESSAGE_PERMISSION.get(message.get("type"), "*")
         now = datetime.now(timezone.utc)
         dead = []
-        for ws, (can, expires, role, responder_id, hospital_id, customer_actor, user_id) in list(self.clients.items()):
+        for ws, (can, expires, role, responder_id, hospital_id, customer_actor, _user_id, _rider_id) in list(self.clients.items()):
             if now >= expires:  # the session ended while the socket was open
                 try:
                     await ws.close(code=WS_CLOSE_UNAUTHORIZED)
@@ -93,6 +108,9 @@ class Hub:
                     case = message.get("case") or {}
                     allowed = on_case if on_case is not None else {case.get("bike_id"), case.get("ambulance_id")}
                     if responder_id not in allowed:
+                        continue
+                elif kind == "sos":
+                    if (message.get("sos") or {}).get("responder_id") != responder_id:
                         continue
                 elif kind != "chat" or responder_id not in (message.get("bike_id"), message.get("ambulance_id")):
                     continue

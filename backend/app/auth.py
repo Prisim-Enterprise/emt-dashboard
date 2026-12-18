@@ -4,6 +4,7 @@ No SQL here (that is services.py) and no crypto primitives (that is security.py)
 """
 
 import asyncio
+import secrets
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -12,11 +13,11 @@ from functools import cache
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from . import config
+from . import config, firebase_auth, sms
 from . import services as svc
 from .db import now_iso
 from .permissions import Role, has_permission, permissions_of
-from .security import hash_password, make_token, read_token, verify_password
+from .security import code_hash, hash_password, make_token, read_claims, verify_password
 from .state_machine import Status
 
 S = Status
@@ -43,6 +44,8 @@ class User:
     actor: str  # what the audit trail records, e.g. "dispatcher:asha" or "bike:B-JAY-1"
     must_change_password: bool = False  # set by an admin reset: only /me and /me/password work until it is changed
     blocked: bool = False  # a customer-app install an admin has blocked: every call is refused with 403
+    rider_id: int | None = None  # the person, when they signed in for the bike with a phone code
+    rider_name: str | None = None
 
     def can(self, permission: str) -> bool:
         return has_permission(self.role, permission)
@@ -57,11 +60,12 @@ class User:
             "hospital_id": self.hospital_id,
             "actor": self.actor,
             "must_change_password": self.must_change_password,
+            **({} if self.rider_id is None else {"rider": {"id": self.rider_id, "name": self.rider_name}}),
             "permissions": permissions_of(self.role),
         }
 
 
-def _to_user(row: dict) -> User:
+def _to_user(row: dict, rider: dict | None = None) -> User:
     role = Role(row["role"])
     if role == Role.RESPONDER:
         actor = f"{'bike' if row['responder_type'] == 'BIKE' else 'ambulance'}:{row['responder_code']}"
@@ -69,7 +73,10 @@ def _to_user(row: dict) -> User:
         actor = f"{_KIND[role]}:{row['username']}"
     return User(
         row["id"], row["username"], row["display_name"], role, row["responder_id"], row["hospital_id"], actor,
-        bool(row["must_change_password"]), row.get("install_blocked_at") is not None,
+        # The bike's password is not the rider's: a pending change of it does not hold up somebody who signed in with a code.
+        must_change_password=bool(row["must_change_password"]) and rider is None,
+        blocked=row.get("install_blocked_at") is not None,
+        rider_id=rider["id"] if rider else None, rider_name=rider["name"] if rider else None,
     )
 
 
@@ -84,13 +91,18 @@ def _unauthorized(detail: str = "Not authenticated") -> HTTPException:
 
 def user_from_token(token: str | None) -> tuple[User, datetime] | None:
     """The active user a valid token belongs to, plus the token's expiry. None otherwise."""
-    parsed = read_token(token) if token else None
+    parsed = read_claims(token) if token else None
     if not parsed:
         return None
     row = svc.get_user(parsed[0])
     if not row or not row["active"]:  # role and active flag are read fresh on every request
         return None
-    return _to_user(row), parsed[1]
+    rider = None
+    if parsed[2] is not None:
+        rider = svc.get_rider(parsed[2])
+        if not rider or not rider["active"] or rider["responder_id"] != row["responder_id"]:  # left, or rides another bike now
+            return None
+    return _to_user(row, rider), parsed[1]
 
 
 BLOCKED = "This app install has been blocked"
@@ -280,6 +292,139 @@ async def login(username: str, password: str, ip: str | None) -> dict:
         "user": _to_user(user).public(),
     }
 
+
+# ---------------------------------------------------------------- riders: phone number and one-time code
+
+WRONG_CODE = "Wrong or expired code"
+_code_requests: dict[str, list[float]] = {}  # phone or address -> monotonic times of the codes asked for in the last hour
+_sending: set[asyncio.Task] = set()
+
+
+def reset_code_throttle() -> None:
+    _code_requests.clear()
+
+
+def _throttle_codes(phone: str, ip: str | None) -> None:
+    """Counts unknown numbers the same way, so a refusal says nothing about who is registered."""
+    now = time.monotonic()
+    for key in [k for k, times in _code_requests.items() if now - times[-1] >= 3600]:
+        del _code_requests[key]
+    by_ip = f"ip:{ip}"
+    wait = 0.0
+    for key, limit in ((phone, config.OTP_PER_PHONE_PER_HOUR), (by_ip, config.OTP_PER_IP_PER_HOUR)):
+        recent = [t for t in _code_requests.get(key, []) if now - t < 3600]
+        if len(recent) >= limit:
+            wait = max(wait, 3600 - (now - recent[-limit]))
+        if key == phone and recent:
+            wait = max(wait, config.OTP_RESEND_SEC - (now - recent[-1]))
+    if wait > 0:
+        secs = int(wait) + 1
+        text = f"{secs} seconds" if secs < 90 else f"{-(-secs // 60)} minutes"
+        raise HTTPException(429, f"Too many codes asked for. Try again in {text}.", headers={"Retry-After": str(secs)})
+    for key in (phone, by_ip):
+        _code_requests.setdefault(key, []).append(now)
+
+
+async def request_code(phone: str, ip: str | None) -> dict:
+    """Sends a sign-in code. The answer is the same for a number nobody has, so it can't be used to find riders."""
+    if not sms.configured() and not config.is_dev():
+        raise HTTPException(503, "Phone sign-in is not set up. Use your bike code and password.")
+    phone = svc.normalize_phone(phone)
+    _throttle_codes(phone, ip)
+    out = {"ok": True, "expires_in_sec": config.OTP_TTL_SEC, "resend_after_sec": config.OTP_RESEND_SEC}
+    rider = svc.find_rider(phone)
+    if not rider or not rider["active"] or rider["user_id"] is None:
+        svc.record_auth_event(f"rider:{rider['id']}" if rider else "rider", None, False, "CODE_REFUSED" if rider else "CODE_UNKNOWN_PHONE", ip)
+        return out
+    code = f"{secrets.randbelow(10**6):06d}"
+    svc.set_rider_code(rider["id"], code_hash(rider["id"], code), config.OTP_TTL_SEC)
+    if not sms.configured():  # dev only, see above
+        return {**out, "dev_code": code}
+    # In the background: waiting for the SMS company would show that the number is registered.
+    task = asyncio.create_task(_send_code(rider, code, ip))
+    _sending.add(task)
+    task.add_done_callback(_sending.discard)
+    return out
+
+
+async def _send_code(rider: dict, code: str, ip: str | None) -> None:
+    sent = await sms.send_code(rider["phone"], code)
+    svc.record_auth_event(f"rider:{rider['id']}", rider["user_id"], sent, "CODE_SENT" if sent else "CODE_SMS_FAILED", ip)
+
+
+async def login_with_code(phone: str, code: str, ip: str | None) -> dict:
+    """Signs the rider in as their bike. Same answer shape as login()."""
+    rider = svc.find_rider(svc.normalize_phone(phone))
+    name = f"rider:{rider['id']}" if rider else "rider"
+    if not rider or not rider["active"] or rider["user_id"] is None or not svc.use_rider_code(rider["id"], code_hash(rider["id"], code)):
+        svc.record_auth_event(name, rider["user_id"] if rider else None, False, "BAD_CODE", ip)
+        raise _unauthorized(WRONG_CODE)
+    svc.record_auth_event(name, rider["user_id"], True, "CODE_OK", ip)
+    token, expires = make_token(rider["user_id"], rider_id=rider["id"])
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "expires_at": expires.astimezone(timezone.utc).isoformat(timespec="milliseconds"),
+        "must_change_password": False,
+        "user": _to_user(svc.get_user(rider["user_id"]), rider).public(),
+    }
+
+
+# ---------------------------------------------------------------- Firebase phone sign-in
+
+FIREBASE_REFUSED = "Sign-in could not be confirmed. Ask for a new code."
+NOT_A_RIDER = "This phone number is not registered with EMT. Ask your supervisor to add you."
+_firebase_failures: dict[str, list[float]] = {}  # ip -> monotonic times of recent refused Firebase sign-ins
+
+
+def reset_firebase_throttle() -> None:
+    _firebase_failures.clear()
+
+
+async def login_with_firebase(id_token: str, ip: str | None) -> dict:
+    """Signs a rider or crew member in as their vehicle, from the ID token Firebase gave their phone after it
+    checked the SMS code. Same answer shape as login(). Firebase proves the phone number; the riders table decides
+    who may sign in. Only the number and the outcome are logged, never the token."""
+    now, where = time.monotonic(), ip or "?"
+    for key in [k for k, times in _firebase_failures.items() if now - times[-1] >= config.FIREBASE_WINDOW_MIN * 60]:
+        del _firebase_failures[key]
+    recent = [t for t in _firebase_failures.get(where, []) if now - t < config.FIREBASE_WINDOW_MIN * 60]
+    if len(recent) >= config.FIREBASE_FAILS_PER_IP:
+        svc.record_auth_event("rider", None, False, "FIREBASE_THROTTLED", ip)
+        wait = max(1, int(config.FIREBASE_WINDOW_MIN * 60 - (now - recent[0])))
+        raise HTTPException(429, "Too many failed sign-ins. Try again later.", headers={"Retry-After": str(wait)})
+
+    def refuse(error: HTTPException, name: str, user_id: int | None, reason: str) -> HTTPException:
+        _firebase_failures[where] = recent + [now]
+        svc.record_auth_event(name, user_id, False, reason, ip)
+        return error
+
+    try:
+        claims = await asyncio.to_thread(firebase_auth.verify, id_token)
+    except firebase_auth.NotConfigured:
+        raise HTTPException(503, "Phone sign-in is not set up on this server yet") from None
+    if claims is None:
+        raise refuse(_unauthorized(FIREBASE_REFUSED), "rider", None, "FIREBASE_BAD_TOKEN")
+    try:
+        phone = svc.normalize_phone(claims["phone_number"])
+    except svc.BadRequest:
+        raise refuse(_unauthorized(FIREBASE_REFUSED), "rider", None, "FIREBASE_BAD_PHONE") from None
+    rider = svc.find_rider(phone)
+    if not rider or not rider["active"] or rider["user_id"] is None:
+        # The caller has proved the number is theirs, so saying it is not registered tells a stranger nothing.
+        name, reason = (f"rider:{rider['id']}", "FIREBASE_REFUSED") if rider else ("rider", "FIREBASE_UNKNOWN_PHONE")
+        raise refuse(HTTPException(403, NOT_A_RIDER), name, rider["user_id"] if rider else None, reason)
+    svc.record_auth_event(f"rider:{rider['id']}", rider["user_id"], True, "FIREBASE_OK", ip)
+    token, expires = make_token(rider["user_id"], rider_id=rider["id"])
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "expires_at": expires.astimezone(timezone.utc).isoformat(timespec="milliseconds"),
+        "must_change_password": False,
+        "user": _to_user(svc.get_user(rider["user_id"]), rider).public(),
+    }
+
+
 # ---------------------------------------------------------------- customer-app install registration
 
 _reg_failures: dict[str, list[float]] = {}  # ip -> monotonic times of recent wrong registration keys
@@ -317,7 +462,7 @@ async def register_install(registration_key: str, ip: str | None) -> dict:
 def refresh_token(user: User) -> dict:
     """A fresh token for a caller whose current one is still valid (an install keeps its long lifetime)."""
     hours = config.INSTALL_TOKEN_TTL_HOURS if user.role == Role.USER_APP else None
-    token, expires = make_token(user.id, hours)
+    token, expires = make_token(user.id, hours, user.rider_id)
     return {"access_token": token, "token_type": "bearer", "expires_at": expires.astimezone(timezone.utc).isoformat(timespec="milliseconds")}
 
 

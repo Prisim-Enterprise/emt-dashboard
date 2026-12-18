@@ -34,6 +34,7 @@ def _prepare_environment() -> None:
     os.environ.setdefault("EMT_DEV_APP_KEY", "demo-registration-key")
     os.environ["EMT_ESCALATION_INTERVAL_SEC"] = "0"
     os.environ.setdefault("EMT_SCRYPT_N", "16")
+    os.environ["EMT_FIREBASE_PROJECT_ID"] = "demo-firebase-project"  # the run signs its own Firebase-shaped token
 
 
 # ---------------------------------------------------------------- which routes a device role may call
@@ -66,7 +67,8 @@ def device_routes(role) -> list[tuple[str, str]]:
 
 OPEN_ROUTES = {
     "USER_APP": [("POST", "/api/app/register"), ("GET", "/api/health")],
-    "RESPONDER": [("POST", "/api/auth/login"), ("GET", "/api/health")],
+    "RESPONDER": [("POST", "/api/auth/login"), ("POST", "/api/auth/otp/request"), ("POST", "/api/auth/otp/verify"), ("POST", "/api/auth/firebase"),
+                  ("GET", "/api/health")],
     "HOSPITAL": [("POST", "/api/auth/login"), ("GET", "/api/health")],
 }
 
@@ -144,9 +146,10 @@ def run_script() -> Recording:
     _prepare_environment()
     from fastapi.testclient import TestClient
 
-    from app import auth, config
+    from app import auth, config, firebase_auth
     from app.main import app
     from app.realtime import hub
+    from tools import firebase_test_token
     from app.security import read_token
 
     rec = Recording()
@@ -258,6 +261,22 @@ def run_script() -> Recording:
     call("health", "anonymous", "GET", "/api/health")
     ok = c.post("/api/auth/login", json={"username": bike, "password": config.DEV_PASSWORD}, headers={})
     rec.calls["login"] = Call("login", "anonymous", "POST", "/api/auth/login", {"username": bike, "password": "<the account's password>"}, ok.status_code, ok.json())
+    call("", "admin", "POST", "/api/admin/riders", {"name": "Demo Rider", "phone": "9000000001", "responder_id": rid}, 201)
+    asked = call("otp_request", "anonymous", "POST", "/api/auth/otp/request", {"phone": "90000 00001"})
+    call("otp_verify", "anonymous", "POST", "/api/auth/otp/verify", {"phone": "90000 00001", "code": asked["dev_code"]})
+    # Firebase sign-in: Google signs the real tokens; here a throwaway key stands in for Google's.
+    fb_key = firebase_test_token.make_key()
+    firebase_auth.set_keys([firebase_test_token.jwk(fb_key, "contract-key")])
+    fb_token = firebase_test_token.id_token(fb_key, "contract-key", config.FIREBASE_PROJECT_ID, "+919000000001")
+    signed_in = c.post("/api/auth/firebase", json={"id_token": fb_token}, headers={})
+    assert signed_in.status_code == 200, signed_in.text
+    rec.calls["firebase_login"] = Call("firebase_login", "anonymous", "POST", "/api/auth/firebase", {"id_token": "<the Firebase ID token>"},
+                                       signed_in.status_code, signed_in.json())
+    call("push_token", bike, "POST", "/api/me/push-token", {"token": "<the Firebase Installation ID>"})
+    call("push_token_remove", bike, "POST", "/api/me/push-token/remove", {"token": "<the Firebase Installation ID>"})
+    raised = call("sos_raise", bike, "POST", f"/api/responders/{rid}/sos", {"lat": 12.9352, "lng": 77.6245, "accuracy_m": 9, "note": "Crowd turning hostile"}, 201)
+    call("sos_list", bike, "GET", f"/api/responders/{rid}/sos")
+    call("sos_cancel", bike, "POST", f"/api/responders/{rid}/sos/{raised['id']}/cancel")
     call("change_password_bad", bike, "POST", "/api/me/password", {"current_password": "wrong", "new_password": "a-new-long-password"}, expect=400)
 
     # --- the errors every app must handle, each produced by a real call
@@ -291,6 +310,28 @@ def run_script() -> Recording:
     blocked = c.post("/api/app/register", json={"registration_key": config.DEV_APP_KEY}, headers={}).json()
     c.post(f"/api/admin/installs/{blocked['install_id']}/block", headers={"Authorization": f"Bearer {tokens['admin']}"})
     call("err_403_blocked", "customer", "GET", "/api/cases", expect=403, token=blocked["access_token"])
+
+    # --- ambulance crew: a driver signs in by phone, starts a shift, does the vehicle check, goes on the board, ends the shift.
+    # AMB-06 is not used by the case above.
+    amb = next(r for r in call("", "admin", "GET", "/api/responders") if r["code"] == "AMB-06")
+    call("crew_add", "admin", "POST", "/api/admin/riders", {"name": "Demo Driver", "phone": "9000000006", "responder_id": amb["id"], "crew_role": "DRIVER"}, 201)
+    auth.reset_code_throttle()
+    asked = call("", "anonymous", "POST", "/api/auth/otp/request", {"phone": "90000 00006"})
+    tokens["crew"] = call("", "anonymous", "POST", "/api/auth/otp/verify", {"phone": "90000 00006", "code": asked["dev_code"]})["access_token"]
+    call("crew_me_off", "crew", "GET", "/api/crew/me")
+    call("crew_not_on_duty", "crew", "POST", f"/api/responders/{amb['id']}/status", {"status": "AVAILABLE"}, expect=409)
+    shift = call("crew_start", "crew", "POST", "/api/crew/shift/start", {"odometer_km": 48210}, 201)
+    tpl = call("crew_template", "crew", "GET", "/api/crew/checklist/template")
+    items = [{"key": i["key"], "status": "ok", "value": 80 if i["input"] == "percent" else None} for i in tpl["items"]]
+    call("crew_check_bad", "crew", "POST", "/api/crew/checklist", {"shift_id": shift["id"], "template_version": tpl["version"],
+         "items": [{**i, "value": 30} if i["key"] == "oxygen" else i for i in items]}, 201)
+    call("crew_not_ready", "crew", "POST", f"/api/responders/{amb['id']}/status", {"status": "AVAILABLE"}, expect=409)
+    checked = call("crew_check", "crew", "POST", "/api/crew/checklist", {"shift_id": shift["id"], "template_version": tpl["version"],
+                   "items": [{**i, "status": "notOk", "note": "Not cooling"} if i["key"] == "ac" else i for i in items]}, 201)
+    call("crew_available", "crew", "POST", f"/api/responders/{amb['id']}/status", {"status": "AVAILABLE"})
+    call("crew_shifts", "asha", "GET", "/api/crew/shifts?open_only=true")
+    call("crew_checklist", "asha", "GET", f"/api/crew/checklists/{checked['id']}")
+    call("crew_end", "crew", "POST", "/api/crew/shift/end", {"odometer_km": 48262})
 
     for name, sock in sockets.items():
         rec.ws[name] = sock.sent
@@ -388,6 +429,21 @@ def render(rec: Recording) -> str:
     x20 = _example(rec, "err_429_register", "429: too many wrong registration keys")
     x21 = _block(_msg(rec, "customer", "case", need="bike"))
     x22 = _ep(rec, "POST", "/api/auth/login", "Sign in. The token lasts 12 hours. After 5 wrong passwords in a row the account is locked for 5 minutes (`429` with `Retry-After`). A deactivated account gets the same `401` as a wrong password.", "login")
+    x61 = _ep(rec, "POST", "/api/auth/otp/request", "Ask for a rider's one-time code by SMS. The answer is the same for a number that is not registered. A code lasts 5 minutes and 5 wrong tries; a new one replaces it. At most one per 30 seconds and 5 per hour for one number (`429` with `Retry-After`). `400`: not a mobile number. `503`: no SMS service is set up, so use the bike code and password. `dev_code` exists only on a development server without SMS.", "otp_request")
+    x62 = _ep(rec, "POST", "/api/auth/otp/verify", "Sign in with that code. The answer has the same shape as `login`: the rider acts as their bike (`actor`, `responder_id`), and `user.rider` says who it is. Ambulance crew sign in the same way and act as their ambulance (section 3.4). `401`: wrong or expired code. The token stops working (`401`) as soon as an admin deactivates the rider or moves them to another vehicle.", "otp_verify")
+    x68 = _ep(rec, "POST", "/api/auth/firebase", "Sign in with a Firebase phone sign-in. The app signs in by phone through Firebase Authentication (Firebase sends the SMS and checks the code), asks Firebase for the ID token (`getIdToken`) and sends it here. The answer has the same shape as `otp/verify`. The server checks that the token was signed by Google for EMT's Firebase project, is unexpired, comes from a phone sign-in, and that the code was entered at most 30 days ago; the phone number is read from the token, never from the request. While the dashboard token (12 hours) can still be refreshed, use `POST /api/auth/refresh`; after that, send a fresh ID token here again, so the crew gets a new SMS about once in 30 days. `401`: the token is not acceptable or the sign-in is older than 30 days: sign out of Firebase and ask for a new code. `403`: the number is not an active rider or crew member with a vehicle login. `429` with `Retry-After`: 20 refused sign-ins from one address in 10 minutes. `503`: the server has no Firebase project set (`EMT_FIREBASE_PROJECT_ID`).", "firebase_login")
+    x63 = _ep(rec, "POST", "/api/me/push-token", "Ask for a push message on this phone when your vehicle is offered a case, so a closed app can be woken. `token` is the Firebase Installation ID of the app (`onRegistered`), not the older registration token. Call it after each sign-in and whenever Firebase changes it. The message says only that there is an emergency and its priority (`data`: `type` `offer`, `case_id`); read the case from the API. Android channel `emergency_push`, sound `offer_alarm`, tag `offer`. `enabled` is `false` while the server has no Firebase project.", "push_token")
+    x64 = _ep(rec, "POST", "/api/me/push-token/remove", "No more push messages to this phone. Call it before signing out.", "push_token_remove")
+    x65 = _ep(rec, "POST", "/api/responders/{responder_id}/sos", "The rider or crew is in danger. Dispatch gets a critical `RESPONDER_SOS` alert at once, with the vehicle, the rider, the case it is on and the position. Send `lat`/`lng` (and `accuracy_m`) when the phone has a fix; leave both out when it has none and the vehicle's last known position is used: an SOS is never refused for its position. `note` is optional (300 characters). One open SOS per vehicle: pressing again answers `200` with the same SOS and only updates its position. `status` is `SENT`, then `ACKNOWLEDGED` (the control room has seen it: `acknowledged_by`, `acknowledged_at`), then `RESOLVED` (`resolved_by`, `resolution`). EMT's own vehicles only: a partner ambulance (`operator` `PARTNER`) gets `403` and nothing is recorded; its crew calls the control room. Each change also arrives on the live feed as an `sos` message (section 2.5). `GET /api/meta` gives `control_room_phone` (or `null`) for a \"Call control room\" button.", "sos_raise")
+    x66 = _ep(rec, "GET", "/api/responders/{responder_id}/sos", "This vehicle's SOS history, newest first (50 at most).", "sos_list")
+    x67 = _ep(rec, "POST", "/api/responders/{responder_id}/sos/{sos_id}/cancel", "The crew is safe after all, or pressed SOS by mistake: closes the SOS and its alert (`resolution` \"Cancelled by the crew\").", "sos_cancel")
+    x70 = _ep(rec, "GET", "/api/crew/me", "Who is signed in (`crew`: name and `crew_role`), their ambulance (`vehicle`) and their open shift (`shift`, `null` off duty).", "crew_me_off")
+    x71 = _ep(rec, "POST", "/api/crew/shift/start", "Go on duty in your ambulance, with the odometer reading if the app has it. Pressing it again answers `200` with the same open shift. A crew member moved to another ambulance since gets a new shift there; the old one ends.", "crew_start")
+    x72 = _ep(rec, "GET", "/api/crew/checklist/template", "The vehicle check for this ambulance: each item's `key`, `label`, `group`, whether it is `required`, its `input` (`check`, `percent`, `number`) and `min_acceptable`. An ALS ambulance also checks its ventilator. `version` goes up when the list changes.", "crew_template")
+    x73 = _ep(rec, "POST", "/api/crew/checklist", "Send the answers (`status` `ok`, `notOk` or `notApplicable`; `value` for levels; `note`). Every required item needs an answer (`400` names the missing ones); an old `template_version` is `409 VERSION_CONFLICT`. The server decides `readiness`: a required item not OK or under its minimum makes it `NOT_READY`, an optional item not OK `READY_WITH_WARNINGS`; `problems` lists the items. A `NOT_READY` check takes an available ambulance off the board. Repeat the check after fixing something.", "crew_check_bad", "crew_check")
+    x74 = _ep(rec, "POST", "/api/responders/{responder_id}/status", "For crew signed in by phone, `AVAILABLE` needs an open shift and a latest check that is not `NOT_READY`:", "crew_not_on_duty", "crew_not_ready", "crew_available")
+    x75 = _ep(rec, "POST", "/api/crew/shift/end", "Go off duty. When nobody of the ambulance's crew is left on duty it goes `OFFLINE`. Refused during a trip (`409 ON_TRIP`): finish the trip first.", "crew_end")
+    x76 = _ep(rec, "GET", "/api/crew/shifts", "For the dashboard (dispatch, operations, auditors), not the app: shifts newest first, each with its latest check (`?open_only=true`, `?responder_id=`). `GET /api/crew/checklists/{checklist_id}` gives one check's answers.", "crew_shifts", "crew_checklist")
     x23 = _ep(rec, "POST", "/api/auth/refresh", "Swap a still-valid token for a fresh one, for example every few hours or at the start of each shift. After it expires, sign in again with the password.")
     x24 = _ep(rec, "GET", "/api/me", "Who this token is. For a responder `responder_id` is the vehicle you act for.", "me_responder")
     x25 = _ep(rec, "POST", "/api/me/password", "Change your own password (required after the first sign-in or an admin reset). Minimum 12 characters, different from the current one. A wrong current password counts towards the lockout.", "change_password_bad")
@@ -600,10 +656,19 @@ ambulance app's endpoints and what differs. A responder account is bound to **on
 
 ### 2.1 Signing in and refreshing the token
 
-The dashboard admin creates one account per vehicle (the username is the vehicle code, for example `{f['bike']}`) with a temporary password. The first sign-in
-must change that password (`POST /api/me/password`); until then every other call returns `403` with the header `X-Must-Change-Password: 1`.
+Apps cannot sign up. The dashboard team creates one login per vehicle on **Admin > Fleet > Create login** (the username is the vehicle code, for example
+`{f['bike']}`) and gives the username and password to the crew. A vehicle login keeps that password, also after an admin resets it (the old one stops
+working at once). Only a person's account is forced to change a temporary password: then every other call returns `403` with the header
+`X-Must-Change-Password: 1` until `POST /api/me/password` succeeds; an app should still handle that answer.
 
 {x22}
+A **rider** can sign in with their phone number instead, once the admin has added them on **Admin > Riders** and put them on a bike:
+
+{x61}
+{x62}
+Or with a **Firebase phone sign-in**, where Firebase sends the SMS instead of this server:
+
+{x68}
 {x23}
 ### 2.2 Order of calls through a case
 
@@ -617,8 +682,16 @@ must change that password (`POST /api/me/password`); until then every other call
 
 ### 2.3 Endpoints the rider app may call
 
+Not for bike riders: `GET /api/crew/me`, `POST /api/crew/shift/start`, `POST /api/crew/shift/end`, `GET /api/crew/checklist/template` and
+`POST /api/crew/checklist` are for ambulance crew (section 3.4). A bike rider calling them gets `409` with `code` `NOT_CREW`.
+
 {x24}
 {x25}
+{x63}
+{x64}
+{x65}
+{x66}
+{x67}
 {x26}
 {x27}
 {x28}
@@ -658,6 +731,7 @@ A chat message from dispatch:
 {x50}
 Fields: `type`; for `case` the `case` object (the same record `GET /api/cases/{{id}}` returns; `status`, `bike_id`, `ambulance_id`, `hospital_id`, `lat`/`lng`, `events` and so on); for `chat`: `case_id`, `message` (`id`, `kind` `TEXT` or `CALL`, `sender_actor`, `sender_name`, `sender_role`, `text`, `at`) and the ids `bike_id`, `ambulance_id`, `hospital_id` the server used to route it.
 A case a dispatcher takes away from you (a timeout, a reassignment) simply stops arriving; confirm with `GET /api/cases`.
+An `sos` message (`sos`: the same object `POST .../sos` returns) arrives whenever your vehicle's SOS is raised, acknowledged by the control room or resolved.
 Close codes: **4401** (token missing, bad or expired), **4403** (not allowed: a temporary password has not been changed). Nothing is replayed after a reconnect: call `GET /api/cases` when the feed reopens.
 
 ### 2.6 What the rider app can never see
@@ -677,13 +751,22 @@ same locations as section 0. The endpoints it may call are exactly the rider app
 | Endpoint | Used for |
 |---|---|
 | `POST /api/auth/login` | Sign in (section 2.1) |
+| `POST /api/auth/otp/request`, `POST /api/auth/otp/verify` | Sign-in by phone code: a DRIVER or PARAMEDIC an admin put on this ambulance (section 3.4) |
+| `POST /api/auth/firebase` | The same sign-in when Firebase sends the SMS and checks the code (section 2.1) |
 | `POST /api/auth/refresh` | Refresh the token |
+| `POST /api/me/push-token`, `POST /api/me/push-token/remove` | Push messages about offers on this phone |
 | `GET /api/me` | Who this token is; `responder_id` is the ambulance |
 | `POST /api/me/password` | Change the password |
-| `GET /api/meta` | Status names and the lifecycle |
+| `GET /api/meta` | Status names, the lifecycle and `control_room_phone` |
 | `GET /api/health` | Is the API up |
 | `POST /api/responders/{{responder_id}}/location` | Position, every 5 s while en route |
-| `POST /api/responders/{{responder_id}}/status` | Go on or off shift |
+| `POST /api/responders/{{responder_id}}/status` | On or off the board; crew signed in by phone only during their shift and after a passed vehicle check |
+| `GET /api/crew/me` | The crew member, their ambulance and their open shift (section 3.4) |
+| `POST /api/crew/shift/start`, `POST /api/crew/shift/end` | Start and end the shift (section 3.4) |
+| `GET /api/crew/checklist/template`, `POST /api/crew/checklist` | The vehicle check (section 3.4) |
+| `POST /api/responders/{{responder_id}}/sos` | The crew is in danger: alerts dispatch at once |
+| `GET /api/responders/{{responder_id}}/sos` | Its SOS history and whether each was acknowledged |
+| `POST /api/responders/{{responder_id}}/sos/{{sos_id}}/cancel` | The crew is safe: closes its SOS |
 | `GET /api/responders` | Its own record only |
 | `GET /api/hospitals` | Destination hospital, beds and specialties (read only) |
 | `GET /api/cases` | The case it is on |
@@ -699,7 +782,7 @@ same locations as section 0. The endpoints it may call are exactly the rider app
 
 ### 3.1 Order of calls through a case
 
-1. **Start of shift:** as 2.2 step 1.
+1. **Start of shift:** as 2.2 step 1. A crew member signed in by phone first starts the shift and does the vehicle check (section 3.4).
 2. **Offered a case:** a `case` message with `status` `AMBULANCE_ASSIGNED` and `ambulance_id` equal to your `responder_id` (the case carries `hospital_id` and the hospital's name: that is where you are going):
 
 {x51}
@@ -718,6 +801,23 @@ Exactly those in 2.4. An ambulance may make only the moves in the `ambulance` ro
 ### 3.3 What the ambulance app can never see
 
 Exactly what 2.6 lists, for the case it is on. Its live feed carries the case from the moment it is assigned.
+
+### 3.4 Crew shifts and the vehicle check
+
+An admin adds each crew member on **Admin > Riders** with `crew_role` `DRIVER` or `PARAMEDIC` and puts them on an ambulance (`responder_id`); the ambulance
+needs an app login (**Fleet > Create login**). They sign in with their phone (`POST /api/auth/otp/request`, then `/verify`, or `POST /api/auth/firebase`, as in 2.1) and act as the
+ambulance. The driver and the paramedic of one ambulance each have their own shift. A sign-in with the ambulance's password is not a person: it has
+no shift and is not held by these rules (the simulator signs in that way). Errors here are `409` with a `code`: `NOT_CREW` (a bike rider, a password
+sign-in, or a crew member an admin moved since), `SHIFT_CLOSED`, `CHECKLIST_INCOMPLETE`, `VEHICLE_NOT_READY`, `VERSION_CONFLICT`, `ON_TRIP`.
+Staff see the shifts live: a `crew_shift` message on the dashboard's feed (not sent to devices).
+
+{x70}
+{x71}
+{x72}
+{x73}
+{x74}
+{x75}
+{x76}
 
 ---
 

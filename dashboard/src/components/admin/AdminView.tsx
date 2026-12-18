@@ -5,6 +5,7 @@ import { FleetPage } from "./FleetPage";
 import { HierarchyPage } from "./HierarchyPage";
 import { HospitalsPage } from "./HospitalsPage";
 import { InstallsPage } from "./InstallsPage";
+import { RidersPage } from "./RidersPage";
 import { RulesPage } from "./RulesPage";
 import { UsersPage } from "./UsersPage";
 
@@ -15,6 +16,7 @@ const PAGES: AdminPage[] = [
   { key: "hierarchy", label: "Hierarchy", permission: "master.manage" },
   { key: "hospitals", label: "Hospitals and doctors", permission: "master.manage" },
   { key: "fleet", label: "Fleet", permission: "master.manage" },
+  { key: "riders", label: "Riders", permission: "users.manage" },
   { key: "rules", label: "Rules and alerts", permission: "rules.manage" },
   { key: "users", label: "Users", permission: "users.manage" },
   { key: "installs", label: "App installs", permission: "installs.manage" },
@@ -36,7 +38,8 @@ export function AdminView({ user, page, refresh }: { user: Me; page: string; ref
       <div className="admin-body">
         {current.key === "hierarchy" && <HierarchyPage refresh={refresh} />}
         {current.key === "hospitals" && <HospitalsPage refresh={refresh} />}
-        {current.key === "fleet" && <FleetPage refresh={refresh} />}
+        {current.key === "fleet" && <FleetPage me={user} refresh={refresh} />}
+        {current.key === "riders" && <RidersPage refresh={refresh} />}
         {current.key === "rules" && <RulesPage refresh={refresh} />}
         {current.key === "installs" && <InstallsPage refresh={refresh} />}
         {current.key === "users" && <UsersPage me={user} refresh={refresh} />}

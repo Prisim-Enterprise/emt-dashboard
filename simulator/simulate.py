@@ -150,7 +150,7 @@ class Device:
 
 class Sim:
     def __init__(self, base: str, every: float, speed: float, auto: bool, ignore_rate: float = IGNORE_RATE, dup_rate: float = DUP_RATE,
-                 hospital_decline_rate: float = HOSPITAL_DECLINE_RATE):
+                 hospital_decline_rate: float = HOSPITAL_DECLINE_RATE, skip: tuple[str, ...] = ()):
         password = os.environ.get("EMT_DEV_PASSWORD", "change-me-dev")
         self.http = httpx.Client(base_url=base, timeout=10)
         self.every, self.speed, self.auto = every, speed, auto
@@ -173,6 +173,8 @@ class Sim:
         hospital_ids = [h["id"] for h in self.dispatch.get("/api/hospitals")]
         self.devices: list[Device] = []
         for r in fleet:
+            if r["code"] in skip:  # a real app plays this one
+                continue
             s = Session(self.http, r["code"], password)
             me = s.get("/api/responders")[0]  # a responder device sees only its own record
             self.devices.append(Device(s, me["id"], me["code"], me["type"], me["lat"], me["lng"]))
@@ -372,6 +374,8 @@ def main():
     p.add_argument("--api", default="http://127.0.0.1:8000")
     p.add_argument("--every", type=float, default=25, help="average seconds between new SOS calls")
     p.add_argument("--speed", type=float, default=1, help="time multiplier")
+    p.add_argument("--skip", default="", metavar="CODES",
+                   help="bikes or ambulances that a real app plays, for example AMB-01,B-JAY-2")
     p.add_argument("--auto-dispatch", action="store_true", help="also play the dispatcher")
     p.add_argument("--ignore-rate", type=float, default=IGNORE_RATE,
                    help="share of assignments a responder never answers, to exercise the accept timeout (default 0.1)")
@@ -382,7 +386,8 @@ def main():
     a = p.parse_args()
     try:
         sim = Sim(a.api, a.every, a.speed, a.auto_dispatch, min(max(a.ignore_rate, 0.0), 1.0), min(max(a.dup_rate, 0.0), 1.0),
-                  min(max(a.hospital_decline_rate, 0.0), 1.0))
+                  min(max(a.hospital_decline_rate, 0.0), 1.0),
+                  tuple(c.strip() for c in a.skip.split(",") if c.strip()))
     except LoginError as e:
         sys.exit(f"Could not sign in ({e}).\nIs the API running with EMT_ENV=dev, and is EMT_DEV_PASSWORD the same in both?")
     except httpx.ConnectError:

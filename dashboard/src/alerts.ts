@@ -5,13 +5,18 @@ export const ALERT_LABEL: Record<string, string> = {
   NEW_CRITICAL_SOS: "New critical SOS",
   ACCEPT_TIMEOUT: "Responder did not accept in time",
   NO_RESPONDER_AVAILABLE: "No responder available",
+  AMBULANCE_NEEDED: "Bike needs an ambulance",
   SLA_ASSIGN_BREACH: "SLA: not assigned in time",
   SLA_ON_SCENE_BREACH: "SLA: not on scene in time",
   POSSIBLE_DUPLICATE: "Possible duplicate SOS",
   HOSPITAL_DECLINED: "Hospital declined the pre-alert",
   SOS_RATE_EXCEEDED: "Too many SOS from one app install",
   HOSPITAL_NO_RESPONSE: "Hospital has not answered the pre-alert",
+  RESPONDER_SOS: "Rider / crew SOS: in danger",
 };
+
+/** Alerts that also sound the alarm: a person must act on them right away. */
+export const ALARM_TYPES = new Set(["NEW_CRITICAL_SOS", "AMBULANCE_NEEDED", "RESPONDER_SOS"]);
 
 const SEVERITY_RANK = { CRITICAL: 0, WARNING: 1, INFO: 2 } as const;
 
