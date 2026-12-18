@@ -129,7 +129,13 @@ CREATE TABLE IF NOT EXISTS cases (
     patient_allergies TEXT,
     patient_phone TEXT,                         -- only when different from the caller's
     emergency_type TEXT,                        -- what the caller reported, from emergency.EmergencyType (health data)
-    auto_priority TEXT                          -- the priority the rules suggested at creation (NULL: no type, left for triage)
+    auto_priority TEXT,                         -- the priority the rules suggested at creation (NULL: no type, left for triage)
+    -- The doctor's decision after calling the caller: which vehicle goes. Dispatch then assigns that vehicle.
+    doctor_decision TEXT CHECK (doctor_decision IN ('BIKE', 'AMBULANCE')),
+    doctor_decision_by TEXT,
+    doctor_decision_at TEXT,
+    doctor_decision_note TEXT,                  -- the doctor's own words for dispatch and the crew (health data)
+    doctor_forwarded_at TEXT                    -- no decision in time: when the case was handed to dispatch to decide
 );
 -- Vitals readings from the responder on the case (health data). Every measurement is optional; taken_at is when it was measured.
 CREATE TABLE IF NOT EXISTS case_vitals (
@@ -691,7 +697,7 @@ def lock_conn():
 
 # Bump when SCHEMA / AUTH_SCHEMA / migrate() change. A PostgreSQL database that already carries this version skips the DDL at
 # start-up (a serverless function cold-starts often, and 60 CREATE statements per start is wasted work and a race).
-SCHEMA_VERSION = "4"  # 3: case_body_marks; 4: customer app (profile, records, bookings, inbox)
+SCHEMA_VERSION = "5"  # 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case
 _PG_LOCK = 7_243_001  # advisory-lock key that serialises schema creation between instances starting at the same time
 
 
@@ -887,6 +893,10 @@ def migrate(c: sqlite3.Connection) -> None:
         # The caller's live position from the customer app, until someone is on scene.
         for col, decl in (("caller_lat", "DOUBLE PRECISION"), ("caller_lng", "DOUBLE PRECISION"), ("caller_accuracy_m", "DOUBLE PRECISION"), ("caller_located_at", "TEXT")):
             _add_column(c, "cases", col, decl)
+        # The doctor's decision (bike or ambulance) and the hand-over to dispatch when none came in time.
+        for col, decl in (("doctor_decision", "TEXT CHECK (doctor_decision IN ('BIKE', 'AMBULANCE'))"), ("doctor_decision_by", "TEXT"),
+                          ("doctor_decision_at", "TEXT"), ("doctor_decision_note", "TEXT"), ("doctor_forwarded_at", "TEXT")):
+            _add_column(c, "cases", col, decl)
         c.execute("UPDATE cases SET created_by = (SELECT e.actor FROM case_events e WHERE e.case_id = cases.id ORDER BY e.id LIMIT 1) WHERE created_by IS NULL")
         _add_column(c, "case_events", "kind", "TEXT")
         _add_column(c, "case_events", "ref_case_id", "INTEGER REFERENCES cases(id)")
@@ -924,6 +934,8 @@ ALERT_DEFAULTS = {
     "HOSPITAL_DECLINED": ["DISPATCH"],
     "HOSPITAL_NO_RESPONSE": ["DISPATCH"],
     "SOS_RATE_EXCEEDED": ["DISPATCH"],  # one app install sent more SOS in an hour than the rule allows (placeholder)
+    "DOCTOR_DECISION_NEEDED": ["DOCTOR"],  # a new case is waiting for the doctor's call and decision
+    "DOCTOR_NO_RESPONSE": ["DISPATCH"],    # no decision in time: the case is now dispatch's to decide
 }
 # Escalation placeholders: an alert nobody acknowledges within this many minutes is also sent to these roles.
 ESCALATE_AFTER_MIN = 2
@@ -944,6 +956,7 @@ def seed_rules(c: sqlite3.Connection) -> None:
         c.execute("INSERT INTO priority_rules (emergency_type, priority) VALUES (?, ?) ON CONFLICT DO NOTHING", (etype, priority))
     for key, value in (
         ("accept_timeout_sec", config.ACCEPT_TIMEOUT_SEC),
+        ("doctor_decision_timeout_sec", config.DOCTOR_DECISION_TIMEOUT_SEC),  # 0 = no doctor step (placeholder: 60 s)
         ("min_bikes_per_area", config.MIN_BIKES_PER_AREA),
         ("auto_reassign", 1),  # after an accept timeout, offer the case to the next nearest responder
         ("duplicate_radius_m", 200),   # a new case within this distance of an open case may be the same incident...

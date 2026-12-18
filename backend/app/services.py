@@ -211,11 +211,23 @@ def _sla(case: dict, events: list[dict], rules: dict) -> dict:
     }
 
 
+def _doctor_wait_until(case: dict, settings: dict) -> str | None:
+    """Until when a new case is the doctor's to decide; after that it is dispatch's. None: it is not waiting for the doctor
+    (the doctor decided, it was forwarded, someone already triaged it, or the doctor step is switched off)."""
+    if case["status"] != S.NEW.value or case.get("doctor_decision") or case.get("doctor_forwarded_at"):
+        return None
+    timeout = float(settings.get("doctor_decision_timeout_sec", config.DOCTOR_DECISION_TIMEOUT_SEC))
+    if timeout <= 0:
+        return None
+    return (parse_iso(case["created_at"]) + timedelta(seconds=timeout)).isoformat(timespec="milliseconds")
+
+
 def _decorate(case: dict, events: list[dict], include_events: bool, rules: dict | None = None) -> dict:
     status = Status(case["status"])
     case["bucket"] = bucket_of(status)
     case["is_active"] = status not in TERMINAL
     case["needs_dispatcher"] = status in NEEDS_DISPATCHER
+    case["doctor_wait_until"] = _doctor_wait_until(case, (rules or load_rules())["dispatch"])
     case["sla"] = _sla(case, events, rules or load_rules())
     if include_events:
         case["events"] = events
@@ -577,14 +589,33 @@ def responders_on_case(case: dict) -> set[int]:
     return {rid for rid in (case.get("bike_id"), case.get("ambulance_id")) if rid and get_responder(rid)["current_case_id"] == case["id"]}
 
 
-def triage(case_id: int, priority: Priority, actor: str, note: str | None = None) -> dict:
+DECISION_VEHICLES = {"BIKE": "a bike", "AMBULANCE": "an ambulance"}
+
+
+def _doctor_wait_left(case: dict) -> int:
+    """Seconds a new case still belongs to the doctor (0: dispatch may act)."""
+    until = case.get("doctor_wait_until")
+    if not until:
+        return 0
+    left = (parse_iso(until) - parse_iso(now_iso())).total_seconds()
+    return max(0, int(left + 0.999))
+
+
+def triage(case_id: int, priority: Priority, actor: str, note: str | None = None, *, by_doctor: bool = False) -> dict:
     with _tx():
         case = get_case(case_id, include_events=False)
+        forwarded = {}
+        if case["status"] == S.NEW.value and not by_doctor:
+            left = _doctor_wait_left(case)
+            if left:
+                raise BadRequest(f"This case is with the doctor. It comes to dispatch in {left} s if no decision is made")
+            if case.get("doctor_wait_until"):  # the time is up and the escalation pass has not marked it yet
+                forwarded = {"doctor_forwarded_at": now_iso()}
         auto = case.get("auto_priority")  # what the rules suggested, if anything; the dispatcher's choice is recorded against it
         kind = None if not auto else ("PRIORITY_CONFIRMED" if priority.value == auto else "PRIORITY_OVERRIDE")
         if case["status"] == S.NEW.value:
             default = f"Priority {priority.value}" + ("" if not auto else f" (confirms auto {auto})" if kind == "PRIORITY_CONFIRMED" else f" (changed from auto {auto})")
-            _move(case, S.TRIAGED, actor, note or default, priority=priority.value, event_kind=kind)
+            _move(case, S.TRIAGED, actor, note or default, priority=priority.value, event_kind=kind, **forwarded)
         elif case["is_active"]:  # re-prioritise without changing status
             suffix = f" (auto was {auto})" if auto and kind == "PRIORITY_OVERRIDE" else ""
             conn().execute("UPDATE cases SET priority = ?, updated_at = ? WHERE id = ?", (priority.value, now_iso(), case_id))
@@ -592,6 +623,41 @@ def triage(case_id: int, priority: Priority, actor: str, note: str | None = None
         else:
             raise BadRequest("Case is closed")
     return get_case(case_id)
+
+
+def doctor_decide(case_id: int, vehicle: str, priority: Priority, actor: str, note: str | None = None) -> dict:
+    """The doctor's decision after calling the caller: the priority, and whether a bike or an ambulance goes. Dispatch then
+    assigns that vehicle. Possible until a responder is assigned, so the doctor can also change it (no bike free, new
+    information). The doctor's note is health data: it is kept on the case, never in the timeline."""
+    if vehicle not in DECISION_VEHICLES:
+        raise BadRequest("vehicle must be BIKE or AMBULANCE")
+    with _tx():
+        case = get_case(case_id, include_events=False)
+        if case["status"] not in (S.NEW.value, S.TRIAGED.value):
+            raise BadRequest("The decision can only be made before a responder is assigned" if case["is_active"] else "Case is closed")
+        ts = now_iso()
+        conn().execute(
+            "UPDATE cases SET doctor_decision = ?, doctor_decision_by = ?, doctor_decision_at = ?, doctor_decision_note = ?, updated_at = ? WHERE id = ?",
+            (vehicle, actor, ts, (note or "").strip() or None, ts, case_id),
+        )
+        if case["status"] == S.NEW.value or case["priority"] != priority.value:
+            triage(case_id, priority, actor, by_doctor=True)
+        changed = " (changed)" if case.get("doctor_decision") and case["doctor_decision"] != vehicle else ""
+        _event(case_id, S.TRIAGED.value, S.TRIAGED.value, actor, f"Doctor's decision: send {DECISION_VEHICLES[vehicle]}{changed}", now_iso(), "DOCTOR_DECISION")
+    return get_case(case_id)
+
+
+def forward_to_dispatch(case_id: int, at: str, actor: str) -> bool:
+    """No doctor's decision in time: the case becomes dispatch's to triage and assign. True if this call did it."""
+    with _tx():
+        case = get_case(case_id, include_events=False)
+        until = case.get("doctor_wait_until")
+        if not until or parse_iso(at) < parse_iso(until):
+            return False  # decided, triaged or forwarded meanwhile
+        conn().execute("UPDATE cases SET doctor_forwarded_at = ?, updated_at = ? WHERE id = ?", (at, at, case_id))
+        waited = (parse_iso(until) - parse_iso(case["created_at"])).total_seconds()
+        _event(case_id, S.NEW.value, S.NEW.value, actor, f"No doctor's decision in {waited:g} s: forwarded to dispatch", at, "DOCTOR_TIMEOUT")
+    return True
 
 
 def _pick_responder(case_id: int, responder_type: str, responder_id: int | None) -> dict:
@@ -616,6 +682,8 @@ def assign_bike(case_id: int, responder_id: int | None, actor: str, note: str | 
         case = get_case(case_id, include_events=False)
         if case["status"] == S.NEW.value:
             raise BadRequest("Set a priority (triage) before assigning")
+        if case["status"] == S.TRIAGED.value and case.get("doctor_decision") == "AMBULANCE":
+            raise BadRequest("The doctor decided an ambulance for this case")
         bike = _pick_responder(case_id, "BIKE", responder_id)
         _move(case, S.BIKE_ASSIGNED, actor, note or f"Assigned {bike['code']}", bike_id=bike["id"])
         conn().execute("UPDATE responders SET status = 'BUSY', current_case_id = ? WHERE id = ?", (case_id, bike["id"]))
@@ -626,6 +694,8 @@ def assign_bike(case_id: int, responder_id: int | None, actor: str, note: str | 
 def request_ambulance(case_id: int, actor: str, note: str | None = None) -> dict:
     with _tx():
         case = get_case(case_id, include_events=False)
+        if case["status"] == S.TRIAGED.value and case.get("doctor_decision") == "BIKE":
+            raise BadRequest("The doctor decided a bike for this case")
         _move(case, S.AMBULANCE_REQUESTED, actor, note or "Ambulance needed")
     return get_case(case_id)
 
@@ -634,7 +704,7 @@ def assign_ambulance(case_id: int, responder_id: int | None, hospital_id: int | 
     refused = None
     with _tx():
         case = get_case(case_id, include_events=False)
-        if case["status"] == S.TRIAGED.value:  # critical: straight to ambulance
+        if case["status"] == S.TRIAGED.value:  # straight to an ambulance: the doctor's decision, or dispatch's own without one
             request_ambulance(case_id, actor, "Direct ambulance dispatch")
             case = get_case(case_id, include_events=False)
         try:

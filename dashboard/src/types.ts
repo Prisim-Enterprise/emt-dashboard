@@ -85,6 +85,16 @@ export interface Case {
   /** What the caller reported (health data: null for roles without clinical view) and the priority the rules suggested from it. */
   emergency_type?: string | null;
   auto_priority?: Priority | null;
+  /** The doctor's call after speaking to the caller: which vehicle dispatch must send. Null until decided. */
+  doctor_decision?: "BIKE" | "AMBULANCE" | null;
+  doctor_decision_by?: string | null;
+  doctor_decision_at?: string | null;
+  /** Health data: null for roles without clinical view. */
+  doctor_decision_note?: string | null;
+  /** Set when no doctor decided in time and the case went to dispatch. */
+  doctor_forwarded_at?: string | null;
+  /** While a new case is the doctor's to decide: when it goes to dispatch. Null otherwise. */
+  doctor_wait_until?: string | null;
   source: "APP" | "CALL";
   caller_name: string | null;
   caller_phone: string | null;
@@ -308,6 +318,8 @@ export interface Rules {
     duplicate_radius_m: number; duplicate_window_min: number;
     hospital_response_timeout_min: number; bed_stale_min: number;
     max_open_sos_per_install: number; max_sos_per_hour_per_install: number;
+    /** Seconds a new case waits for the doctor before it goes to dispatch. 0 = no doctor step. */
+    doctor_decision_timeout_sec: number;
   };
   /** Suggested priority per emergency type code. */
   priority: Record<string, Priority>;

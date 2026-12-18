@@ -66,6 +66,9 @@ export function CaseQueue({ cases, areas, selectedId, onSelect, now, actionable,
                   return <span className={`alert-badge ${crit ? "crit" : ""}`} title={open.map((a) => a.message).join("\n")}>⚠ {open.length}</span>;
                 })()}
                 {!!unreadByCase?.get(c.id) && <span className="chat-badge" title="Unread chat messages">💬 {unreadByCase.get(c.id)}</span>}
+                {c.status === "NEW" && !!c.doctor_wait_until && Date.parse(c.doctor_wait_until) > now && <span className="dup-badge" title="Waiting for the doctor to call the caller and decide">With doctor</span>}
+                {c.status === "NEW" && !!c.doctor_forwarded_at && <span className="dup-badge" title="No doctor decided in time. Dispatch decides">Doctor did not respond</span>}
+                {c.status === "TRIAGED" && !!c.doctor_decision && <span className="dup-badge" title="The doctor's decision">Doctor: {c.doctor_decision === "BIKE" ? "bike" : "ambulance"}</span>}
                 {needsGuidance(c) && <span className="dup-badge" title="No doctor has given guidance on this case yet">No guidance</span>}
                 {!!c.duplicate_suggestions && <span className="dup-badge" title="Another open case is close by and recent. Open this case to compare.">Possible duplicate</span>}
                 <span className={`timer ${breached ? "bad" : ""}`} title="Time since SOS">

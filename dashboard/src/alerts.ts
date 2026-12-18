@@ -11,6 +11,8 @@ export const ALERT_LABEL: Record<string, string> = {
   HOSPITAL_DECLINED: "Hospital declined the pre-alert",
   SOS_RATE_EXCEEDED: "Too many SOS from one app install",
   HOSPITAL_NO_RESPONSE: "Hospital has not answered the pre-alert",
+  DOCTOR_DECISION_NEEDED: "New case: call the caller and decide",
+  DOCTOR_NO_RESPONSE: "Doctor did not respond: dispatch decides",
 };
 
 const SEVERITY_RANK = { CRITICAL: 0, WARNING: 1, INFO: 2 } as const;

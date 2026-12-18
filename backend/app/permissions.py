@@ -59,6 +59,8 @@ ALL = "*"  # ADMIN holds every permission
 #   patient.edit          POST /cases/{id}/patient; the user app only for a case it raised, a responder only for the case it is on
 #   vitals.record         POST /cases/{id}/vitals; only the responder assigned to the case
 #   guidance.give         POST /cases/{id}/guidance (a doctor's medical guidance)
+#   cases.decide          POST /cases/{id}/doctor-decision: the doctor's priority and vehicle (bike or ambulance) for a case
+#                         nobody is assigned to yet; dispatch then assigns that vehicle
 #   chat.view             GET /cases/{id}/chat, chat read marker and unread counts, WebSocket "chat" (staff: any case)
 #   chat.post             POST /cases/{id}/chat on an open case
 #   body.mark             POST /cases/{id}/body-marks, DELETE /cases/{id}/body-marks/{mark_id} (the doctor's body figure)
@@ -95,7 +97,7 @@ PERMISSIONS: dict[Role, frozenset[str]] = {
         "ops.view", "hospitals.view", "master.view", "alerts.view", "alerts.ack", "bookings.view", "bookings.manage",
         "services.manage",
     }),
-    Role.DOCTOR: frozenset({"cases.view", "patients.view", "alerts.view", "clinical.view", "guidance.give", "body.mark", "treatment.update", "chat.view", "chat.post", "chat.call"}),
+    Role.DOCTOR: frozenset({"cases.view", "patients.view", "alerts.view", "clinical.view", "guidance.give", "cases.decide", "body.mark", "treatment.update", "chat.view", "chat.post", "chat.call"}),
     Role.AUDITOR: frozenset({"cases.view", "ops.view", "hospitals.view", "master.view", "config.audit_view", "alerts.view", "chat.view", "reports.view", "audit.view"}),
     Role.USER_APP: frozenset({"cases.create", "cases.view_own", "feedback.give", "patient.edit", "customer.self", "cases.caller"}),
     Role.RESPONDER: frozenset({

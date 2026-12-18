@@ -95,7 +95,7 @@ login success and failure is stored in the `auth_events` table.
 | `admin` | ADMIN: everything |
 | `asha` | DISPATCH |
 | `vikram` | OPERATIONS |
-| `dr.rao` | DOCTOR (read only) |
+| `dr.rao` | DOCTOR (decides bike or ambulance on new cases, gives guidance) |
 | `auditor` | AUDITOR (read only) |
 | `demo-app` | USER_APP device |
 | `B-JAY-1` ... , `AMB-01` ... (the responder code) | RESPONDER device, bound to that responder |
@@ -284,6 +284,19 @@ The simulator's `--dup-rate 1` reports every SOS a second time from about 30 m a
 
 The simulator: `--hospital-decline-rate 0.5` makes hospitals decline half the pre-alerts; hospitals also update beds and post treatment updates, bikes name a needed
 specialty, and the auto-dispatcher closes with an outcome and sometimes records feedback.
+
+## Doctor decides first
+
+A new case (from the app or a phone call logged by dispatch) goes to the Doctor first. The doctor calls the caller, then sets the
+priority and chooses **bike** or **ambulance**: `POST /api/cases/{id}/doctor-decision {vehicle, priority, note?}` (permission
+`cases.decide`: Doctor, Admin). Dispatch then assigns exactly that vehicle; the other one is refused. The decision can be changed
+until a vehicle is assigned. The note is clinical data and is not written to the timeline.
+
+* While the case waits, the Doctor gets the alert `DOCTOR_DECISION_NEEDED` and dispatch cannot set the priority.
+* If no doctor decides within `doctor_decision_timeout_sec` (default 60, Admin > Rules; 0 switches the doctor step off), the case is
+  forwarded to dispatch: the timeline records it, dispatch gets `DOCTOR_NO_RESPONSE` and decides as before. A late decision from the
+  doctor still applies until a vehicle is assigned.
+* The 60 seconds is a placeholder until operations confirms it.
 
 ## Patient record, vitals and doctor guidance
 

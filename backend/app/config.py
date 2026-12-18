@@ -32,6 +32,10 @@ MIN_BIKES_PER_AREA = int(os.environ.get("EMT_MIN_BIKES_PER_AREA", 3))
 
 # A dispatched responder who has not accepted within this many seconds counts as "no answer" (placeholder).
 ACCEPT_TIMEOUT_SEC = int(os.environ.get("EMT_ACCEPT_TIMEOUT_SEC", 60))
+# A new case goes to the doctor first, who calls the caller, sets the priority and decides: a bike or an ambulance. With no
+# decision after this many seconds the case is forwarded to dispatch, who then decide themselves. 0 switches the doctor step
+# off (dispatch triages and chooses at once). Placeholder until operations confirms it.
+DOCTOR_DECISION_TIMEOUT_SEC = int(os.environ.get("EMT_DOCTOR_DECISION_TIMEOUT_SEC", 60))
 BED_STALE_MIN = 120                 # placeholder: hospital bed counts older than this are shown as stale
 HOSPITAL_RESPONSE_TIMEOUT_MIN = 3     # placeholder: a pre-alert unanswered for this long raises an alert
 

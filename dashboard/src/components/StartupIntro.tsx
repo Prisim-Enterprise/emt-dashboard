@@ -71,7 +71,7 @@ export function StartupIntro() {
           </svg>
           <span className="intro-ecg-tip" style={{ offsetPath: `path("${ECG}")` }} />
         </div>
-        <div className="intro-tagline">Every second, every patient, one screen.</div>
+        <div className="intro-tagline">Emergency Medical Team</div>
       </div>
       <div className="intro-skip">Click to skip</div>
     </div>

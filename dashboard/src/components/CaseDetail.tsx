@@ -264,6 +264,11 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
   const canHandover = canMoveTo(user, "HANDED_OVER");
   const canCloseCase = canMoveTo(user, "CLOSED");
   const canOverride = can(user, "cases.transition.any");
+  const canDecide = can(user, "cases.decide");
+  // A new case is the doctor's first; it comes to dispatch when the doctor decides or the wait runs out.
+  const doctorWaitLeft = c.status === "NEW" && c.doctor_wait_until ? Math.ceil((Date.parse(c.doctor_wait_until) - now) / 1000) : 0;
+  const withDoctor = doctorWaitLeft > 0;
+  const decision = c.doctor_decision ?? null;
   const canAct = canTriage || canAssign || canHospital || canHandover || canCloseCase || canOverride;
 
   const canMerge = can(user, "cases.merge");
@@ -513,7 +518,11 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
         </section>
       )}
 
-      {c.is_active && !canAct && (
+      {c.is_active && canDecide && (c.status === "NEW" || c.status === "TRIAGED") && (
+        <DoctorDecisionForm key={c.id} c={c} busy={busy} waitLeft={doctorWaitLeft} onDecide={(v, p, n) => act(() => api.doctorDecision(c.id, v, p, n))} />
+      )}
+
+      {c.is_active && !canAct && !canDecide && (
         <section>
           <p className="muted small readonly-note">Read only: your role can view this case but not change it.</p>
         </section>
@@ -524,8 +533,10 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
           <h3>Next step</h3>
           {st === "NEW" && (
             <>
-              <p className="small">{canTriage ? "Set the priority to start dispatch." : "Waiting for a dispatcher to set the priority."}</p>
-              {canTriage && <div className="btns">
+              {withDoctor && <p className="small">With the doctor, who calls the caller and decides the priority and bike or ambulance. Comes to dispatch in <b>{doctorWaitLeft} s</b> if there is no decision.</p>}
+              {!withDoctor && c.doctor_forwarded_at && <p className="small warn">The doctor did not respond in time. Dispatch decides this case.</p>}
+              {!withDoctor && <p className="small">{canTriage ? "Set the priority to start dispatch." : "Waiting for a dispatcher to set the priority."}</p>}
+              {canTriage && !withDoctor && <div className="btns">
                 <button className="crit" disabled={busy} onClick={() => triage("CRITICAL")}>{c.auto_priority === "CRITICAL" ? "Confirm critical" : "Critical"}</button>
                 <button className="high" disabled={busy} onClick={() => triage("HIGH")}>{c.auto_priority === "HIGH" ? "Confirm high" : "High"}</button>
                 <button disabled={busy} onClick={() => triage("NORMAL")}>{c.auto_priority === "NORMAL" ? "Confirm normal" : "Normal"}</button>
@@ -533,14 +544,33 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
             </>
           )}
 
-          {st === "TRIAGED" && (
+          {st === "TRIAGED" && decision && (
+            <p className="small doctor-decision">
+              <b>Doctor's decision: send {decision === "BIKE" ? "a bike" : "an ambulance"}.</b>
+              {c.doctor_decision_by && <> {actorLabel(c.doctor_decision_by)}{c.doctor_decision_at && <>, {clock(c.doctor_decision_at)}</>}.</>}
+              {c.doctor_decision_note && <><br />{c.doctor_decision_note}</>}
+            </p>
+          )}
+
+          {st === "TRIAGED" && decision === "AMBULANCE" && (
+            <>
+              {hospitalPicker}
+              {canAssign ? (
+                <Candidates caseId={c.id} type="AMBULANCE" onAssign={(r) => act(() => api.assignAmbulance(c.id, r?.id, hid))} />
+              ) : (
+                <p className="small">Waiting for a dispatcher to assign an ambulance.</p>
+              )}
+            </>
+          )}
+
+          {st === "TRIAGED" && decision !== "AMBULANCE" && (
             <>
               {canAssign ? (
                 <Candidates caseId={c.id} type="BIKE" onAssign={(r) => act(() => api.assignBike(c.id, r?.id))} />
               ) : (
                 <p className="small">Waiting for a dispatcher to assign a bike.</p>
               )}
-              {canAssign && c.priority === "CRITICAL" && (
+              {canAssign && !decision && c.priority === "CRITICAL" && (
                 <div className="alt">
                   <div className="small">Or skip the bike and send an ambulance now:</div>
                   {hospitalPicker}
@@ -722,6 +752,48 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
 
 const SEXES = ["M", "F", "OTHER"] as const;
 const blank = (v: string) => (v.trim() === "" ? null : v.trim());
+
+/** The doctor's step: after speaking to the caller, set the priority and choose the vehicle dispatch will send. */
+function DoctorDecisionForm({ c, busy, waitLeft, onDecide }: {
+  c: Case; busy: boolean; waitLeft: number; onDecide: (vehicle: "BIKE" | "AMBULANCE", priority: Priority, note?: string) => void;
+}) {
+  const [priority, setPriority] = useState<Priority>(c.doctor_decision ? c.priority : c.auto_priority ?? c.priority);
+  const [vehicle, setVehicle] = useState<"BIKE" | "AMBULANCE" | null>(c.doctor_decision ?? null);
+  const [note, setNote] = useState(c.doctor_decision_note ?? "");
+  const decided = !!c.doctor_decision;
+  const same = decided && vehicle === c.doctor_decision && priority === c.priority && note.trim() === (c.doctor_decision_note ?? "");
+  return (
+    <section className="actions-box doctor-box">
+      <h3>Doctor's decision</h3>
+      {!decided && (
+        <p className="small">
+          Call the caller{c.caller_phone && <> on <a href={`tel:${c.caller_phone}`}>{c.caller_phone}</a></>}, then set the priority and choose what dispatch sends.
+          {waitLeft > 0 && <> Goes to dispatch in <b>{waitLeft} s</b> if there is no decision.</>}
+          {c.doctor_forwarded_at && c.status === "NEW" && <span className="warn"> The wait is over and dispatch has this case; your decision still applies if you give it now.</span>}
+          {c.status === "TRIAGED" && <span className="warn"> Dispatch has already set the priority; your decision still applies until a vehicle is assigned.</span>}
+        </p>
+      )}
+      {decided && <p className="small">Decided: {c.doctor_decision === "BIKE" ? "bike" : "ambulance"}, {c.priority.toLowerCase()} priority. You can change it until dispatch assigns a vehicle.</p>}
+      <div className="small">Priority</div>
+      <div className="btns">
+        {(["CRITICAL", "HIGH", "NORMAL"] as Priority[]).map((p) => (
+          <button key={p} type="button" aria-pressed={priority === p} className={`${p === "CRITICAL" ? "crit" : p === "HIGH" ? "high" : ""} pick ${priority === p ? "on" : ""}`} disabled={busy} onClick={() => setPriority(p)}>
+            {p[0] + p.slice(1).toLowerCase()}
+          </button>
+        ))}
+      </div>
+      <div className="small">Send</div>
+      <div className="btns">
+        <button type="button" aria-pressed={vehicle === "BIKE"} className={`pick ${vehicle === "BIKE" ? "on" : ""}`} disabled={busy} onClick={() => setVehicle("BIKE")}>🏍 Bike</button>
+        <button type="button" aria-pressed={vehicle === "AMBULANCE"} className={`pick ${vehicle === "AMBULANCE" ? "on" : ""}`} disabled={busy} onClick={() => setVehicle("AMBULANCE")}>🚑 Ambulance</button>
+      </div>
+      <textarea rows={2} maxLength={500} placeholder="Note for dispatch (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
+      <button className="primary" disabled={busy || !vehicle || same} onClick={() => vehicle && onDecide(vehicle, priority, note.trim() || undefined)}>
+        {decided ? "Change decision" : "Send decision to dispatch"}
+      </button>
+    </section>
+  );
+}
 
 function PatientSection({ c, busy, canEdit, onSave }: { c: Case; busy: boolean; canEdit: boolean; onSave: (p: PatientInput) => void }) {
   const [editing, setEditing] = useState(false);

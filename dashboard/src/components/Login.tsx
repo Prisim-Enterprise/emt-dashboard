@@ -48,11 +48,10 @@ export function Login({ notice }: { notice: string | null }) {
       </div>
       <div className="login-side">
       <form className="login-card" onSubmit={submit}>
-        <div className="brand">
-          <div>
-            <img className="login-logo" src={emtLogo} alt="EMT" />
-            <div className="muted small">Central dashboard · Bengaluru</div>
-          </div>
+        <div className="login-brand">
+          <img className="login-logo" src={emtLogo} alt="EMT" />
+          <div className="login-tagline">Emergency Medical Team</div>
+          <div className="muted small">Central dashboard · Bengaluru</div>
         </div>
         <h2>Sign in</h2>
         {notice && !error && <div className="login-msg info" role="status">{notice}</div>}

@@ -89,7 +89,9 @@ input:focus, select:focus, textarea:focus { border-color: var(--brand); }
 .topbar { display: flex; align-items: center; gap: 18px; padding: 14px 20px; background: transparent; }
 .brand { display: flex; align-items: center; gap: 10px; min-width: 210px; }
 .brand-logo { width: 38px; height: 38px; border-radius: 12px; background: white; border: 1px solid var(--line); display: grid; place-items: center; box-shadow: 0 6px 16px rgba(13, 44, 108, 0.12); }
-.login-logo { display: block; width: 150px; height: auto; margin-bottom: 6px; }
+.login-brand { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 4px; }
+.login-logo { display: block; height: 64px; width: auto; margin-bottom: 6px; }
+.login-tagline { font-size: 15px; color: var(--ink, #1f2937); letter-spacing: 0.2px; }
 .brand-title { font-weight: 700; font-size: 18px; letter-spacing: -0.02em; }
 .brand-title b { color: var(--brand-2); }
 .brand-sub { font-size: 11.5px; color: var(--muted); }
@@ -697,3 +699,10 @@ ul.history { list-style: none; margin: 0; padding: 0; display: flex; flex-direct
 @keyframes intro-ecg-tip { 0% { offset-distance: 0%; opacity: 1; } 96% { opacity: 1; } 100% { offset-distance: 100%; opacity: 0; } }
 @keyframes intro-tagline { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes intro-skip { from { opacity: 0; } to { opacity: 0.8; } }
+
+/* Doctor's decision: the chosen priority and vehicle stay visibly selected. */
+.doctor-box { display: flex; flex-direction: column; gap: 7px; }
+.doctor-box textarea { width: 100%; }
+.btns .pick { opacity: 0.55; }
+.btns .pick.on { opacity: 1; outline: 2px solid currentColor; outline-offset: 1px; font-weight: 600; }
+.doctor-decision { background: var(--high-soft); border-radius: 6px; padding: 7px 9px; }

@@ -2,7 +2,7 @@
 
 It uses only the public API, exactly as the real apps will, and every actor logs in with its own demo
 account: the user app (demo-app), each bike and ambulance (username = its code, e.g. B-JAY-1), each
-hospital (hosp-<id>) and the dispatcher (asha). So the audit trail shows who really did what.
+hospital (hosp-<id>), the dispatcher (asha) and the doctor (dr.rao). So the audit trail shows who really did what.
 
     $env:EMT_ENV = "dev"   # for the API process: demo accounts exist only in dev
     .venv\\Scripts\\python.exe simulator\\simulate.py                 # you dispatch from the dashboard
@@ -65,6 +65,7 @@ DECLINE_RATE = 0.1    # bike declines the job
 DUP_RATE = 0.1        # default share of SOS calls reported a second time by someone else nearby (see --dup-rate)
 HOSPITAL_DECLINE_RATE = 0.1  # default share of pre-alerts a hospital declines (see --hospital-decline-rate)
 PREALERT_SEC = 3      # a hospital takes a few seconds to answer a pre-alert
+DOCTOR_SILENT_RATE = 0.15  # share of new cases the doctor never answers, so they go to dispatch after the wait
 IGNORE_RATE = 0.1     # default share of assignments a responder never answers (see --ignore-rate)
 TRANSPORT_RATE = 0.65  # bike decides an ambulance is needed
 ARRIVE_M = 40
@@ -168,6 +169,8 @@ class Sim:
 
         self.dispatch = Session(self.http, "asha", password)         # DISPATCH: call-taker and auto-dispatcher
         self.user_app = Session(self.http, "demo-app", password)     # USER_APP device
+        self.doctor = Session(self.http, "dr.rao", password)         # DOCTOR: calls the caller, decides bike or ambulance
+        self.doctor_silent: dict[int, bool] = {}  # case -> the doctor never answers this one, so it goes to dispatch
         # Who exists: read once with the dispatcher's account; every device then signs in as itself.
         fleet = self.dispatch.get("/api/responders")
         hospital_ids = [h["id"] for h in self.dispatch.get("/api/hospitals")]
@@ -180,7 +183,7 @@ class Sim:
         self.hospital_apps = {hid: Session(self.http, f"hosp-{hid}", password) for hid in hospital_ids}
         first_ambulance = next(d for d in self.devices if d.type == "AMBULANCE")
         self.hospitals = {h["id"]: h for h in first_ambulance.session.get("/api/hospitals")}  # destinations
-        print(f"Signed in: dispatcher asha, user app demo-app, {sum(d.type == 'BIKE' for d in self.devices)} bikes, "
+        print(f"Signed in: dispatcher asha, doctor dr.rao, user app demo-app, {sum(d.type == 'BIKE' for d in self.devices)} bikes, "
               f"{sum(d.type == 'AMBULANCE' for d in self.devices)} ambulances, {len(self.hospital_apps)} hospitals.")
 
     # -- helpers
@@ -240,11 +243,21 @@ class Sim:
                 if self.waited((c["id"], "redirect", c["prealert"]["id"]), 2) and self.dispatch.post(
                         f"{path}/assign-hospital", hospital_id=c["hospital_suggestion"]["id"]):
                     print(f"     {c['code']} redirected to {c['hospital_suggestion']['name']}")
-            elif c["status"] == "NEW" and self.waited((c["id"], "NEW"), 4):
+            elif c["status"] == "NEW" and c.get("doctor_wait_until"):
+                # The doctor has the case first: speaks to the caller, then sets the priority and the vehicle.
+                silent = self.doctor_silent.setdefault(c["id"], random.random() < DOCTOR_SILENT_RATE)
+                if not silent and self.waited((c["id"], "doctor"), 6):
+                    prio = c.get("auto_priority") or next((p for t, p in COMPLAINTS if t == c["description"]), "NORMAL")
+                    vehicle = "AMBULANCE" if prio == "CRITICAL" and random.random() < 0.3 else "BIKE"
+                    if self.doctor.post(f"{path}/doctor-decision", vehicle=vehicle, priority=prio):
+                        print(f"     {c['code']} doctor decided: {prio.lower()}, send {vehicle.lower()}")
+            elif c["status"] == "NEW" and self.waited((c["id"], "NEW"), 4):  # no doctor step, or the doctor did not respond
                 prio = c.get("auto_priority") or next((p for t, p in COMPLAINTS if t == c["description"]), "NORMAL")  # confirm the suggestion if there is one
                 self.dispatch.post(f"{path}/triage", priority=prio)
             elif c["status"] == "TRIAGED" and self.waited((c["id"], "TRIAGED"), 3):
-                if c["priority"] == "CRITICAL" and random.random() < 0.3:
+                if c.get("doctor_decision"):  # dispatch sends what the doctor decided
+                    self.dispatch.post(f"{path}/assign-ambulance" if c["doctor_decision"] == "AMBULANCE" else f"{path}/assign-bike")
+                elif c["priority"] == "CRITICAL" and random.random() < 0.3:
                     self.dispatch.post(f"{path}/assign-ambulance")
                 else:
                     self.dispatch.post(f"{path}/assign-bike")
