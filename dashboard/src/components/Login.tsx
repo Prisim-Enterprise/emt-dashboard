@@ -33,9 +33,9 @@ export function Login({ notice }: { notice: string | null }) {
     <div className="login-page">
       <StartupIntro />
       <div className="login-art" aria-hidden="true">
-        <div className="brand">
+        <div className="brand login-art-brand">
           <span className="brand-logo"><BrandMark /></span>
-          <div className="brand-title">Prisim<b>EMT</b></div>
+          <div className="brand-title">Emergency Medical Team</div>
         </div>
         <div>
           <h1>Every second, every patient, one screen.</h1>

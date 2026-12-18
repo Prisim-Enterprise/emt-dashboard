@@ -769,3 +769,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 /* X-ray figure: it stands on the sage canvas, bones glowing through a dark body. */
 .body-card { background: radial-gradient(90% 70% at 50% 38%, rgba(255, 255, 255, 0.75) 0%, rgba(214, 226, 210, 0.55) 70%); }
 .skeleton { opacity: 0.92; }
+/* Sign-in panel: a larger logo tile with the team name beside it. */
+.login-art-brand { gap: 18px; align-items: center; }
+.login-art-brand .brand-logo { width: 84px; height: 84px; border-radius: 24px; }
+.login-art-brand .brand-logo img { width: 62px; height: auto; }
+.login-art-brand .brand-title { font-size: 24px; font-weight: 600; }
