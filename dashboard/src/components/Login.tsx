@@ -35,7 +35,7 @@ export function Login({ notice }: { notice: string | null }) {
       <div className="login-art" aria-hidden="true">
         <div className="brand">
           <span className="brand-logo"><BrandMark /></span>
-          <div className="brand-title" style={{ color: "white" }}>Prisim<b>EMT</b></div>
+          <div className="brand-title">Prisim<b>EMT</b></div>
         </div>
         <div>
           <h1>Every second, every patient, one screen.</h1>

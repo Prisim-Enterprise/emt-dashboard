@@ -766,3 +766,6 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .login-card { background: var(--glass-strong); border-color: var(--glass-line); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
 .login-art .brand-title, .login-art .brand-title b { color: var(--ink); }
 .login-art .brand-title b { color: var(--brand-ink); }
+/* X-ray figure: it stands on the sage canvas, bones glowing through a dark body. */
+.body-card { background: radial-gradient(90% 70% at 50% 38%, rgba(255, 255, 255, 0.75) 0%, rgba(214, 226, 210, 0.55) 70%); }
+.skeleton { opacity: 0.92; }
