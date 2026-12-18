@@ -5,6 +5,7 @@ so Phase 0 talks to SQLite directly. All SQL lives in this file, services.py, ma
 to PostgreSQL + PostGIS later means replacing this layer, not the API.
 """
 
+import logging
 import random
 import sqlite3
 from datetime import datetime, timezone
@@ -13,6 +14,8 @@ from . import config, emergency, pg
 from .config import DB_PATH
 from .permissions import Role
 from .security import hash_password
+
+log = logging.getLogger("emt.db")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS divisions (
@@ -745,10 +748,25 @@ def _pg_schema_current(c) -> bool:
 
 
 def _create_pg_schema(c) -> None:
+    statements = pg.translate_schema(SCHEMA + AUTH_SCHEMA + CUSTOMER_SCHEMA)
     c.execute("BEGIN")
     try:
         c.execute("SELECT pg_advisory_xact_lock(?)", (_PG_LOCK,))  # released at COMMIT; a second instance waits here, then finds the work done
-        c.executescript(pg.translate_schema(SCHEMA + AUTH_SCHEMA + CUSTOMER_SCHEMA))
+        if _pg_schema_current(c):  # another instance did the work while this one waited for the lock
+            c.execute("COMMIT")
+            return
+        # The whole DDL in ONE round trip. Sent statement by statement (a few hundred round trips) it does not fit in a
+        # serverless function's time limit, and a start that is cut off never records the new version.
+        try:
+            c.execute("; ".join(s.strip().rstrip(";") for s in statements if s.strip()))
+        except Exception:
+            # The batch was refused as a whole: start again and send the statements one by one (slow, but it is what
+            # every earlier version did). Out of time or a lost connection still ends the start-up below.
+            log.warning("schema batch refused; applying the statements one by one")
+            c.execute("ROLLBACK")
+            c.execute("BEGIN")
+            c.execute("SELECT pg_advisory_xact_lock(?)", (_PG_LOCK,))
+            c.executescript(statements)
         c.execute("COMMIT")
     except BaseException:
         c.execute("ROLLBACK")
@@ -855,7 +873,14 @@ def reset_db() -> None:
 
 # ---------------------------------------------------------------- migration of databases made by earlier versions
 
+# PostgreSQL only, while migrate() runs: every table's columns, read once ({table: {column}}). Asking per column check
+# is a round trip each, about a hundred per start-up update, which is too slow for a serverless function.
+_pg_columns: dict[str, set[str]] | None = None
+
+
 def _columns(c, table: str) -> set[str]:
+    if is_postgres() and _pg_columns is not None:
+        return _pg_columns.get(table, set())
     if is_postgres():
         rows = c.execute("SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ?", (table,))
         return {r[0] for r in rows.fetchall()}
@@ -865,11 +890,27 @@ def _columns(c, table: str) -> set[str]:
 def _add_column(c, table: str, column: str, ddl: str) -> None:
     if column not in _columns(c, table):
         c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+        if _pg_columns is not None:
+            _pg_columns.setdefault(table, set()).add(column)
 
 
 def migrate(c: sqlite3.Connection) -> None:
     """Bring an older database up to the current shape. Idempotent: safe on every start, and a no-op on a
     fresh database. Existing rows are kept; text columns that became tables are converted, then dropped."""
+    global _pg_columns
+    _pg_columns = None
+    if is_postgres():
+        known: dict[str, set[str]] = {}
+        for r in c.execute("SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = current_schema()").fetchall():
+            known.setdefault(r[0], set()).add(r[1])
+        _pg_columns = known
+    try:
+        _migrate(c)
+    finally:
+        _pg_columns = None
+
+
+def _migrate(c: sqlite3.Connection) -> None:
     c.execute("BEGIN")
     try:
         # areas.division (text) -> divisions table + areas.division_id
