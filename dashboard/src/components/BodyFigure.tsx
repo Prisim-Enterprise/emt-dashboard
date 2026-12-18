@@ -3,7 +3,8 @@ import { FINDING_LABEL, REGION_LABEL, URGENT_FINDINGS } from "../body";
 import type { BodyMark, BodyRegion } from "../types";
 
 /**
- * The patient's body figure: a shaded muscle-style anatomy illustration drawn for this dashboard (front and back),
+ * The patient's body figure: an X-ray style illustration drawn for this dashboard (a dark body with the skeleton
+ * showing through, front and back),
  * split into the body areas of backend/app/body.py. The doctor clicks an area to mark it; marks show as pins,
  * vitals cards light up the organ area they belong to, and abnormal vitals tint it.
  *
@@ -128,6 +129,56 @@ function Shapes({ part, mirror, both, render }: { part: Part; mirror: boolean; b
   return mirror ? <g transform={MIRROR}>{own}</g> : <>{own}</>;
 }
 
+/** The bones seen through the body, as on an X-ray. Decoration only: it takes no clicks, the areas underneath do.
+ *  The viewer's left half is drawn and mirrored; the skull and spine are drawn whole. */
+function Skeleton({ view }: { view: BodyView }) {
+  const ribs = [136, 133, 131, 130, 131, 133, 137, 142].map((x, i) => {
+    const y = 156 + i * 9;
+    return <path key={i} d={`M177,${y} C162,${y - 6} 144,${y - 2} ${x},${y + 10}`} strokeWidth="2.6" />;
+  });
+  const half = (
+    <>
+      <path d="M176,143 C160,139 140,144 122,153" strokeWidth="4" />
+      {ribs}
+      {view === "back" && <path d="M152,158 L127,167 L141,208 Z" strokeWidth="2.6" fill="#eaf4f0" fillOpacity="0.12" />}
+      <path d="M178,304 C164,295 146,300 140,316 C140,333 152,345 166,349 C172,353 176,360 178,369" strokeWidth="4.5" fill="#eaf4f0" fillOpacity="0.1" />
+      <circle cx="113" cy="161" r="6" fill="#eaf4f0" stroke="none" />
+      <path d="M112,163 L97,275" strokeWidth="6.5" />
+      <circle cx="97" cy="281" r="5.5" fill="#eaf4f0" stroke="none" />
+      <path d="M92,290 L74,361" strokeWidth="3.6" />
+      <path d="M103,290 L86,363" strokeWidth="3.6" />
+      <circle cx="78" cy="374" r="5.5" fill="#eaf4f0" stroke="none" />
+      <path d="M71,383 L64,414 M76,385 L71,419 M81,385 L78,417 M85,382 L85,408" strokeWidth="2.2" />
+      <circle cx="152" cy="366" r="7" fill="#eaf4f0" stroke="none" />
+      <path d="M154,369 L161,487" strokeWidth="7.5" />
+      <circle cx="162" cy="502" r="7.5" fill="#eaf4f0" fillOpacity="0.85" stroke="none" />
+      <path d="M158,518 L158,634" strokeWidth="6.5" />
+      <path d="M169,523 L167,632" strokeWidth="3" />
+      <circle cx="160" cy="646" r="5" fill="#eaf4f0" stroke="none" />
+      <path d="M156,652 L140,678 M160,654 L150,682 M164,654 L160,683" strokeWidth="2.6" />
+    </>
+  );
+  return (
+    <g className="skeleton" pointerEvents="none" aria-hidden="true" fill="none" stroke="#eaf4f0" strokeLinecap="round" strokeLinejoin="round" filter="url(#bf-glow)">
+      <path d="M180,112 L180,300" strokeWidth="9" strokeDasharray="6.5 3" strokeLinecap="butt" opacity={view === "front" ? 0.55 : 1} />
+      <path d="M180,300 L180,332" strokeWidth="11" strokeLinecap="butt" opacity="0.8" />
+      {view === "front" && <path d="M180,150 L180,206" strokeWidth="6" />}
+      <path d="M180,20 C203,20 214,40 214,62 C214,80 206,92 198,98 L196,107 C190,112 170,112 164,107 L162,98 C154,92 146,80 146,62 C146,40 157,20 180,20 Z"
+        strokeWidth="3" fill="#eaf4f0" fillOpacity="0.16" />
+      {view === "front" && (
+        <g stroke="none" fill="#0b1211" fillOpacity="0.85">
+          <ellipse cx="168" cy="70" rx="7.5" ry="6.5" />
+          <ellipse cx="192" cy="70" rx="7.5" ry="6.5" />
+          <path d="M180,79 L175.5,90 L184.5,90 Z" />
+        </g>
+      )}
+      {view === "front" && <path d="M168,100 L192,100" strokeWidth="5" strokeDasharray="2.2 1.6" strokeLinecap="butt" />}
+      {half}
+      <g transform={MIRROR}>{half}</g>
+    </g>
+  );
+}
+
 interface Props {
   view: BodyView;
   marks: BodyMark[];
@@ -168,18 +219,18 @@ export function BodyFigure({ view, marks, canMark, selected, onSelect, linked, v
     <svg viewBox="0 0 360 720" className="body-svg" role="group" aria-label={`Patient body figure, ${view} view`}>
       <defs>
         <linearGradient id="bf-muscle" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#f2a08c" />
-          <stop offset="0.35" stopColor="#dc6652" />
-          <stop offset="0.72" stopColor="#b33c31" />
-          <stop offset="1" stopColor="#86231d" />
+          <stop offset="0" stopColor="#6c817a" />
+          <stop offset="0.35" stopColor="#3d504a" />
+          <stop offset="0.72" stopColor="#222f2b" />
+          <stop offset="1" stopColor="#121a18" />
         </linearGradient>
         <linearGradient id="bf-tendon" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#f8ddd0" />
-          <stop offset="0.5" stopColor="#e8b19b" />
-          <stop offset="1" stopColor="#c47b63" />
+          <stop offset="0" stopColor="#7d918a" />
+          <stop offset="0.5" stopColor="#4a5d57" />
+          <stop offset="1" stopColor="#27342f" />
         </linearGradient>
         <radialGradient id="bf-sheen" cx="0.34" cy="0.26" r="0.8">
-          <stop offset="0" stopColor="#fff" stopOpacity="0.55" />
+          <stop offset="0" stopColor="#fff" stopOpacity="0.26" />
           <stop offset="0.55" stopColor="#fff" stopOpacity="0" />
         </radialGradient>
         <radialGradient id="bf-floor" cx="0.5" cy="0.5" r="0.5">
@@ -191,7 +242,11 @@ export function BodyFigure({ view, marks, canMark, selected, onSelect, linked, v
           <stop offset="1" stopColor="#e3e8e6" />
         </radialGradient>
         <filter id="bf-depth" x="-20%" y="-10%" width="140%" height="120%">
-          <feDropShadow dx="3" dy="6" stdDeviation="6" floodColor="#3a120e" floodOpacity="0.28" />
+          <feDropShadow dx="3" dy="6" stdDeviation="6" floodColor="#0d1a16" floodOpacity="0.32" />
+        </filter>
+        <filter id="bf-glow" x="-30%" y="-10%" width="160%" height="120%">
+          <feGaussianBlur stdDeviation="2.2" result="b" />
+          <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
         </filter>
       </defs>
 
@@ -202,7 +257,7 @@ export function BodyFigure({ view, marks, canMark, selected, onSelect, linked, v
       <g filter="url(#bf-depth)">
         {list.map((c) => (
           <Shapes key={`g-${c.key}`} part={c.part} mirror={c.mirror} both={c.both}
-            render={(d, i) => <path key={i} d={d} fill="#5a1915" stroke="#5a1915" strokeWidth="4.5" strokeLinejoin="round" />} />
+            render={(d, i) => <path key={i} d={d} fill="#0a100f" stroke="#0a100f" strokeWidth="4.5" strokeLinejoin="round" />} />
         ))}
       </g>
 
@@ -230,25 +285,14 @@ export function BodyFigure({ view, marks, canMark, selected, onSelect, linked, v
             )} />
             {c.part.fibers && (
               <Shapes part={{ ...c.part, d: c.part.fibers }} mirror={c.mirror} both={c.both}
-                render={(d, i) => <path key={i} d={d} fill="none" stroke="#ffd9cf" strokeOpacity="0.45" strokeWidth="1.1" strokeLinecap="round" />} />
+                render={(d, i) => <path key={i} d={d} fill="none" stroke="#cfe2db" strokeOpacity="0.14" strokeWidth="1.1" strokeLinecap="round" />} />
             )}
             <Shapes part={c.part} mirror={c.mirror} both={c.both} render={(d, i) => <path key={i} className="hl" d={d} />} />
           </g>
         );
       })}
 
-      {view === "front" && (
-        <g pointerEvents="none" aria-hidden="true">
-          <ellipse cx="169" cy="74" rx="6" ry="3.5" fill="#4a120f" opacity="0.55" />
-          <ellipse cx="191" cy="74" rx="6" ry="3.5" fill="#4a120f" opacity="0.55" />
-          <path d="M180,146 L180,216" stroke="#5a1915" strokeWidth="1.5" opacity="0.6" />
-        </g>
-      )}
-      {view === "back" && (
-        <g pointerEvents="none" aria-hidden="true">
-          <path d="M180,134 L180,312" stroke="#f7d2c6" strokeWidth="3" strokeDasharray="5 4" opacity="0.8" />
-        </g>
-      )}
+      <Skeleton view={view} />
 
       {pins.map((p) => (
         <g key={p.region} className={`pin ${p.urgent ? "crit" : ""} ${p.active ? "active" : ""}`}
