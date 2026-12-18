@@ -100,7 +100,10 @@ def read_token(token: str) -> tuple[int, datetime] | None:
     """Returns (user_id, expiry) for a valid, unexpired token; None otherwise."""
     try:
         claims = jwt.decode(
-            token, jwt_secret(), algorithms=[ALGORITHM], options={"require": ["exp", "iat", "sub"]}
+            token, jwt_secret(), algorithms=[ALGORITHM],
+            # iat is not compared with this server's clock: hosted, a token issued by one instance is read a moment later
+            # by another whose clock may be slightly behind, and "issued in the future" would sign the user out.
+            options={"require": ["exp", "iat", "sub"], "verify_iat": False},
         )
         return int(claims["sub"]), datetime.fromtimestamp(claims["exp"], timezone.utc)
     except (jwt.PyJWTError, ValueError, TypeError):

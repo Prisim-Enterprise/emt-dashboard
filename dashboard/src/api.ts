@@ -22,6 +22,26 @@ function fieldErrors(detail: unknown): Record<string, string> {
   return out;
 }
 
+const ENDED = "Your session has ended or expired. Please sign in again.";
+let checking: Promise<void> | null = null;
+
+/** A request was refused as not signed in. One refusal does not end the session: the server is asked once more who this
+ *  token is, and the user is signed out only if that is refused too. A request sent with an older token (from before a new
+ *  sign-in in this tab) is ignored. */
+function unauthorized(usedToken: string | null): void {
+  if (!usedToken || usedToken !== getToken() || checking) return;
+  checking = (async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/me`, { headers: { Authorization: `Bearer ${usedToken}` } });
+      if (res.status === 401 && getToken() === usedToken) logout(ENDED);
+    } catch {
+      /* the network failed: that is not a sign-out */
+    } finally {
+      checking = null;
+    }
+  })();
+}
+
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
   const token = getToken();
   const res = await fetch(`${API_BASE}/api${path}`, {
@@ -29,7 +49,7 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
     headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (res.status === 401) logout("Your session has ended or expired. Please sign in again.");
+  if (res.status === 401) unauthorized(token);
   if (res.status === 403 && res.headers.get("X-Must-Change-Password")) markMustChangePassword(); // an admin reset it mid-session
   if (!res.ok) {
     let detail = res.statusText;
@@ -55,7 +75,7 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
 async function download(path: string): Promise<void> {
   const token = getToken();
   const res = await fetch(`${API_BASE}/api${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
-  if (res.status === 401) logout("Your session has ended or expired. Please sign in again.");
+  if (res.status === 401) unauthorized(token);
   if (!res.ok) {
     let detail = res.statusText;
     try { const j = await res.json(); if (typeof j.detail === "string") detail = j.detail; } catch { /* keep statusText */ }
@@ -76,7 +96,7 @@ async function download(path: string): Promise<void> {
 export async function blobUrl(path: string): Promise<string> {
   const token = getToken();
   const res = await fetch(`${API_BASE}/api${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
-  if (res.status === 401) logout("Your session has ended or expired. Please sign in again.");
+  if (res.status === 401) unauthorized(token);
   if (!res.ok) throw new ApiError(res.statusText, res.status);
   return URL.createObjectURL(await res.blob());
 }

@@ -88,3 +88,19 @@ def test_outside_dev_a_missing_secret_is_a_startup_error(monkeypatch, tmp_path):
     with pytest.raises(RuntimeError, match="EMT_JWT_SECRET"):
         security.jwt_secret()
     assert not (tmp_path / ".jwt_secret").exists()  # prod never invents a secret
+
+
+def test_a_token_issued_by_a_server_whose_clock_is_slightly_ahead_is_accepted():
+    """Hosted, one instance issues the token and another reads it a moment later; a small clock difference between them
+    must not sign the user out. Expiry is still enforced."""
+    from datetime import datetime, timedelta, timezone
+
+    import jwt
+
+    from app.security import ALGORITHM, jwt_secret, read_token
+
+    now = datetime.now(timezone.utc)
+    ahead = jwt.encode({"sub": "1", "iat": now + timedelta(seconds=20), "exp": now + timedelta(hours=1)}, jwt_secret(), algorithm=ALGORITHM)
+    assert read_token(ahead) is not None and read_token(ahead)[0] == 1
+    expired = jwt.encode({"sub": "1", "iat": now - timedelta(hours=2), "exp": now - timedelta(seconds=5)}, jwt_secret(), algorithm=ALGORITHM)
+    assert read_token(expired) is None
