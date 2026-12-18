@@ -3,8 +3,8 @@ import { FINDING_LABEL, REGION_LABEL, URGENT_FINDINGS } from "../body";
 import type { BodyMark, BodyRegion } from "../types";
 
 /**
- * The patient's body figure: an X-ray style illustration drawn for this dashboard (a dark body with the skeleton
- * showing through, front and back),
+ * The patient's body figure: a muscle anatomy illustration drawn for this dashboard (front and back): deep red
+ * striated muscles, cream tendons and fascia,
  * split into the body areas of backend/app/body.py. The doctor clicks an area to mark it; marks show as pins,
  * vitals cards light up the organ area they belong to, and abnormal vitals tint it.
  *
@@ -28,24 +28,27 @@ interface Part {
   anchor: [number, number];
   anchorBack?: [number, number];
   tone?: "tendon";
+  /** Direction of the muscle fibres, in degrees from vertical (the mirrored half mirrors it). */
+  grain?: number;
   fibers?: string[];
+  /** Thin dark lines where one muscle meets the next. */
+  creases?: string[];
 }
 
 const PARTS: Part[] = [
-  { key: "head", center: { front: "HEAD", back: "HEAD" }, whole: true, anchor: [180, 30], anchorBack: [180, 50],
-    d: ["M180,16 C205,16 218,37 218,62 C218,85 209,101 196,109 C189,113 171,113 164,109 C151,101 142,85 142,62 C142,37 155,16 180,16 Z"] },
-  { key: "face", center: { front: "FACE" }, whole: true, anchor: [180, 86],
-    d: ["M180,48 C197,48 206,61 206,76 C206,93 195,105 180,107 C165,105 154,93 154,76 C154,61 163,48 180,48 Z"],
-    fibers: ["M168,60 C174,66 186,66 192,60", "M172,96 C176,99 184,99 188,96"] },
+  { key: "head", center: { front: "HEAD", back: "HEAD" }, whole: true, anchor: [180, 28], anchorBack: [180, 50], grain: 0,
+    d: ["M180,14 C200,14 212,30 212,54 C212,66 210,76 206,86 C202,98 192,108 180,110 C168,108 158,98 154,86 C150,76 148,66 148,54 C148,30 160,14 180,14 Z"] },
+  { key: "face", center: { front: "FACE" }, whole: true, anchor: [180, 84], grain: 90,
+    d: ["M180,44 C194,44 204,53 205,67 C205,84 198,98 180,106 C162,98 155,84 155,67 C156,53 166,44 180,44 Z"] },
   { key: "neck", center: { front: "NECK", back: "NECK" }, whole: true, anchor: [180, 122],
-    d: ["M165,104 C167,116 165,126 158,135 L202,135 C195,126 193,116 195,104 C188,111 172,111 165,104 Z"],
-    fibers: ["M170,110 C172,120 176,128 180,134", "M190,110 C188,120 184,128 180,134"] },
-  { key: "traps", sided: { front: ["SHOULDER_R", "SHOULDER_L"] }, anchor: [140, 142],
+    d: ["M165,100 C167,113 165,124 157,135 L203,135 C195,124 193,113 195,100 C188,110 172,110 165,100 Z"],
+    fibers: ["M168,106 C171,118 175,128 179,134", "M192,106 C189,118 185,128 181,134"] },
+  { key: "traps", sided: { front: ["SHOULDER_R", "SHOULDER_L"] }, anchor: [140, 142], grain: 65,
     d: ["M163,128 C149,134 131,140 118,148 C130,153 146,153 157,149 C165,143 169,137 171,132 Z"] },
-  { key: "deltoid", sided: { front: ["SHOULDER_R", "SHOULDER_L"], back: ["SHOULDER_L", "SHOULDER_R"] }, anchor: [110, 172],
+  { key: "deltoid", sided: { front: ["SHOULDER_R", "SHOULDER_L"], back: ["SHOULDER_L", "SHOULDER_R"] }, anchor: [110, 172], grain: 20,
     d: ["M117,148 C101,152 91,171 93,199 C99,209 110,211 116,205 C120,187 126,171 139,157 C132,152 124,150 117,148 Z"],
     fibers: ["M112,158 C106,172 104,186 106,200", "M124,160 C116,174 112,188 112,202"] },
-  { key: "chest", sided: { front: ["CHEST_R", "CHEST_L"] }, anchor: [156, 182],
+  { key: "chest", sided: { front: ["CHEST_R", "CHEST_L"] }, anchor: [156, 182], grain: 70,
     d: ["M178,146 C160,143 141,149 134,160 C126,178 128,201 138,213 C152,221 168,221 178,215 Z"],
     fibers: ["M176,156 C160,160 148,168 140,178", "M176,172 C160,176 148,184 138,196", "M176,188 C162,192 150,200 141,208"] },
   { key: "abs-upper", center: { front: "ABDOMEN_UPPER" }, anchor: [180, 250],
@@ -61,38 +64,50 @@ const PARTS: Part[] = [
       "M160,318 L177,318 L177,356 C169,350 162,338 160,318 Z",
       "M134,267 C136,280 138,289 142,295 C147,301 152,305 157,307 L156,267 Z",
     ] },
-  { key: "pelvis", center: { front: "PELVIS" }, anchor: [180, 356],
+  { key: "pelvis", center: { front: "PELVIS" }, anchor: [180, 356], grain: -30,
     d: ["M139,299 C135,321 143,345 159,361 C167,369 174,377 180,383 L180,362 C168,354 160,340 157,320 C150,314 144,307 139,299 Z"] },
-  { key: "upper-back", center: { back: "UPPER_BACK" }, anchor: [180, 196],
+  { key: "upper-back", center: { back: "UPPER_BACK" }, anchor: [180, 196], grain: 40,
     d: ["M178,132 C160,134 136,142 120,150 C126,176 132,206 140,236 C152,250 166,256 178,258 Z"],
     fibers: ["M174,146 C160,160 146,178 136,200", "M174,180 C162,196 152,214 142,230", "M170,140 C150,146 136,150 126,156"] },
   { key: "lower-back", center: { back: "LOWER_BACK" }, anchor: [180, 284],
     d: ["M140,240 C136,262 138,286 144,302 C156,308 168,310 178,310 L178,262 C166,260 152,254 140,240 Z"],
     fibers: ["M150,262 C156,276 162,290 170,302"] },
-  { key: "glutes", center: { back: "PELVIS" }, anchor: [180, 344],
-    d: ["M144,306 C136,324 140,350 156,366 C166,374 174,378 180,378 L180,312 C168,312 156,310 144,306 Z"] },
   { key: "upper-arm", sided: { front: ["UPPER_ARM_R", "UPPER_ARM_L"], back: ["UPPER_ARM_L", "UPPER_ARM_R"] }, anchor: [99, 244],
-    d: ["M93,203 C85,224 81,251 83,279 C89,287 102,287 108,279 C112,255 116,228 116,209 C110,213 99,211 93,203 Z"],
-    fibers: ["M100,215 C96,236 94,256 95,276", "M108,220 C106,240 104,258 104,276"] },
+    d: ["M93,203 C84,224 80,251 83,281 C89,287 102,287 108,281 C113,256 117,228 116,209 C110,213 99,211 93,203 Z"],
+    fibers: ["M97,214 C93,236 91,256 92,276"], creases: ["M106,214 C101,236 100,258 103,279"] },
   { key: "forearm", sided: { front: ["FOREARM_R", "FOREARM_L"], back: ["FOREARM_L", "FOREARM_R"] }, anchor: [87, 326],
-    d: ["M83,285 C77,307 71,335 69,363 C75,371 86,371 90,365 C96,339 104,313 108,285 C100,291 89,291 83,285 Z"],
-    fibers: ["M96,296 C90,318 84,338 80,360"] },
-  { key: "hand", sided: { front: ["HAND_R", "HAND_L"], back: ["HAND_L", "HAND_R"] }, anchor: [74, 398], tone: "tendon",
-    d: ["M69,367 C61,379 57,397 61,415 C65,425 78,425 82,415 C86,399 90,383 90,369 C84,373 75,373 69,367 Z"],
-    fibers: ["M66,402 L64,417", "M72,404 L71,420", "M78,403 L78,418"] },
-  { key: "thigh", sided: { front: ["THIGH_R", "THIGH_L"], back: ["THIGH_L", "THIGH_R"] }, anchor: [160, 432],
-    d: ["M146,364 C138,400 138,444 146,486 C152,498 170,500 176,490 C180,454 180,416 178,390 C168,382 156,374 146,364 Z"],
-    fibers: ["M156,384 C152,420 152,452 158,484", "M168,392 C168,430 168,460 166,488"] },
-  { key: "knee", sided: { front: ["KNEE_R", "KNEE_L"], back: ["KNEE_L", "KNEE_R"] }, anchor: [162, 502], tone: "tendon",
-    d: ["M146,502 C146,494 154,488 162,488 C170,488 178,494 178,502 C178,510 170,516 162,516 C154,516 146,510 146,502 Z"] },
-  { key: "lower-leg", sided: { front: ["LOWER_LEG_R", "LOWER_LEG_L"], back: ["LOWER_LEG_L", "LOWER_LEG_R"] }, anchor: [160, 578],
-    d: ["M147,520 C138,554 140,596 150,636 C156,646 166,646 170,636 C175,598 177,558 175,522 C166,526 154,526 147,520 Z"],
-    fibers: ["M152,536 C146,566 148,598 154,626", "M166,540 C168,572 166,604 163,630"] },
-  { key: "foot", sided: { front: ["FOOT_R", "FOOT_L"], back: ["FOOT_L", "FOOT_R"] }, anchor: [152, 668], tone: "tendon",
-    d: ["M150,642 C146,656 136,668 130,680 C136,690 160,690 172,682 C174,668 172,654 170,642 C164,646 156,646 150,642 Z"] },
+    d: ["M83,283 C74,300 70,334 69,366 C75,371 85,371 90,367 C95,341 106,313 108,283 C100,289 89,289 83,283 Z"],
+    fibers: ["M90,300 C84,322 78,342 75,362"], creases: ["M99,292 C94,314 87,340 82,364"] },
+  { key: "hand", sided: { front: ["HAND_R", "HAND_L"], back: ["HAND_L", "HAND_R"] }, anchor: [74, 392],
+    d: [
+      "M69,368 C63,377 61,387 61,397 L85,399 C88,389 90,379 90,369 C84,373 75,373 69,368 Z",
+      "M61,399 C59,409 58,418 59,426 C61,430 65,429 66,425 L67,400 Z",
+      "M68,401 L67,431 C69,435 73,434 73,430 L74,401 Z",
+      "M75,401 L75,430 C77,434 81,433 81,429 L80,400 Z",
+      "M81,400 L82,423 C84,427 87,425 87,421 L85,399 Z",
+      "M89,377 C94,383 96,393 94,403 C92,407 88,405 88,401 L87,386 Z",
+    ],
+    fibers: ["M66,376 L64,396", "M72,378 L71,398", "M78,378 L78,398", "M84,377 L83,397"] },
+  { key: "thigh", sided: { front: ["THIGH_R", "THIGH_L"], back: ["THIGH_L", "THIGH_R"] }, anchor: [156, 432],
+    d: ["M137,302 C128,322 124,350 127,384 C130,424 138,458 146,488 C152,498 170,500 176,490 C180,454 180,416 178,390 C170,380 163,372 159,363 C150,347 142,325 137,302 Z"],
+    fibers: ["M140,340 C138,390 142,440 150,482"],
+    creases: ["M147,340 C146,390 150,444 158,488", "M170,384 C173,424 172,460 167,488", "M177,436 C175,456 172,474 168,488"] },
+  { key: "glutes", center: { back: "PELVIS" }, anchor: [180, 344], grain: 50,
+    d: ["M144,306 C136,324 140,350 156,366 C166,374 174,378 180,378 L180,312 C168,312 156,310 144,306 Z"] },
+  { key: "knee", sided: { front: ["KNEE_R", "KNEE_L"], back: ["KNEE_L", "KNEE_R"] }, anchor: [162, 506], tone: "tendon",
+    d: ["M146,489 C152,498 170,500 176,490 C179,502 178,514 175,524 C166,528 154,528 147,522 C144,512 144,500 146,489 Z"],
+    creases: ["M153,498 C156,492 168,492 171,498 C173,507 169,516 162,518 C155,516 151,507 153,498 Z"] },
+  { key: "lower-leg", sided: { front: ["LOWER_LEG_R", "LOWER_LEG_L"], back: ["LOWER_LEG_L", "LOWER_LEG_R"] }, anchor: [158, 578],
+    d: ["M147,521 C136,552 138,596 150,638 C156,646 166,646 170,638 C175,600 178,560 175,523 C166,527 154,527 147,521 Z"],
+    fibers: ["M150,536 C144,566 146,598 153,628"], creases: ["M157,528 C153,560 153,596 157,634"] },
+  { key: "foot", sided: { front: ["FOOT_R", "FOOT_L"], back: ["FOOT_L", "FOOT_R"] }, anchor: [152, 668],
+    d: ["M150,642 C148,654 141,664 135,673 C130,680 131,687 138,689 L167,689 C172,685 174,677 173,668 C172,658 171,650 170,642 C164,646 156,646 150,642 Z"],
+    fibers: ["M154,650 L146,680", "M160,650 L156,682", "M166,650 L165,682"],
+    creases: ["M141,681 L141,689", "M148,682 L148,689", "M155,682 L155,689", "M162,682 L162,689"] },
 ];
 
 const MIRROR = `translate(${W} 0) scale(-1 1)`;
+const GRAINS = [...new Set(PARTS.map((p) => p.grain ?? 4))];
 
 interface Copy { key: string; region: BodyRegion; part: Part; mirror: boolean; both: boolean; anchor: [number, number] }
 
@@ -127,56 +142,6 @@ function Shapes({ part, mirror, both, render }: { part: Part; mirror: boolean; b
   const own = part.d.map((d, i) => render(d, i));
   if (both) return <>{own}<g transform={MIRROR}>{part.d.map((d, i) => render(d, i + 100))}</g></>;
   return mirror ? <g transform={MIRROR}>{own}</g> : <>{own}</>;
-}
-
-/** The bones seen through the body, as on an X-ray. Decoration only: it takes no clicks, the areas underneath do.
- *  The viewer's left half is drawn and mirrored; the skull and spine are drawn whole. */
-function Skeleton({ view }: { view: BodyView }) {
-  const ribs = [136, 133, 131, 130, 131, 133, 137, 142].map((x, i) => {
-    const y = 156 + i * 9;
-    return <path key={i} d={`M177,${y} C162,${y - 6} 144,${y - 2} ${x},${y + 10}`} strokeWidth="2.6" />;
-  });
-  const half = (
-    <>
-      <path d="M176,143 C160,139 140,144 122,153" strokeWidth="4" />
-      {ribs}
-      {view === "back" && <path d="M152,158 L127,167 L141,208 Z" strokeWidth="2.6" fill="#eaf4f0" fillOpacity="0.12" />}
-      <path d="M178,304 C164,295 146,300 140,316 C140,333 152,345 166,349 C172,353 176,360 178,369" strokeWidth="4.5" fill="#eaf4f0" fillOpacity="0.1" />
-      <circle cx="113" cy="161" r="6" fill="#eaf4f0" stroke="none" />
-      <path d="M112,163 L97,275" strokeWidth="6.5" />
-      <circle cx="97" cy="281" r="5.5" fill="#eaf4f0" stroke="none" />
-      <path d="M92,290 L74,361" strokeWidth="3.6" />
-      <path d="M103,290 L86,363" strokeWidth="3.6" />
-      <circle cx="78" cy="374" r="5.5" fill="#eaf4f0" stroke="none" />
-      <path d="M71,383 L64,414 M76,385 L71,419 M81,385 L78,417 M85,382 L85,408" strokeWidth="2.2" />
-      <circle cx="152" cy="366" r="7" fill="#eaf4f0" stroke="none" />
-      <path d="M154,369 L161,487" strokeWidth="7.5" />
-      <circle cx="162" cy="502" r="7.5" fill="#eaf4f0" fillOpacity="0.85" stroke="none" />
-      <path d="M158,518 L158,634" strokeWidth="6.5" />
-      <path d="M169,523 L167,632" strokeWidth="3" />
-      <circle cx="160" cy="646" r="5" fill="#eaf4f0" stroke="none" />
-      <path d="M156,652 L140,678 M160,654 L150,682 M164,654 L160,683" strokeWidth="2.6" />
-    </>
-  );
-  return (
-    <g className="skeleton" pointerEvents="none" aria-hidden="true" fill="none" stroke="#eaf4f0" strokeLinecap="round" strokeLinejoin="round" filter="url(#bf-glow)">
-      <path d="M180,112 L180,300" strokeWidth="9" strokeDasharray="6.5 3" strokeLinecap="butt" opacity={view === "front" ? 0.55 : 1} />
-      <path d="M180,300 L180,332" strokeWidth="11" strokeLinecap="butt" opacity="0.8" />
-      {view === "front" && <path d="M180,150 L180,206" strokeWidth="6" />}
-      <path d="M180,20 C203,20 214,40 214,62 C214,80 206,92 198,98 L196,107 C190,112 170,112 164,107 L162,98 C154,92 146,80 146,62 C146,40 157,20 180,20 Z"
-        strokeWidth="3" fill="#eaf4f0" fillOpacity="0.16" />
-      {view === "front" && (
-        <g stroke="none" fill="#0b1211" fillOpacity="0.85">
-          <ellipse cx="168" cy="70" rx="7.5" ry="6.5" />
-          <ellipse cx="192" cy="70" rx="7.5" ry="6.5" />
-          <path d="M180,79 L175.5,90 L184.5,90 Z" />
-        </g>
-      )}
-      {view === "front" && <path d="M168,100 L192,100" strokeWidth="5" strokeDasharray="2.2 1.6" strokeLinecap="butt" />}
-      {half}
-      <g transform={MIRROR}>{half}</g>
-    </g>
-  );
 }
 
 interface Props {
@@ -219,18 +184,18 @@ export function BodyFigure({ view, marks, canMark, selected, onSelect, linked, v
     <svg viewBox="0 0 360 720" className="body-svg" role="group" aria-label={`Patient body figure, ${view} view`}>
       <defs>
         <linearGradient id="bf-muscle" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#6c817a" />
-          <stop offset="0.35" stopColor="#3d504a" />
-          <stop offset="0.72" stopColor="#222f2b" />
-          <stop offset="1" stopColor="#121a18" />
+          <stop offset="0" stopColor="#e58a74" />
+          <stop offset="0.3" stopColor="#c94a3b" />
+          <stop offset="0.7" stopColor="#a02c24" />
+          <stop offset="1" stopColor="#701a15" />
         </linearGradient>
         <linearGradient id="bf-tendon" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#7d918a" />
-          <stop offset="0.5" stopColor="#4a5d57" />
-          <stop offset="1" stopColor="#27342f" />
+          <stop offset="0" stopColor="#fdf6ee" />
+          <stop offset="0.5" stopColor="#f0dcc8" />
+          <stop offset="1" stopColor="#cfa88c" />
         </linearGradient>
         <radialGradient id="bf-sheen" cx="0.34" cy="0.26" r="0.8">
-          <stop offset="0" stopColor="#fff" stopOpacity="0.26" />
+          <stop offset="0" stopColor="#fff" stopOpacity="0.42" />
           <stop offset="0.55" stopColor="#fff" stopOpacity="0" />
         </radialGradient>
         <radialGradient id="bf-floor" cx="0.5" cy="0.5" r="0.5">
@@ -241,12 +206,14 @@ export function BodyFigure({ view, marks, canMark, selected, onSelect, linked, v
           <stop offset="0" stopColor="#ffffff" />
           <stop offset="1" stopColor="#e3e8e6" />
         </radialGradient>
+        {GRAINS.map((a) => (
+          <pattern key={a} id={`bf-grain-${a}`} width="3.2" height="12" patternUnits="userSpaceOnUse" patternTransform={`rotate(${a})`}>
+            <path d="M0.8,0 L0.8,12" stroke="#ffd2c4" strokeWidth="0.7" opacity="0.5" />
+            <path d="M2.4,0 L2.4,12" stroke="#5c120e" strokeWidth="0.6" opacity="0.35" />
+          </pattern>
+        ))}
         <filter id="bf-depth" x="-20%" y="-10%" width="140%" height="120%">
-          <feDropShadow dx="3" dy="6" stdDeviation="6" floodColor="#0d1a16" floodOpacity="0.32" />
-        </filter>
-        <filter id="bf-glow" x="-30%" y="-10%" width="160%" height="120%">
-          <feGaussianBlur stdDeviation="2.2" result="b" />
-          <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
+          <feDropShadow dx="3" dy="6" stdDeviation="6" floodColor="#3a120e" floodOpacity="0.28" />
         </filter>
       </defs>
 
@@ -257,7 +224,7 @@ export function BodyFigure({ view, marks, canMark, selected, onSelect, linked, v
       <g filter="url(#bf-depth)">
         {list.map((c) => (
           <Shapes key={`g-${c.key}`} part={c.part} mirror={c.mirror} both={c.both}
-            render={(d, i) => <path key={i} d={d} fill="#0a100f" stroke="#0a100f" strokeWidth="4.5" strokeLinejoin="round" />} />
+            render={(d, i) => <path key={i} d={d} fill="#4a110d" stroke="#4a110d" strokeWidth="3" strokeLinejoin="round" />} />
         ))}
       </g>
 
@@ -280,19 +247,61 @@ export function BodyFigure({ view, marks, canMark, selected, onSelect, linked, v
             <Shapes part={c.part} mirror={c.mirror} both={c.both} render={(d, i) => (
               <g key={i}>
                 <path d={d} fill={fill} />
+                {c.part.tone !== "tendon" && <path d={d} fill={`url(#bf-grain-${c.part.grain ?? 4})`} />}
                 <path d={d} fill="url(#bf-sheen)" />
               </g>
             )} />
             {c.part.fibers && (
               <Shapes part={{ ...c.part, d: c.part.fibers }} mirror={c.mirror} both={c.both}
-                render={(d, i) => <path key={i} d={d} fill="none" stroke="#cfe2db" strokeOpacity="0.14" strokeWidth="1.1" strokeLinecap="round" />} />
+                render={(d, i) => <path key={i} d={d} fill="none" stroke="#fbe3d8" strokeOpacity="0.6" strokeWidth="1.2" strokeLinecap="round" />} />
+            )}
+            {c.part.creases && (
+              <Shapes part={{ ...c.part, d: c.part.creases }} mirror={c.mirror} both={c.both}
+                render={(d, i) => <path key={i} d={d} fill="none" stroke="#4a110d" strokeOpacity="0.6" strokeWidth="1.2" strokeLinecap="round" />} />
             )}
             <Shapes part={c.part} mirror={c.mirror} both={c.both} render={(d, i) => <path key={i} className="hl" d={d} />} />
           </g>
         );
       })}
 
-      <Skeleton view={view} />
+      {view === "front" && (
+        <g pointerEvents="none" aria-hidden="true">
+          {/* cream fascia over the top of the skull, ears */}
+          <path d="M152,42 C155,20 205,20 208,42 C196,33 164,33 152,42 Z" fill="#f6e7d6" opacity="0.92" />
+          <path d="M148,58 C143,58 143,74 149,76 Z M212,58 C217,58 217,74 211,76 Z" fill="#c4574a" stroke="#4a110d" strokeWidth="0.8" />
+          {/* face: brows, eyes, nose, mouth, jaw line */}
+          <path d="M161,60 C166,57 172,57 176,60 M184,60 C188,57 194,57 199,60" fill="none" stroke="#4a110d" strokeWidth="1.1" strokeLinecap="round" opacity="0.7" />
+          <path d="M162,66 C166,62.5 172,62.5 176,66 C172,69 166,69 162,66 Z" fill="#fdf8f2" stroke="#4a110d" strokeWidth="0.8" />
+          <path d="M184,66 C188,62.5 194,62.5 198,66 C194,69 188,69 184,66 Z" fill="#fdf8f2" stroke="#4a110d" strokeWidth="0.8" />
+          <circle cx="169" cy="65.8" r="2" fill="#2a1a14" />
+          <circle cx="191" cy="65.8" r="2" fill="#2a1a14" />
+          <path d="M180,67 C178.5,75 176.5,80 175,83 C178,85.5 182,85.5 185,83 C183.5,80 181.5,75 180,67 Z" fill="#f0dcc8" stroke="#8f3a2d" strokeWidth="0.7" />
+          <path d="M171,91 C176,89 184,89 189,91 C184,95 176,95 171,91 Z" fill="#8a1f1a" stroke="#4a110d" strokeWidth="0.6" />
+          <path d="M158,80 C162,92 170,100 180,103 C190,100 198,92 202,80" fill="none" stroke="#4a110d" strokeWidth="0.9" opacity="0.45" />
+          {/* cream tendons and fascia: collar bones, breast bone, the line down the abdomen and its bands */}
+          <g fill="none" stroke="#f6e7d6" strokeLinecap="round" opacity="0.95">
+            <path d="M176,144 C160,140 142,143 124,150" strokeWidth="3.2" />
+            <path d="M184,144 C200,140 218,143 236,150" strokeWidth="3.2" />
+            <path d="M180,146 L180,218" strokeWidth="5" />
+            <path d="M180,218 L180,372" strokeWidth="2.6" />
+            <path d="M159,250 L201,250 M158,282 L202,282 M160,316 L200,316" strokeWidth="2.2" />
+            
+          </g>
+          {/* tendon bands at the wrists and ankles, and the long tendons of the thigh and shin */}
+          <g fill="none" stroke="#f6e7d6" strokeLinecap="round" opacity="0.85">
+            <path d="M70,364 L90,366 M290,364 L270,366" strokeWidth="4" />
+            <path d="M149,640 L171,640 M211,640 L189,640" strokeWidth="4.5" />
+            <path d="M132,330 C128,380 134,440 147,486 M228,330 C232,380 226,440 213,486" strokeWidth="2.4" opacity="0.75" />
+            <path d="M162,520 C162,560 161,600 160,636 M198,520 C198,560 199,600 200,636" strokeWidth="2.4" opacity="0.8" />
+          </g>
+        </g>
+      )}
+      {view === "back" && (
+        <g pointerEvents="none" aria-hidden="true">
+          <path d="M180,134 L180,312" stroke="#f6e7d6" strokeWidth="3.5" strokeLinecap="round" opacity="0.9" />
+          <path d="M70,364 L90,366 M290,364 L270,366 M149,640 L171,640 M211,640 L189,640" stroke="#f6e7d6" strokeWidth="4" strokeLinecap="round" opacity="0.85" />
+        </g>
+      )}
 
       {pins.map((p) => (
         <g key={p.region} className={`pin ${p.urgent ? "crit" : ""} ${p.active ? "active" : ""}`}
