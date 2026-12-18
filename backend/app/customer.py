@@ -464,6 +464,32 @@ def notify_sos(case: dict, status: str) -> None:
     notify(install["id"], "sos", title, body, f"/{'cases' if status in _SOS_OVER else 'tracking'}/{case['id']}")
 
 
+def deliver_announcement(announcement_id: int, title: str, body: str, at: str) -> int:
+    """Copy an admin announcement into the inbox of every install that is active and not blocked, so the customer app
+    shows it with its other notifications. Call inside the announcement's transaction. Returns how many inboxes got it."""
+    cur = conn().execute(
+        "INSERT INTO customer_notifications (install_id, type, title, body, created_at, announcement_id) "
+        "SELECT i.user_id, 'general', CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS INTEGER) "
+        "FROM app_installs i JOIN users u ON u.id = i.user_id WHERE u.active = 1 AND i.blocked_at IS NULL",
+        (title, body, at, announcement_id),
+    )
+    return cur.rowcount
+
+
+def remove_announcement(announcement_id: int) -> None:
+    """Take a withdrawn announcement out of every customer inbox. Call inside the withdrawal's transaction."""
+    conn().execute("DELETE FROM customer_notifications WHERE announcement_id = ?", (announcement_id,))
+
+
+def announcement_entries(announcement_id: int) -> list[tuple[int, str, dict]]:
+    """The inbox copies of one announcement as (install id, install username, entry), for the live feed."""
+    rows = _all(
+        "SELECT n.*, u.username FROM customer_notifications n JOIN users u ON u.id = n.install_id WHERE n.announcement_id = ? ORDER BY n.id",
+        (announcement_id,),
+    )
+    return [(r["install_id"], r["username"], _notification_out(r)) for r in rows]
+
+
 def _notification_out(r: dict) -> dict:
     return {"id": str(r["id"]), "type": r["type"], "createdAt": r["created_at"], "title": r["title"], "body": r["body"],
             "route": r["route"], "read": r["read_at"] is not None}

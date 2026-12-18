@@ -794,3 +794,19 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .pill.rented { background: var(--violet-soft); color: #5b3fb5; margin-left: 0; }
 /* Pop-ups never grow taller than the screen: they scroll inside instead. */
 .modal { max-height: 94vh; overflow-y: auto; }
+
+/* Admin > Announcements */
+.announce-form { display: grid; gap: 12px; max-width: 760px; }
+.announce-form textarea { width: 100%; resize: vertical; font: inherit; }
+.announce-label { display: block; font-size: 12.5px; font-weight: 600; margin-bottom: 6px; }
+.announce-apps { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
+.announce-apps label.announce-app { display: flex; flex-direction: row; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--line, rgba(0,0,0,.12)); border-radius: 14px; background: rgba(255,255,255,.55); cursor: pointer; }
+.announce-app.on { border-color: #1f2a24; background: rgba(255,255,255,.9); }
+.announce-app input { width: auto; margin-top: 3px; }
+.announce-app span { display: grid; gap: 2px; }
+.announce-app small { color: var(--muted, #6b7a72); font-size: 11.5px; }
+.announce-preview { white-space: pre-wrap; overflow-wrap: anywhere; }
+.table.announcements td { vertical-align: top; }
+.table.announcements .nowrap { white-space: nowrap; }
+.table.announcements .announce-preview { font-size: 12.5px; max-width: 520px; }
+.pill.announce-pill { margin: 0 4px 4px 0; }

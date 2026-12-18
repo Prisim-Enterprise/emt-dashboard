@@ -33,6 +33,7 @@ def _prepare_environment() -> None:
     os.environ.setdefault("EMT_DEV_PASSWORD", "demo-password")
     os.environ.setdefault("EMT_DEV_APP_KEY", "demo-registration-key")
     os.environ["EMT_ESCALATION_INTERVAL_SEC"] = "0"
+    os.environ["EMT_DOCTOR_DECISION_TIMEOUT_SEC"] = "0"  # as in tests/conftest.py: the examples follow the direct dispatch path
     os.environ.setdefault("EMT_SCRYPT_N", "16")
 
 
@@ -227,6 +228,11 @@ def run_script() -> Recording:
     call("chat_read", bike, "POST", f"/api/cases/{case_id}/chat/read")
     call("responders_list", bike, "GET", "/api/responders")
     call("hospitals_list", bike, "GET", "/api/hospitals")
+    sent = c.post("/api/admin/announcements", headers={"Authorization": f"Bearer {tokens['admin']}"},
+                  json={"title": "Demo: road closed near the base", "body": "Demo message. Use the service road until 6 pm.", "audiences": ["BIKE", "AMBULANCE"]})
+    assert sent.status_code == 201, sent.text
+    call("announcements", bike, "GET", "/api/announcements")
+    call("customer_announcements", "customer", "GET", "/api/announcements")
     call("customer_case", "customer", "GET", f"/api/cases/{case_id}")
     call("customer_cases", "customer", "GET", "/api/cases")
     call("customer_patient", "customer", "POST", f"/api/cases/{case_id}/patient", {"allergies": "Demo: penicillin"})
@@ -360,6 +366,7 @@ def render(rec: Recording) -> str:
     x2 = _ep(rec, "POST", "/api/auth/refresh", "Swap a still-valid token for a fresh one. Call it when `expires_at` is within a few days. If the token has already expired the call fails with `401` and the app must register again (a new install: its earlier cases are no longer listed for it, but the dashboard still has them).", "refresh")
     x3 = _ep(rec, "POST", "/api/cases", "Raise an SOS. `source` must be `APP` and `priority` must be left out (the rules or the dispatcher set it). Only `lat` and `lng` are required. `emergency_type` is optional (see section 0: it sets the case's starting priority). `patient` may carry the patient details (same fields as the patient endpoint). The response contains only what the customer screen needs. If the install already has an open SOS the response is `200` with `attached: true` instead of `201`: see 1.2 step 5. Sending more than the allowed number of SOS in an hour never refuses an SOS; the dashboard flags it for a dispatcher and the response looks the same.", "sos", "sos_attached")
     x4 = _ep(rec, "GET", "/api/cases", "The cases this install created, newest first, in the customer view. `?scope=all` includes finished ones; the default is open cases only.", "customer_cases")
+    x4a = _ep(rec, "GET", "/api/announcements", "The current announcements the admin sent to the customer app, newest first. The same announcements also arrive in the inbox (`GET /api/app/v1/notifications`, type `general`), so an app that shows the inbox needs nothing more.", "customer_announcements")
     x5 = _ep(rec, "GET", "/api/cases/{case_id}", "One case this install created, in the customer view. A case someone else created is `403`.", "customer_case")
     x6 = _ep(rec, "POST", "/api/cases/{case_id}/patient", "Add or change patient details on a case this install created, while it is open. Only the fields sent change. The reply is `OKJSON`: the app never gets the case record back.", "customer_patient")
     x7 = _ep(rec, "POST", "/api/cases/{case_id}/feedback", "Rate a case this install created, after it is closed. `rating` 1 to 5, optional `comment` (up to 1000 characters). Before closure: `400`.", "feedback")
@@ -397,6 +404,7 @@ def render(rec: Recording) -> str:
     x28 = _ep(rec, "POST", "/api/responders/{responder_id}/status", "Go on shift (`AVAILABLE`) or off shift (`OFFLINE`). Only your own vehicle. A vehicle on a case cannot go offline.", "responder_status", "responder_status_back")
     x29 = _ep(rec, "GET", "/api/responders", "A responder device gets a list holding only its own record (position, status, current case).", "responders_list")
     x30 = _ep(rec, "GET", "/api/hospitals", "The hospitals, their beds and specialties (read only), for showing where a patient is going.", "hospitals_list")
+    x30a = _ep(rec, "GET", "/api/announcements", "The current announcements the admin sent to your kind of app (a bike sees those for the biker app, an ambulance those for the ambulance app), newest first. Read it when the app opens. While the live feed is open a new one arrives as `{\"type\": \"announcement\", \"action\": \"new\", \"announcement\": {...}}`, and `\"action\": \"withdrawn\"` with only the `id` means: stop showing it.", "announcements")
     x31 = _ep(rec, "GET", "/api/cases", "The case you are on, as a list of zero or one. Use it after reconnecting.", "responder_cases")
     x32a = _ep(rec, "GET", "/api/cases/{case_id}/photos/{photo_id}", "A photo the caller added from the customer app (raw JPG or PNG). The case lists them in `caller_photos` (`id`, `mime_type`, `size_bytes`, `at`). Only while you are on the case.")
     x32 = _ep(rec, "GET", "/api/cases/{case_id}", "The full case you are on: caller and patient details, vitals, assessment, timeline, chat. Only while you are assigned to it; anything else is `403`.", "responder_case")
@@ -534,6 +542,7 @@ An admin can **block** an install. From then on every call from it, including `r
 
 {x3}
 {x4}
+{x4a}
 {x5}
 {x6}
 {x7}
@@ -627,6 +636,7 @@ must change that password (`POST /api/me/password`); until then every other call
 {x28}
 {x29}
 {x30}
+{x30a}
 {x31}
 {x32}
 {x32a}
@@ -692,6 +702,7 @@ same locations as section 0. The endpoints it may call are exactly the rider app
 | `POST /api/responders/{{responder_id}}/status` | Go on or off shift |
 | `GET /api/responders` | Its own record only |
 | `GET /api/hospitals` | Destination hospital, beds and specialties (read only) |
+| `GET /api/announcements` | The admin's current announcements for the ambulance app |
 | `GET /api/cases` | The case it is on |
 | `GET /api/cases/{{case_id}}` | The full case (patient, vitals, assessment, destination hospital) |
 | `GET /api/cases/{{case_id}}/photos/{{photo_id}}` | A photo the caller added from the app |

@@ -328,6 +328,12 @@ export interface Rules {
   /** Suggested priority per emergency type code. */
   priority: Record<string, Priority>;
 }
+export type AnnouncementAudience = "USER_APP" | "BIKE" | "AMBULANCE";
+/** A message the admin sent to the field apps. */
+export interface Announcement {
+  id: number; title: string; body: string; audiences: AnnouncementAudience[]; created_at: string; created_by: string;
+  withdrawn_at: string | null; withdrawn_by: string | null; active: boolean;
+}
 export interface AppInstall {
   id: number; name: string; created_at: string; last_seen_at: string | null; sos_count: number; blocked: boolean; blocked_at: string | null; blocked_by: string | null;
 }

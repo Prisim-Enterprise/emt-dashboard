@@ -406,6 +406,20 @@ CREATE TABLE IF NOT EXISTS user_profiles (
     updated_at TEXT NOT NULL,
     updated_by TEXT NOT NULL
 );
+-- A message from the admin to the field apps. Each to_* flag is one kind of app that receives it. Never deleted:
+-- withdrawing one only hides it from the apps.
+CREATE TABLE IF NOT EXISTS announcements (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    to_user_app INTEGER NOT NULL DEFAULT 0 CHECK (to_user_app IN (0, 1)),
+    to_bike INTEGER NOT NULL DEFAULT 0 CHECK (to_bike IN (0, 1)),
+    to_ambulance INTEGER NOT NULL DEFAULT 0 CHECK (to_ambulance IN (0, 1)),
+    created_at TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    withdrawn_at TEXT,
+    withdrawn_by TEXT
+);
 -- Every login attempt. No foreign key on user_id: the log must outlive the user row.
 CREATE TABLE IF NOT EXISTS auth_events (
     id INTEGER PRIMARY KEY,
@@ -548,7 +562,8 @@ CREATE TABLE IF NOT EXISTS customer_notifications (
     body TEXT,
     route TEXT,
     created_at TEXT NOT NULL,
-    read_at TEXT
+    read_at TEXT,
+    announcement_id INTEGER                      -- the admin announcement this entry is a copy of, if any
 );
 CREATE INDEX IF NOT EXISTS ix_customer_notifications ON customer_notifications(install_id, created_at);
 -- A family member's photo from the customer app's profile, so responders can recognise the patient. One per patient;
@@ -709,7 +724,7 @@ def lock_conn():
 
 # Bump when SCHEMA / AUTH_SCHEMA / migrate() change. A PostgreSQL database that already carries this version skips the DDL at
 # start-up (a serverless function cold-starts often, and 60 CREATE statements per start is wasted work and a race).
-SCHEMA_VERSION = "6"  # 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case; 6: user_profiles, rented vehicles
+SCHEMA_VERSION = "7"  # 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case; 6: user_profiles, rented vehicles; 7: announcements
 _PG_LOCK = 7_243_001  # advisory-lock key that serialises schema creation between instances starting at the same time
 
 
@@ -765,7 +780,7 @@ _RESET_TABLES = (
     "case_patient_photos", "case_photos", "customer_devices", "customer_accounts", "service_prices",
     "install_sos", "app_installs", "app_config", "case_duplicate_links", "hospital_prealerts", "responder_assignments",
     "coverage_gaps", "chat_reads", "case_messages", "case_vitals", "case_guidance", "case_body_marks", "treatment_updates", "alerts",
-    "case_tried_responders", "case_events", "users", "responders", "cases", "doctors", "hospital_specialties", "hospitals",
+    "case_tried_responders", "case_events", "user_profiles", "announcements", "users", "responders", "cases", "doctors", "hospital_specialties", "hospitals",
     "specialties", "ambulance_partners", "wards", "areas", "divisions", "sla_rules", "priority_rules", "settings",
     "alert_settings", "config_audit",
 )
@@ -818,7 +833,7 @@ def reset_db() -> None:
     c.executescript(
         "DROP TABLE IF EXISTS file_deletions; DROP TABLE IF EXISTS patient_access_log; DROP TABLE IF EXISTS customer_items; DROP TABLE IF EXISTS customer_consent; DROP TABLE IF EXISTS customer_consent_log; DROP TABLE IF EXISTS customer_records; DROP TABLE IF EXISTS record_access_log; DROP TABLE IF EXISTS booking_events; DROP TABLE IF EXISTS bookings; DROP TABLE IF EXISTS customer_notifications; DROP TABLE IF EXISTS customer_devices; DROP TABLE IF EXISTS case_photos; DROP TABLE IF EXISTS case_patient_photos; DROP TABLE IF EXISTS customer_patient_photos; DROP TABLE IF EXISTS customer_accounts;"
         "DROP TABLE IF EXISTS service_prices;"
-        "DROP TABLE IF EXISTS install_sos; DROP TABLE IF EXISTS app_installs; DROP TABLE IF EXISTS app_config; DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS responder_assignments; DROP TABLE IF EXISTS coverage_gaps; DROP TABLE IF EXISTS chat_reads; DROP TABLE IF EXISTS case_messages; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS case_body_marks; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
+        "DROP TABLE IF EXISTS install_sos; DROP TABLE IF EXISTS app_installs; DROP TABLE IF EXISTS app_config; DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS responder_assignments; DROP TABLE IF EXISTS coverage_gaps; DROP TABLE IF EXISTS chat_reads; DROP TABLE IF EXISTS case_messages; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS case_body_marks; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS user_profiles; DROP TABLE IF EXISTS announcements; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
         "DROP TABLE IF EXISTS cases; DROP TABLE IF EXISTS doctors; DROP TABLE IF EXISTS hospital_specialties;"
         "DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS specialties; DROP TABLE IF EXISTS ambulance_partners;"
         "DROP TABLE IF EXISTS wards; DROP TABLE IF EXISTS areas; DROP TABLE IF EXISTS divisions;"
@@ -902,6 +917,8 @@ def migrate(c: sqlite3.Connection) -> None:
             for col, decl in (("feedback_rating", "INTEGER CHECK (feedback_rating BETWEEN 1 AND 5)"), ("feedback_comment", "TEXT"),
                               ("feedback_at", "TEXT"), ("feedback_asked_at", "TEXT")):
                 _add_column(c, "bookings", col, decl)
+        if _columns(c, "customer_notifications"):
+            _add_column(c, "customer_notifications", "announcement_id", "INTEGER")
         if _columns(c, "customer_patient_photos"):
             _add_column(c, "customer_patient_photos", "stored_as", "TEXT")
         if _columns(c, "customer_items"):

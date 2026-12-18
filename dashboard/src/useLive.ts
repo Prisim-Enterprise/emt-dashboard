@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "./api";
-import { can, logout } from "./auth";
+import { api, http } from "./api";
+import { can } from "./auth";
 import { openLive, type LiveLink } from "./live";
 import type { AlertItem, Area, Case, ChatMessage, Hospital, Me, Responder, Stats } from "./types";
 
@@ -119,13 +119,12 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
        onClose: (reason) => {
         setConnected(false);
         if (stopped) return;
-        if (reason === "unauthorized") {
-          stopped = true;
-          logout("Your session has ended or expired. Please sign in again.");
-        } else if (reason === "forbidden") {
+        if (reason === "forbidden") {
           stopped = true; // retrying can't help: this role may not use the live feed
           setLiveError("Live updates are not available for your account.");
         } else {
+          // The live feed refused the token: ask the API, which signs the user out only if the session has really ended.
+          if (reason === "unauthorized") http.get("/me").catch(() => undefined);
           timer = window.setTimeout(connect, Math.min(1000 * 2 ** retry++, 10000));
         }
        },

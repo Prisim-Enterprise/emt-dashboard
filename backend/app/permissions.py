@@ -82,6 +82,8 @@ ALL = "*"  # ADMIN holds every permission
 #                         and devices (USER_APP only; each install sees only its own data)
 #   patients.view         GET /patients...: customers' family profiles and the documents they chose to share with doctors
 #                         (health data; every opening is logged), WebSocket "patient"
+#   announcements.manage  GET/POST /admin/announcements, withdraw one (admin: messages to the field apps)
+#   announcements.read    GET /announcements: the announcements addressed to the caller's own kind of app
 #   dev.reset             POST /dev/reset (also needs EMT_ENV=dev)
 PERMISSIONS: dict[Role, frozenset[str]] = {
     Role.ADMIN: frozenset({ALL}),
@@ -99,10 +101,10 @@ PERMISSIONS: dict[Role, frozenset[str]] = {
     }),
     Role.DOCTOR: frozenset({"cases.view", "patients.view", "alerts.view", "clinical.view", "guidance.give", "cases.decide", "body.mark", "treatment.update", "chat.view", "chat.post", "chat.call"}),
     Role.AUDITOR: frozenset({"cases.view", "ops.view", "hospitals.view", "master.view", "config.audit_view", "alerts.view", "chat.view", "reports.view", "audit.view"}),
-    Role.USER_APP: frozenset({"cases.create", "cases.view_own", "feedback.give", "patient.edit", "customer.self", "cases.caller"}),
+    Role.USER_APP: frozenset({"cases.create", "cases.view_own", "feedback.give", "patient.edit", "customer.self", "cases.caller", "announcements.read"}),
     Role.RESPONDER: frozenset({
         "cases.view_scoped", "cases.transition.assigned", "hospitals.view",
-        "responders.view_self", "responders.self", "cases.clinical", "patient.edit", "vitals.record", "chat.scoped",
+        "responders.view_self", "responders.self", "cases.clinical", "patient.edit", "vitals.record", "chat.scoped", "announcements.read",
     }),
     Role.HOSPITAL: frozenset({
         "cases.view_scoped", "cases.transition.own_hospital", "prealerts.respond", "hospitals.update_beds", "treatment.update", "chat.scoped",

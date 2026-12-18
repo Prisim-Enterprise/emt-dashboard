@@ -12,7 +12,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from . import master, config
+from . import customer, master, config
 from . import services as svc
 from .auth import User, require
 from .emergency import EmergencyType
@@ -436,6 +436,58 @@ async def reset_password(user_id: int, user: User = Depends(users_manage)):
     pw_hash = await asyncio.to_thread(hash_password, password)
     updated = master.reset_user_password(user_id, pw_hash, user.actor)
     return {"user": updated, "temporary_password": password}
+
+
+# ---------------------------------------------------------------- announcements to the field apps
+
+class AnnouncementIn(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    body: str = Field(min_length=1, max_length=2000)
+    audiences: list[Literal["USER_APP", "BIKE", "AMBULANCE"]] = Field(min_length=1, max_length=3)
+
+
+announcements_manage = require("announcements.manage")
+
+
+def _app_copy(row: dict) -> dict:
+    return {"id": row["id"], "title": row["title"], "body": row["body"], "created_at": row["created_at"]}
+
+
+@router.get("/api/admin/announcements")
+async def list_announcements(_: User = Depends(announcements_manage)):
+    return master.list_announcements()
+
+
+@router.post("/api/admin/announcements", status_code=201)
+async def create_announcement(body: AnnouncementIn, user: User = Depends(announcements_manage)):
+    """Send an announcement to the chosen apps. Open apps get it live; the others read it the next time they ask."""
+    row = master.create_announcement(body.title, body.body, list(body.audiences), user.actor)
+    await hub.send_announcement(
+        {"type": "announcement", "action": "new", "announcement": _app_copy(row)}, row["audiences"], customer.announcement_entries(row["id"]),
+    )
+    await hub.broadcast({"type": "config", "entity": "announcement", "action": "create", "id": row["id"]})
+    return row
+
+
+@router.post("/api/admin/announcements/{announcement_id}/withdraw")
+async def withdraw_announcement(announcement_id: int, user: User = Depends(announcements_manage)):
+    row = master.withdraw_announcement(announcement_id, user.actor)
+    await hub.send_announcement({"type": "announcement", "action": "withdrawn", "announcement": {"id": row["id"]}}, row["audiences"], [])
+    await hub.broadcast({"type": "config", "entity": "announcement", "action": "withdraw", "id": row["id"]})
+    return row
+
+
+@router.get("/api/announcements")
+async def my_announcements(user: User = Depends(require("announcements.read"))):
+    """For the field apps: the current announcements addressed to this kind of app (the customer app, a bike or an
+    ambulance). An admin sees all current ones."""
+    if user.role.value == "USER_APP":
+        audience = "USER_APP"
+    elif user.role.value == "RESPONDER":
+        audience = svc.get_responder(user.responder_id)["type"]
+    else:
+        audience = None
+    return master.announcements_for(audience)
 
 
 # ---------------------------------------------------------------- customer-app installs

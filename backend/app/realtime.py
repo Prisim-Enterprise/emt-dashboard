@@ -84,6 +84,36 @@ class Hub:
             except Exception:
                 self.clients.pop(ws, None)
 
+    async def send_announcement(self, message: dict, audiences: list[str], entries: list[tuple[int, str, dict]]) -> None:
+        """An admin announcement (or its withdrawal) to the field apps it is addressed to: bike and ambulance devices by
+        their vehicle type, and each customer install its own inbox entry (`entries`, as
+        customer.announcement_entries gives them). Staff dashboards are told with a "config" message instead."""
+        from . import services as svc  # imported here: services does not depend on the hub, and this keeps it that way
+        vehicle = {r["id"]: r["type"] for r in svc.list_responders()} if {"BIKE", "AMBULANCE"} & set(audiences) else {}
+        if broadcaster.enabled:
+            items = [(responder_topic(rid), message) for rid, kind in vehicle.items() if kind in audiences]
+            items += [(install_topic(f"user-app:{name}"), {"type": "notification", "notification": entry}) for _, name, entry in entries]
+            for start in range(0, len(items), 100):
+                await broadcaster.send(items[start:start + 100])
+        data = json.dumps(message, default=str)
+        inbox = {install_id: json.dumps({"type": "notification", "notification": entry}, default=str) for install_id, _, entry in entries}
+        now = datetime.now(timezone.utc)
+        for ws, (_can, expires, _role, responder_id, hospital_id, customer_actor, user_id) in list(self.clients.items()):
+            if now >= expires:
+                continue
+            if customer_actor is not None:
+                payload = inbox.get(user_id)
+            elif responder_id is not None:
+                payload = data if vehicle.get(responder_id) in audiences else None
+            else:
+                payload = None
+            if payload is None:
+                continue
+            try:
+                await ws.send_text(payload)
+            except Exception:
+                self.clients.pop(ws, None)
+
     def disconnect(self, ws: WebSocket) -> None:
         self.clients.pop(ws, None)
 
