@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useEffect, useState, type FormEvent } from "react";
 import { api } from "../api";
 import { EMERGENCY_LABEL, STATUS_LABEL } from "../format";
@@ -61,7 +62,7 @@ export function NewCallDialog({ point, canTriage, onCancel, onCreated, onAttache
     }
   }
 
-  return (
+  return createPortal(
     <div className="modal-backdrop" onClick={onCancel}>
       <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
         <h2>New phone call</h2>
@@ -124,6 +125,7 @@ export function NewCallDialog({ point, canTriage, onCancel, onCreated, onAttache
           </button>
         </div>
       </form>
-    </div>
+    </div>,
+    document.body, // outside the frosted panels: a blurred ancestor would trap a fixed pop-up inside itself
   );
 }

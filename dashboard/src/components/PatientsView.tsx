@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useEffect, useState } from "react";
 import { blobUrl, http } from "../api";
 import { href } from "../router";
@@ -233,12 +234,13 @@ function RecordViewer({ installId, record, onClose }: { installId: number; recor
     return () => window.removeEventListener("keydown", on);
   }, [onClose]);
 
-  return (
+  return createPortal(
     <div className="record-viewer" role="dialog" aria-modal="true" aria-label={record.title}>
       <div className="row"><h3>{record.title}</h3><button autoFocus onClick={onClose}>Close</button></div>
       {error && <div className="login-msg error">The document could not be opened: {error}</div>}
       {!url && !error && <p>Loading…</p>}
       {url && (record.mimeType === "application/pdf" ? <iframe src={url} title={record.title} /> : <img src={url} alt={record.title} />)}
-    </div>
+    </div>,
+    document.body, // outside the frosted panels: a blurred ancestor would trap a fixed pop-up inside itself
   );
 }

@@ -792,3 +792,5 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .table.attended td { vertical-align: top; }
 .table.attended { background: transparent; }
 .pill.rented { background: var(--violet-soft); color: #5b3fb5; margin-left: 0; }
+/* Pop-ups never grow taller than the screen: they scroll inside instead. */
+.modal { max-height: 94vh; overflow-y: auto; }
