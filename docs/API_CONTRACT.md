@@ -481,6 +481,21 @@ GET /api/health
 ```
 
 
+#### `GET /api/announcements`
+
+The current announcements the admin sent to the customer app, newest first. The same announcements also arrive in the inbox (`GET /api/app/v1/notifications`, type `general`), so an app that shows the inbox needs nothing more.
+
+**Request**
+```http
+GET /api/announcements
+Authorization: Bearer <token>
+```
+**Response** `200`
+```json
+[]
+```
+
+
 ### 1.4 Errors the customer app must handle
 
 | Code | When you get it | What to do |
@@ -1841,6 +1856,28 @@ GET /api/health
 ```
 
 
+#### `GET /api/announcements`
+
+The current announcements the admin sent to your kind of app (a bike sees those for the biker app, an ambulance those for the ambulance app), newest first. Read it when the app opens. While the live feed is open a new one arrives as `{"type": "announcement", "action": "new", "announcement": {...}}`, and `"action": "withdrawn"` with only the `id` means: stop showing it.
+
+**Request**
+```http
+GET /api/announcements
+Authorization: Bearer <token>
+```
+**Response** `200`
+```json
+[
+  {
+    "id": 1,
+    "title": "Demo: road closed near the base",
+    "body": "Demo message. Use the service road until 6 pm.",
+    "created_at": "2026-12-18T11:37:10.384+00:00"
+  }
+]
+```
+
+
 ### 2.4 Errors the rider app must handle
 
 | Code | When you get it | What to do |
@@ -2104,6 +2141,7 @@ same locations as section 0. The endpoints it may call are exactly the rider app
 | `POST /api/responders/{responder_id}/status` | Go on or off shift |
 | `GET /api/responders` | Its own record only |
 | `GET /api/hospitals` | Destination hospital, beds and specialties (read only) |
+| `GET /api/announcements` | The admin's current announcements for the ambulance app |
 | `GET /api/cases` | The case it is on |
 | `GET /api/cases/{case_id}` | The full case (patient, vitals, assessment, destination hospital) |
 | `GET /api/cases/{case_id}/photos/{photo_id}` | A photo the caller added from the app |

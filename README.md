@@ -443,3 +443,14 @@ Locally nothing changes: with no `DATABASE_URL` the API uses the SQLite file, th
 ## What's next
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for the full build plan, milestone by milestone.
+
+## Announcements to the apps
+
+Admin > Announcements sends a message to the kinds of app the admin ticks: user app, biker app, ambulance app.
+
+- Field apps read `GET /api/announcements` with their own login: it returns the current announcements addressed to
+  that kind of app (`id`, `title`, `body`, `created_at`), newest first. A bike sees bike announcements, an ambulance
+  sees ambulance ones.
+- Apps with an open live feed also get `{"type": "announcement", "action": "new" | "withdrawn", "announcement": {...}}`.
+- The user app needs no change: the announcement is copied into each install's notification inbox (type `general`).
+- Withdrawing an announcement hides it from the apps and removes it from the user app inboxes; it stays in the admin's list.

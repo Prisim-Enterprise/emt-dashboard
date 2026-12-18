@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from . import config
+from . import customer
 from .db import ALERT_DEFAULTS, now_iso
 from .geo import BoundaryError, validate_boundary
 from .permissions import DEVICE_ROLES, Role
@@ -796,6 +797,76 @@ def reset_user_password(user_id: int, password_hash: str, actor: str) -> dict:
         after = public_user(_user(user_id))
         audit(actor, "user", user_id, "reset_password", before, after)
     return after
+
+
+# ---------------------------------------------------------------- announcements to the field apps
+
+# Which apps an announcement can go to, and the column that says so.
+ANNOUNCEMENT_AUDIENCES = {"USER_APP": "to_user_app", "BIKE": "to_bike", "AMBULANCE": "to_ambulance"}
+
+
+def _announcement_out(r: dict) -> dict:
+    return {
+        "id": r["id"], "title": r["title"], "body": r["body"],
+        "audiences": [a for a, col in ANNOUNCEMENT_AUDIENCES.items() if r[col]],
+        "created_at": r["created_at"], "created_by": r["created_by"],
+        "withdrawn_at": r["withdrawn_at"], "withdrawn_by": r["withdrawn_by"], "active": r["withdrawn_at"] is None,
+    }
+
+
+def _announcement(announcement_id: int) -> dict:
+    row = _one("SELECT * FROM announcements WHERE id = ?", (announcement_id,))
+    if not row:
+        raise NotFound(f"Announcement {announcement_id} not found")
+    return row
+
+
+def list_announcements(limit: int = 200) -> list[dict]:
+    """Every announcement, newest first, withdrawn ones included (the admin's list)."""
+    return [_announcement_out(r) for r in _all("SELECT * FROM announcements ORDER BY id DESC LIMIT ?", (limit,))]
+
+
+def announcements_for(audience: str | None, limit: int = 50) -> list[dict]:
+    """What one kind of app shows: the announcements addressed to it that are not withdrawn, newest first.
+    `audience` None = all of them (an admin looking at the same endpoint)."""
+    where = "withdrawn_at IS NULL"
+    if audience is not None:
+        where += f" AND {ANNOUNCEMENT_AUDIENCES[audience]} = 1"
+    rows = _all(f"SELECT * FROM announcements WHERE {where} ORDER BY id DESC LIMIT ?", (limit,))
+    return [{"id": r["id"], "title": r["title"], "body": r["body"], "created_at": r["created_at"]} for r in rows]
+
+
+def create_announcement(title: str, body: str, audiences: list[str], actor: str) -> dict:
+    """Store an announcement for the chosen apps. For the customer app it is also copied into every install's inbox.
+    One transaction with its config_audit row."""
+    title, body = title.strip(), body.strip()
+    chosen = [a for a in ANNOUNCEMENT_AUDIENCES if a in audiences]
+    if not title or not body:
+        raise BadRequest("An announcement needs a title and a message")
+    if not chosen:
+        raise BadRequest("Choose at least one app to send the announcement to")
+    with _tx():
+        at = now_iso()
+        cols = ", ".join(ANNOUNCEMENT_AUDIENCES.values())
+        cur = conn().execute(
+            f"INSERT INTO announcements (title, body, {cols}, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (title, body, *(1 if a in chosen else 0 for a in ANNOUNCEMENT_AUDIENCES), at, actor),
+        )
+        new_id = cur.lastrowid
+        inboxes = customer.deliver_announcement(new_id, title, body, at) if "USER_APP" in chosen else 0
+        audit(actor, "announcement", new_id, "create", None, {"title": title, "audiences": chosen, "customer_inboxes": inboxes})
+    return {**_announcement_out(_announcement(new_id)), "customer_inboxes": inboxes}
+
+
+def withdraw_announcement(announcement_id: int, actor: str) -> dict:
+    """Stop showing an announcement in the apps (and take it out of the customer inboxes). It stays in the admin's list."""
+    with _tx():
+        row = _announcement(announcement_id)
+        if row["withdrawn_at"] is None:
+            conn().execute("UPDATE announcements SET withdrawn_at = ?, withdrawn_by = ? WHERE id = ?", (now_iso(), actor, announcement_id))
+            customer.remove_announcement(announcement_id)
+            audit(actor, "announcement", announcement_id, "withdraw", {"active": True}, {"active": False})
+    return _announcement_out(_announcement(announcement_id))
 
 
 # ---------------------------------------------------------------- customer-app installs

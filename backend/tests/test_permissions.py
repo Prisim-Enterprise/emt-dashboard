@@ -178,6 +178,11 @@ ROWS = [
     Row("PUT /admin/users/{id}/profile", "NEW", "PUT", lambda x: "/api/admin/users/2/profile", {"designation": "Demo"}, {R.ADMIN}),
     Row("POST /admin/users/{id}/reset-password", "NEW", "POST", lambda x: "/api/admin/users/2/reset-password", None, {R.ADMIN}),
     Row("POST /admin/users/{id}/deactivate", "NEW", "POST", lambda x: "/api/admin/users/2/deactivate", None, {R.ADMIN}),
+    Row("GET /admin/announcements", "NEW", "GET", lambda x: "/api/admin/announcements", None, {R.ADMIN}),
+    Row("POST /admin/announcements", "NEW", "POST", lambda x: "/api/admin/announcements",
+        {"title": "Demo", "body": "Demo message", "audiences": ["BIKE"]}, {R.ADMIN}),
+    Row("POST /admin/announcements/{id}/withdraw", "NEW", "POST", lambda x: f"/api/admin/announcements/{x['announcement']}/withdraw", None, {R.ADMIN}),
+    Row("GET /announcements", "NEW", "GET", lambda x: "/api/announcements", None, {R.ADMIN, R.USER_APP, R.RESPONDER}),
 ]
 
 
@@ -187,7 +192,8 @@ def _prepare(c, setup):
     c.post("/api/cases", json={**SOS, "source": "CALL", "priority": "CRITICAL"}, headers=H(c, USERS[R.DISPATCH]))  # raises an alert
     alert = c.get("/api/alerts", headers=H(c, USERS[R.DISPATCH])).json()[0]["id"]
     install = c.post("/api/app/register", json={"registration_key": config.DEV_APP_KEY}).json()["install_id"]
-    return {"case": case, "jay2": responder_ids(c)["B-JAY-2"], "alert": alert, "install": install}
+    announcement = c.post("/api/admin/announcements", json={"title": "Demo", "body": "Demo message", "audiences": ["BIKE"]}, headers=H(c, USERS[R.ADMIN])).json()["id"]
+    return {"case": case, "jay2": responder_ids(c)["B-JAY-2"], "alert": alert, "install": install, "announcement": announcement}
 
 
 @pytest.mark.parametrize("row", ROWS, ids=[r.name for r in ROWS])
