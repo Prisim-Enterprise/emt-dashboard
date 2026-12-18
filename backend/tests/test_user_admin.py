@@ -192,3 +192,67 @@ def test_user_changes_are_audited_without_passwords_or_hashes():
     everything = json.dumps(c.get("/api/admin/audit?limit=500").json())
     for secret in ("very-secret-temp-1", temp, "scrypt$", "password_hash", PASSWORD):
         assert secret not in everything, f"{secret!r} leaked into the audit log"
+
+
+# ---------------------------------------------------------------- profile (personal, licence, certification)
+
+def test_admin_keeps_a_profile_for_a_user_and_the_log_holds_no_personal_values():
+    c = admin()
+    uid = user_id(c, "B-JAY-1")
+    empty = c.get(f"/api/admin/users/{uid}/profile").json()
+    assert empty["user"]["username"] == "B-JAY-1" and empty["vehicle"]["type"] == "BIKE"
+    assert set(empty["profile"].values()) == {None} and empty["updated_at"] is None
+    body = {"phone": "+91 90000 00001", "blood_group": "O+", "licence_number": "KA01-DEMO-0001", "licence_class": "MCWG",
+            "licence_expires_on": "2030-01-31", "emergency_contact_name": "Demo Contact", "designation": " Bike responder (demo) "}
+    r = c.put(f"/api/admin/users/{uid}/profile", json=body)
+    assert r.status_code == 200, r.text
+    saved = r.json()
+    assert saved["profile"]["licence_number"] == "KA01-DEMO-0001" and saved["profile"]["designation"] == "Bike responder (demo)"
+    assert saved["updated_by"] == "admin:admin" and saved["profile"]["email"] is None
+    # only the fields sent change; an empty text clears one
+    after = c.put(f"/api/admin/users/{uid}/profile", json={"licence_class": "", "email": "demo@example.invalid"}).json()["profile"]
+    assert after["licence_class"] is None and after["email"] == "demo@example.invalid" and after["phone"] == "+91 90000 00001"
+    log = [a for a in c.get("/api/admin/audit").json() if a["entity"] == "user_profile"]
+    assert len(log) == 2 and log[0]["after"] == {"fields_changed": ["email", "licence_class"]}
+    assert "KA01-DEMO-0001" not in json.dumps(log) and "90000" not in json.dumps(log)
+    # saving the same values again writes nothing
+    c.put(f"/api/admin/users/{uid}/profile", json={"email": "demo@example.invalid"})
+    assert len([a for a in c.get("/api/admin/audit").json() if a["entity"] == "user_profile"]) == 2
+
+
+def test_profile_is_validated_and_admin_only():
+    c = admin()
+    uid = user_id(c, "asha")
+    for bad in ({"licence_expires_on": "31-01-2030"}, {"blood_group": "Z"}, {"phone": "abc"}, {"email": "nope"}, {"notes": "x" * 1001}):
+        assert c.put(f"/api/admin/users/{uid}/profile", json=bad).status_code == 422, bad
+    assert c.get("/api/admin/users/999999/profile").status_code == 404
+    for who in ("asha", "dr.rao", "auditor", "B-JAY-1"):
+        assert c.get(f"/api/admin/users/{uid}/profile", headers=H(c, who)).status_code == 403
+        assert c.put(f"/api/admin/users/{uid}/profile", json={"notes": "x"}, headers=H(c, who)).status_code == 403
+
+
+def test_admin_sees_which_requests_a_user_attended_and_when():
+    c = admin()
+    from helpers import SOS
+    asha, bike = H(c, "asha"), H(c, "B-JAY-1")
+    first = c.post("/api/cases", json=SOS, headers=H(c, "demo-app")).json()["id"]
+    second = c.post("/api/cases", json=SOS, headers=H(c, "demo-app")).json()["id"]
+    assert c.post(f"/api/cases/{first}/triage", json={"priority": "HIGH"}, headers=asha).status_code == 200
+    bike_id = c.get("/api/responders", headers=bike).json()[0]["id"]
+    assert c.post(f"/api/cases/{first}/assign-bike", json={"responder_id": bike_id}, headers=asha).status_code == 200
+    assert c.post(f"/api/cases/{first}/transition", json={"to": "BIKE_EN_ROUTE"}, headers=bike).status_code == 200
+    assert c.post(f"/api/cases/{first}/transition", json={"to": "BIKE_ON_SCENE"}, headers=bike).status_code == 200
+    assert c.post(f"/api/cases/{second}/triage", json={"priority": "NORMAL"}, headers=asha).status_code == 200
+
+    rider = c.get(f"/api/admin/users/{user_id(c, 'B-JAY-1')}/requests").json()
+    assert rider["actor"] == "bike:B-JAY-1" and [i["case_id"] for i in rider["items"]] == [first]
+    item = rider["items"][0]
+    assert [s["to_status"] for s in item["steps"]] == ["BIKE_EN_ROUTE", "BIKE_ON_SCENE"]
+    assert item["first_at"] == item["steps"][0]["at"] <= item["last_at"] == item["steps"][-1]["at"]
+    assert item["status"] == "BIKE_ON_SCENE" and item["priority"] == "HIGH" and item["code"].startswith("EMT-")
+    assert "description" not in item and "caller_phone" not in item  # no clinical or caller detail here
+
+    dispatcher = c.get(f"/api/admin/users/{user_id(c, 'asha')}/requests").json()
+    assert dispatcher["actor"] == "dispatcher:asha" and [i["case_id"] for i in dispatcher["items"]] == [second, first]
+    assert c.get(f"/api/admin/users/{user_id(c, 'auditor')}/requests").json()["items"] == []
+    assert c.get(f"/api/admin/users/{user_id(c, 'asha')}/requests", headers=asha).status_code == 403

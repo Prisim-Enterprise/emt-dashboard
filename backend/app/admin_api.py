@@ -27,7 +27,7 @@ Name = Field(min_length=1, max_length=120)
 Phone = Field(default=None, max_length=20)
 
 STAFF = Literal["ADMIN", "DISPATCH", "OPERATIONS", "DOCTOR", "AUDITOR"]
-NULLABLE = {"phone", "contact", "registration_no", "boundary", "crew_name", "contact_phone"}  # may be cleared by sending null; others may not
+NULLABLE = {"phone", "contact", "registration_no", "boundary", "crew_name", "contact_phone", "rented_from", "rent_until"}  # may be cleared by sending null; others may not
 
 view = require("master.view")
 manage = require("master.manage")
@@ -149,6 +149,9 @@ class ResponderIn(BaseModel):
     ambulance_level: Literal["BLS", "ALS"] | None = None  # ambulances only
     operator: Literal["OWN", "PARTNER"] = "OWN"            # ambulances only
     partner_id: int | None = None
+    ownership: Literal["OWNED", "RENTED"] = "OWNED"      # own fleet or rented (a partner's ambulance is neither)
+    rented_from: str | None = Field(default=None, max_length=120)
+    rent_until: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     lat: float | None = Field(default=None, **LAT)
     lng: float | None = Field(default=None, **LNG)
 
@@ -162,6 +165,9 @@ class ResponderPatch(BaseModel):
     ambulance_level: Literal["BLS", "ALS"] | None = None
     operator: Literal["OWN", "PARTNER"] | None = None
     partner_id: int | None = None
+    ownership: Literal["OWNED", "RENTED"] | None = None   # own fleet or rented (a partner's ambulance is neither)
+    rented_from: str | None = Field(default=None, max_length=120)
+    rent_until: str | None = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
 
 
 class SlaRuleIn(BaseModel):
@@ -206,6 +212,31 @@ class UserIn(BaseModel):
 class UserPatch(BaseModel):
     role: STAFF | None = None
     display_name: str | None = Field(default=None, min_length=1, max_length=120)
+
+
+_DAY = r"^(\d{4}-\d{2}-\d{2})?$"  # a date, or empty to clear it
+_PHONE = r"^(\+?[0-9 ()-]{6,20})?$"
+
+
+class UserProfileIn(BaseModel):
+    """Every field is optional: only the ones sent change. An empty text clears a field."""
+    phone: str | None = Field(default=None, pattern=_PHONE)
+    email: str | None = Field(default=None, max_length=160, pattern=r"^([^@\s]+@[^@\s]+\.[^@\s]+)?$")
+    date_of_birth: str | None = Field(default=None, pattern=_DAY)
+    gender: Literal["", "MALE", "FEMALE", "OTHER"] | None = None
+    blood_group: Literal["", "A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"] | None = None
+    address: str | None = Field(default=None, max_length=400)
+    emergency_contact_name: str | None = Field(default=None, max_length=120)
+    emergency_contact_phone: str | None = Field(default=None, pattern=_PHONE)
+    employee_id: str | None = Field(default=None, max_length=40)
+    designation: str | None = Field(default=None, max_length=80)
+    joined_on: str | None = Field(default=None, pattern=_DAY)
+    licence_number: str | None = Field(default=None, max_length=40)
+    licence_class: str | None = Field(default=None, max_length=40)
+    licence_expires_on: str | None = Field(default=None, pattern=_DAY)
+    certification: str | None = Field(default=None, max_length=160)
+    certification_expires_on: str | None = Field(default=None, pattern=_DAY)
+    notes: str | None = Field(default=None, max_length=1000)
 
 
 # ---------------------------------------------------------------- reads
@@ -369,6 +400,23 @@ async def create_user(body: UserIn, user: User = Depends(users_manage)):
 @router.patch("/api/admin/users/{user_id}")
 async def patch_user(user_id: int, body: UserPatch, user: User = Depends(users_manage)):
     return master.update_user(user_id, _changes(body), user.actor)
+
+
+@router.get("/api/admin/users/{user_id}/profile")
+async def get_user_profile(user_id: int, _: User = Depends(users_manage)):
+    """The account with its personal, employment, licence and certification details."""
+    return master.get_user_profile(user_id)
+
+
+@router.get("/api/admin/users/{user_id}/requests")
+async def get_user_requests(user_id: int, limit: int = Query(default=100, ge=1, le=500), _: User = Depends(users_manage)):
+    """Which requests this account attended and when: each case with the steps the account took on it."""
+    return master.user_requests(user_id, limit)
+
+
+@router.put("/api/admin/users/{user_id}/profile")
+async def put_user_profile(user_id: int, body: UserProfileIn, user: User = Depends(users_manage)):
+    return master.update_user_profile(user_id, body.model_dump(exclude_unset=True, exclude_none=True), user.actor)
 
 
 @router.post("/api/admin/users/{user_id}/deactivate")

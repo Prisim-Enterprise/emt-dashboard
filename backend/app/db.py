@@ -394,6 +394,18 @@ CREATE TABLE IF NOT EXISTS users (
     CHECK ((role = 'RESPONDER') = (responder_id IS NOT NULL)),
     CHECK ((role = 'HOSPITAL') = (hospital_id IS NOT NULL))
 );
+-- Personal and employment details of a staff or crew account, kept by an admin. Personal data: admins only.
+CREATE TABLE IF NOT EXISTS user_profiles (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id),
+    phone TEXT, email TEXT, date_of_birth TEXT, gender TEXT, blood_group TEXT, address TEXT,
+    emergency_contact_name TEXT, emergency_contact_phone TEXT,
+    employee_id TEXT, designation TEXT, joined_on TEXT,
+    licence_number TEXT, licence_class TEXT, licence_expires_on TEXT,
+    certification TEXT, certification_expires_on TEXT,
+    notes TEXT,
+    updated_at TEXT NOT NULL,
+    updated_by TEXT NOT NULL
+);
 -- Every login attempt. No foreign key on user_id: the log must outlive the user row.
 CREATE TABLE IF NOT EXISTS auth_events (
     id INTEGER PRIMARY KEY,
@@ -697,7 +709,7 @@ def lock_conn():
 
 # Bump when SCHEMA / AUTH_SCHEMA / migrate() change. A PostgreSQL database that already carries this version skips the DDL at
 # start-up (a serverless function cold-starts often, and 60 CREATE statements per start is wasted work and a race).
-SCHEMA_VERSION = "5"  # 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case
+SCHEMA_VERSION = "6"  # 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case; 6: user_profiles, rented vehicles
 _PG_LOCK = 7_243_001  # advisory-lock key that serialises schema creation between instances starting at the same time
 
 
@@ -878,6 +890,10 @@ def migrate(c: sqlite3.Connection) -> None:
         # Who is on each vehicle and how the caller reaches them (shared with the caller while the vehicle is coming).
         _add_column(c, "responders", "crew_name", "TEXT")
         _add_column(c, "responders", "contact_phone", "TEXT")
+        # Whether a vehicle is the organisation's own or rented, and from whom and until when.
+        _add_column(c, "responders", "ownership", "TEXT NOT NULL DEFAULT 'OWNED' CHECK (ownership IN ('OWNED', 'RENTED'))")
+        _add_column(c, "responders", "rented_from", "TEXT")
+        _add_column(c, "responders", "rent_until", "TEXT")
         # Bookings: the customer's number (for the visit), who was assigned and how to reach them.
         if _columns(c, "bookings"):  # the table comes with the customer schema; an older database may not have it yet
             for col in ("contact_phone", "assigned_phone"):

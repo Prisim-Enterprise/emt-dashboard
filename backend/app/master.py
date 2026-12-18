@@ -409,6 +409,17 @@ def _responder_prepare(v: dict, current: dict | None) -> dict:
     for key in ("crew_name", "contact_phone"):
         if key in out:
             out[key] = (out[key] or "").strip() or None
+    # Own fleet, rented, or (ambulances) a partner's: a partner's vehicle is neither ours nor rented by us.
+    ownership = out.get("ownership") or "OWNED"
+    rented_from = (out.get("rented_from") or "").strip() or None
+    if ownership == "RENTED":
+        if out.get("operator") == "PARTNER":
+            raise BadRequest("A partner's ambulance cannot also be marked as rented")
+        if not rented_from:
+            raise BadRequest("A rented vehicle needs who it is rented from")
+        out = {**out, "ownership": "RENTED", "rented_from": rented_from, "rent_until": out.get("rent_until") or None}
+    else:
+        out = {**out, "ownership": "OWNED", "rented_from": None, "rent_until": None}
     return out
 
 
@@ -428,7 +439,7 @@ def _responder_activate(row: dict) -> None:
 RESPONDER = Spec(
     "responder", "responders", "responder",
     ("code", "type", "area_id", "lat", "lng", "status", "last_seen", "registration_no", "ambulance_level", "operator", "partner_id",
-     "crew_name", "contact_phone"),
+     "crew_name", "contact_phone", "ownership", "rented_from", "rent_until"),
     prepare=_responder_prepare, can_deactivate=_responder_deactivate, can_activate=_responder_activate,
 )
 
@@ -699,6 +710,82 @@ def set_user_active(user_id: int, active: bool, acting_user_id: int, actor: str)
         if after != before:
             audit(actor, "user", user_id, "activate" if active else "deactivate", before, after)
     return after
+
+
+PROFILE_FIELDS = (
+    "phone", "email", "date_of_birth", "gender", "blood_group", "address", "emergency_contact_name", "emergency_contact_phone",
+    "employee_id", "designation", "joined_on", "licence_number", "licence_class", "licence_expires_on",
+    "certification", "certification_expires_on", "notes",
+)
+
+
+def _profiled_user(user_id: int) -> dict:
+    row = _user(user_id)
+    if row["role"] == "USER_APP":
+        raise BadRequest("App installs have no staff profile")
+    return row
+
+
+def get_user_profile(user_id: int) -> dict:
+    """The account plus its personal and employment details (every field None until an admin fills it in)."""
+    user = public_user(_profiled_user(user_id))
+    row = _one("SELECT * FROM user_profiles WHERE user_id = ?", (user_id,)) or {}
+    vehicle = _one("SELECT code, type, registration_no FROM responders WHERE id = ?", (user["responder_id"],)) if user["responder_id"] else None
+    return {"user": user, "vehicle": vehicle, "profile": {k: row.get(k) for k in PROFILE_FIELDS},
+            "updated_at": row.get("updated_at"), "updated_by": row.get("updated_by")}
+
+
+def update_user_profile(user_id: int, changes: dict, actor: str) -> dict:
+    """Set the given profile fields (an empty text clears one). The change log keeps which fields changed, not their
+    values: phone numbers, addresses and licence numbers stay out of the audit trail."""
+    with _tx():
+        _profiled_user(user_id)
+        before = _one("SELECT * FROM user_profiles WHERE user_id = ?", (user_id,)) or {}
+        after = {k: before.get(k) for k in PROFILE_FIELDS}
+        for k, v in changes.items():
+            after[k] = (v.strip() or None) if isinstance(v, str) else v
+        changed = sorted(k for k in PROFILE_FIELDS if after[k] != before.get(k))
+        if changed:
+            cols = ", ".join(PROFILE_FIELDS)
+            marks = ", ".join("?" * len(PROFILE_FIELDS))
+            sets = ", ".join(f"{k} = excluded.{k}" for k in (*PROFILE_FIELDS, "updated_at", "updated_by"))
+            conn().execute(
+                f"INSERT INTO user_profiles (user_id, {cols}, updated_at, updated_by) VALUES (?, {marks}, ?, ?) "
+                f"ON CONFLICT (user_id) DO UPDATE SET {sets}",
+                (user_id, *(after[k] for k in PROFILE_FIELDS), now_iso(), actor),
+            )
+            audit(actor, "user_profile", user_id, "update", None, {"fields_changed": changed})
+    return get_user_profile(user_id)
+
+
+def user_requests(user_id: int, limit: int = 100) -> dict:
+    """The requests (cases) this account worked on, newest first, with every step it took and when. It is read from the
+    case timeline by the account's audit name, so it shows what the person really did, not what they were assigned."""
+    from .auth import _KIND  # here, not at the top: auth is the layer above this one
+
+    row = _profiled_user(user_id)
+    if row["role"] == "RESPONDER":
+        unit = _one("SELECT code, type FROM responders WHERE id = ?", (row["responder_id"],))
+        actor = f"{'bike' if unit['type'] == 'BIKE' else 'ambulance'}:{unit['code']}"
+    else:
+        actor = f"{_KIND[Role(row['role'])]}:{row['username']}"
+    events = _all("SELECT case_id, at, from_status, to_status, kind FROM case_events WHERE actor = ? ORDER BY at DESC, id DESC LIMIT 5000", (actor,))
+    by_case: dict[int, list[dict]] = {}
+    for e in events:
+        if e["case_id"] in by_case or len(by_case) < limit:
+            by_case.setdefault(e["case_id"], []).append(e)
+    if not by_case:
+        return {"actor": actor, "items": []}
+    marks = ",".join("?" * len(by_case))
+    cases = {c["id"]: c for c in _all(
+        f"SELECT c.id, c.code, c.priority, c.status, c.created_at, a.name AS area FROM cases c LEFT JOIN areas a ON a.id = c.area_id "
+        f"WHERE c.id IN ({marks})", tuple(by_case))}
+    return {"actor": actor, "items": [
+        {"case_id": cid, "code": cases[cid]["code"], "priority": cases[cid]["priority"], "status": cases[cid]["status"],
+         "area": cases[cid]["area"], "case_created_at": cases[cid]["created_at"],
+         "first_at": steps[-1]["at"], "last_at": steps[0]["at"],
+         "steps": [{"at": s["at"], "from_status": s["from_status"], "to_status": s["to_status"], "kind": s["kind"]} for s in reversed(steps)]}
+        for cid, steps in by_case.items()]}
 
 
 def reset_user_password(user_id: int, password_hash: str, actor: str) -> dict:
