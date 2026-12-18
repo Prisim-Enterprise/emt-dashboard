@@ -32,7 +32,7 @@ export function TopBar({ user, tabs, connected, liveError, extra, onChangePasswo
       <div className="brand">
         <span className="brand-logo"><BrandMark /></span>
         <div>
-          <div className="brand-title">Prisim<b>EMT</b></div>
+          <div className="brand-title"><b>EMT</b></div>
           <div className={`live ${connected ? "on" : "off"}`}>
             {connected ? "Live · Bengaluru command" : liveError ? "Live updates unavailable" : "Reconnecting…"}
           </div>

@@ -774,3 +774,13 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .login-art-brand .brand-logo { width: 84px; height: 84px; border-radius: 24px; }
 .login-art-brand .brand-logo img { width: 62px; height: auto; }
 .login-art-brand .brand-title { font-size: 24px; font-weight: 600; }
+/* Sign-in panel video: it fills the whole panel, darkened at the top and bottom so the white text stays readable.
+   Without a video (file missing, reduced motion) the panel keeps its sage look and the drawn figure. */
+.login-art .login-video { position: absolute; inset: 0; z-index: 0; background: #1c2630; pointer-events: none; }
+.login-art .login-video video { width: 100%; height: 100%; object-fit: cover; object-position: center 30%; display: block; }
+.login-art .login-video::after { content: ""; position: absolute; inset: 0;
+  background: linear-gradient(180deg, rgba(10, 18, 26, 0.55) 0%, rgba(10, 18, 26, 0) 26%, rgba(10, 18, 26, 0) 52%, rgba(10, 18, 26, 0.82) 100%); }
+.login-art:has(.login-video) { color: #fff; }
+.login-art:has(.login-video) .brand-title, .login-art:has(.login-video) .brand-title b { color: #fff; }
+.login-art:has(.login-video) h1 { text-shadow: 0 2px 18px rgba(0, 0, 0, 0.45); }
+.login-art:has(.login-video) p { opacity: 0.9; }
