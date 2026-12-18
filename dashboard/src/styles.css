@@ -706,3 +706,63 @@ ul.history { list-style: none; margin: 0; padding: 0; display: flex; flex-direct
 .btns .pick { opacity: 0.55; }
 .btns .pick.on { opacity: 1; outline: 2px solid currentColor; outline-offset: 1px; font-weight: 600; }
 .doctor-decision { background: var(--high-soft); border-radius: 6px; padding: 7px 9px; }
+
+/* ---------------------------------------------------------------- Sage glass theme
+   The look of the reference health app: a soft sage-green canvas, frosted white cards, near-black pills for the
+   chosen tab and the main action, green kept for "good" and progress. Only colours and surfaces change here; the
+   priority colours (critical red, high amber, normal blue) stay as they are so urgency reads the same. */
+:root {
+  --canvas: #d3dfd0;
+  --panel: #fbfdfa;
+  --panel-2: #f1f6ef;
+  --soft: #e4ecdf;
+  --line: rgba(52, 84, 58, 0.13);
+  --line-2: rgba(52, 84, 58, 0.22);
+  --text: #171d18;
+  --muted: #627164;
+  --brand: #3f7d52;
+  --brand-ink: #2c5f3d;
+  --brand-2: #43a35c;
+  --brand-soft: #dcebd8;
+  --ink: #171c18;
+  --glass: rgba(255, 255, 255, 0.58);
+  --glass-strong: rgba(255, 255, 255, 0.78);
+  --glass-line: rgba(255, 255, 255, 0.75);
+  --radius: 26px;
+  --shadow: 0 1px 2px rgba(40, 62, 44, 0.05), 0 12px 32px rgba(40, 62, 44, 0.10);
+  --shadow-lg: 0 22px 60px rgba(30, 50, 34, 0.24);
+}
+body, .app {
+  background:
+    radial-gradient(900px 600px at 8% -10%, rgba(255, 255, 255, 0.75), transparent 60%),
+    radial-gradient(800px 620px at 100% 100%, rgba(143, 174, 138, 0.55), transparent 62%),
+    linear-gradient(160deg, #dfe8dc 0%, #cddacb 48%, #d9e4d5 100%);
+  background-attachment: fixed;
+}
+/* Frosted surfaces. Dialogs, menus and form fields stay solid so text on them is always crisp. */
+.kpi, .queue, .detail, .card, .main-tabs, .date-pill, .user-btn, .bell, .subnav, .admin-body, .pv-card, .vcard, .res-tile, .scroll-page, button.round {
+  background: var(--glass); border-color: var(--glass-line);
+  -webkit-backdrop-filter: blur(18px) saturate(1.25); backdrop-filter: blur(18px) saturate(1.25);
+}
+.map-wrap { border-color: var(--glass-line); }
+.case-card { background: var(--glass-strong); border-color: var(--glass-line); }
+.case-card:hover:not(:disabled) { background: #fff; }
+.case-card.selected { background: #fff; border-color: var(--ink); box-shadow: 0 0 0 3px rgba(23, 28, 24, 0.12); }
+.case-card.selected::before { background: var(--ink); }
+.actions-box { background: rgba(255, 255, 255, 0.5); }
+/* Near-black pills for what is chosen and for the main action, as on the reference's "Get started". */
+.tab.on, button.primary, button.round.on { background: var(--ink); border-color: var(--ink); color: #fff; }
+button.primary:hover:not(:disabled) { background: #000; border-color: #000; }
+.kpibar > button.primary { border-radius: 22px; box-shadow: 0 12px 28px rgba(23, 28, 24, 0.28); }
+button:hover:not(:disabled) { border-color: var(--ink); }
+.tab:hover { background: rgba(255, 255, 255, 0.6); }
+.brand-title b { color: var(--brand); }
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {
+  outline-color: rgba(63, 125, 82, 0.45);
+}
+/* Sign-in: sage panel with dark text instead of the deep green one. */
+.login-art { background: radial-gradient(120% 90% at 18% 8%, #eef4ea 0%, #c3d4bf 52%, #9db59a 100%); color: var(--ink); }
+.login-art p { opacity: 0.75; }
+.login-card { background: var(--glass-strong); border-color: var(--glass-line); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); }
+.login-art .brand-title, .login-art .brand-title b { color: var(--ink); }
+.login-art .brand-title b { color: var(--brand-ink); }

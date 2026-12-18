@@ -122,3 +122,17 @@ def test_the_page_is_told_to_refresh_without_any_data():
     with c.websocket_connect(f"/ws?token={token(c, 'dr.rao')}") as ws:
         customer(c)
         assert ws.receive_json() == {"type": "patient"}
+
+
+def test_a_cancelled_request_stays_on_the_patient_record():
+    c = fresh_client()
+    h, acc = customer(c)
+    first = c.post("/api/cases", json=SOS, headers=h).json()
+    assert c.post(f"/api/cases/{first['id']}/caller-cancel", headers=h).status_code == 200
+    second = c.post("/api/cases", json=SOS, headers=h).json()
+    other_h, other = customer(c, "Other Demo Patient")
+    c.post("/api/cases", json=SOS, headers=other_h)
+    reqs = c.get(f"/api/patients/{acc}/p1", headers=H(c, "dr.rao")).json()["requests"]
+    assert [(r["caseId"], r["status"]) for r in reqs] == [(second["id"], "NEW"), (first["id"], "CANCELLED")]
+    assert set(reqs[0]) == {"caseId", "code", "status", "priority", "createdAt", "updatedAt"}  # no clinical detail
+    assert len(c.get(f"/api/patients/{other}/p1", headers=H(c, "dr.rao")).json()["requests"]) == 1

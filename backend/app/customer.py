@@ -968,7 +968,18 @@ def staff_get_patient(install_id: int, patient_id: str, actor: str) -> dict:
         "emergencyContacts": list_items(install_id, "contact"), "addresses": list_items(install_id, "address"),
         "records": [r for r in shared if r["patientId"] == patient_id],
         "otherRecords": [r for r in shared if r["patientId"] not in family],  # kept after a family member was removed
+        "requests": _account_requests(install_id),
     }
+
+
+def _account_requests(install_id: int) -> list[dict]:
+    """Every SOS this app account raised, newest first, whatever became of it: one the caller cancelled stays on record.
+    They belong to the account, not to one family member (the SOS does not say who it was for)."""
+    rows = _all("SELECT c.id, c.code, c.status, c.priority, c.created_at, c.updated_at FROM cases c WHERE c.id IN "
+                "(SELECT s.case_id FROM install_sos s WHERE s.install_id = ? AND s.attached = 0) ORDER BY c.created_at DESC LIMIT 50",
+                (install_id,))
+    return [{"caseId": r["id"], "code": r["code"], "status": r["status"], "priority": r["priority"],
+             "createdAt": r["created_at"], "updatedAt": r["updated_at"]} for r in rows]
 
 
 async def staff_patient_photo(install_id: int, patient_id: str) -> tuple[bytes, str]:
