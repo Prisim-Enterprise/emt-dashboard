@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useState, type FormEvent } from "react";
 import { api } from "../api";
 import { OUTCOME_LABEL } from "../format";
@@ -40,7 +41,7 @@ export function CloseCaseDialog({ c, canFeedback, onCancel, onClosed, onError }:
     }
   }
 
-  return (
+  return createPortal(
     <div className="modal-backdrop" onClick={onCancel}>
       <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={submit}>
         <h2>Close {c.code}</h2>
@@ -80,6 +81,7 @@ export function CloseCaseDialog({ c, canFeedback, onCancel, onClosed, onError }:
           <button className="primary" disabled={busy || !outcome}>Close case</button>
         </div>
       </form>
-    </div>
+    </div>,
+    document.body, // outside the frosted panels: a blurred ancestor would trap a fixed pop-up inside itself
   );
 }
