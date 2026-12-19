@@ -1006,8 +1006,24 @@ def _account_requests(install_id: int) -> list[dict]:
     rows = _all("SELECT c.id, c.code, c.status, c.priority, c.created_at, c.updated_at FROM cases c WHERE c.id IN "
                 "(SELECT s.case_id FROM install_sos s WHERE s.install_id = ? AND s.attached = 0) AND c.deleted_at IS NULL ORDER BY c.created_at DESC LIMIT 50",
                 (install_id,))
-    return [{"caseId": r["id"], "code": r["code"], "status": r["status"], "priority": r["priority"],
-             "createdAt": r["created_at"], "updatedAt": r["updated_at"]} for r in rows]
+    out = [{"caseId": r["id"], "code": r["code"], "status": r["status"], "priority": r["priority"],
+            "createdAt": r["created_at"], "updatedAt": r["updated_at"]} for r in rows]
+    # A cancelled request also says who cancelled it, when and (if the caller gave one) why.
+    gone = [r["caseId"] for r in out if r["status"] == "CANCELLED"]
+    if gone:
+        from .services import CALLER_CANCEL_NOTE
+        last = {}
+        for e in _all(f"SELECT case_id, actor, note, at FROM case_events WHERE to_status = 'CANCELLED' AND case_id IN ({','.join('?' * len(gone))}) ORDER BY id", tuple(gone)):
+            last[e["case_id"]] = e
+        for r in out:
+            e = last.get(r["caseId"])
+            if e:
+                by_caller = str(e["actor"]).startswith("user-app:")
+                note = e["note"] or ""
+                r["cancelledAt"] = e["at"]
+                r["cancelledByCaller"] = by_caller
+                r["cancelReason"] = (note[len(CALLER_CANCEL_NOTE) + 2:].strip() or None) if by_caller and note.startswith(CALLER_CANCEL_NOTE + ": ") else None
+    return out
 
 
 async def staff_patient_photo(install_id: int, patient_id: str) -> tuple[bytes, str]:

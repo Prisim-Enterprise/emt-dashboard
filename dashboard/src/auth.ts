@@ -61,6 +61,10 @@ function set(next: State) {
   listeners.forEach((l) => l());
 }
 set(state); // arm the timer for a session restored from sessionStorage
+// Timers stand still while a computer sleeps, so the session's end is also checked whenever the tab is looked at again.
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state.session && state.session.expiresAt <= Date.now()) logout("Your session expired. Please sign in again.");
+});
 
 export function getToken(): string | null {
   return state.session?.token ?? null;

@@ -552,9 +552,10 @@ Authorization: Bearer <token>
 **Response** `401`
 ```json
 {
-  "detail": "Invalid or expired token"
+  "detail": "This sign-in is not valid on the server"
 }
 ```
+The `detail` of a `401` says which it was: `Not authenticated` (no token sent), `Your sign-in has expired`, `This sign-in is not valid on the server` (not signed by this server, or damaged) or `This account is no longer active`. Treat every `401` the same way (sign in again); the wording is for showing to the person.
 
 *403: a case this install did not create*
 

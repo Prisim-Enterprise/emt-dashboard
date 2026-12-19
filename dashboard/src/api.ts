@@ -33,7 +33,12 @@ function unauthorized(usedToken: string | null): void {
   checking = (async () => {
     try {
       const res = await fetch(`${API_BASE}/api/me`, { headers: { Authorization: `Bearer ${usedToken}` } });
-      if (res.status === 401 && getToken() === usedToken) logout(ENDED);
+      if (res.status === 401 && getToken() === usedToken) {
+        // The server says which it was (expired, not valid on the server, account no longer active): show it.
+        let why = "";
+        try { const j = await res.json(); if (typeof j.detail === "string") why = j.detail; } catch { /* no reason given */ }
+        logout(why ? `${ENDED} (${why}.)` : ENDED);
+      }
     } catch {
       /* the network failed: that is not a sign-out */
     } finally {

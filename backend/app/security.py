@@ -96,6 +96,18 @@ def make_token(user_id: int, hours: float | None = None) -> tuple[str, datetime]
     return token, exp
 
 
+def token_problem(token: str) -> str | None:
+    """Why a token is refused, for the message shown at sign-in: "expired", "invalid" (not signed by this server, or
+    damaged) or None when the token itself is fine. Never logs or returns the token."""
+    try:
+        jwt.decode(token, jwt_secret(), algorithms=[ALGORITHM], options={"require": ["exp", "iat", "sub"], "verify_iat": False})
+        return None
+    except jwt.ExpiredSignatureError:
+        return "expired"
+    except (jwt.PyJWTError, ValueError, TypeError):
+        return "invalid"
+
+
 def read_token(token: str) -> tuple[int, datetime] | None:
     """Returns (user_id, expiry) for a valid, unexpired token; None otherwise."""
     try:
