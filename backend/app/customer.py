@@ -1062,12 +1062,16 @@ def _any_booking(booking_id: str) -> dict:
 
 
 def staff_list_bookings(scope: str = "upcoming", day: str | None = None, month: str | None = None) -> list[dict]:
-    """upcoming: confirmed visits that have not ended, soonest first. all: everything, newest slot first.
+    """upcoming: confirmed visits that have not ended, soonest first. current: the same plus the cancelled ones whose time
+    has not passed, so a cancelled booking stays on the board, marked. all: everything, newest slot first.
     day (YYYY-MM-DD, India time) narrows either to that day; month (YYYY-MM, India time) to that month, for the calendar."""
     sql, args = "SELECT * FROM bookings", []
     clauses = []
     if scope == "upcoming":
         clauses.append("status = 'confirmed' AND slot_end >= ?")
+        args.append(now_iso())
+    elif scope == "current":
+        clauses.append("status IN ('confirmed', 'cancelled') AND slot_end >= ?")
         args.append(now_iso())
     if day:
         try:
@@ -1087,7 +1091,7 @@ def staff_list_bookings(scope: str = "upcoming", day: str | None = None, month: 
         args += [_iso(datetime(first.year, first.month, 1, tzinfo=IST)), _iso(datetime(after.year, after.month, 1, tzinfo=IST))]
     if clauses:
         sql += " WHERE " + " AND ".join(clauses)
-    sql += " ORDER BY slot_start" + ("" if scope == "upcoming" else " DESC") + " LIMIT 500"
+    sql += " ORDER BY slot_start" + ("" if scope in ("upcoming", "current") else " DESC") + " LIMIT 500"
     return [_staff_out(b) for b in _all(sql, tuple(args))]
 
 

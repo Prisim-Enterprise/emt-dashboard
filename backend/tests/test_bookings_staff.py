@@ -50,6 +50,19 @@ def test_staff_see_upcoming_bookings_with_the_customer_number_and_history():
         assert c.get("/api/bookings", params={"scope": "all"}).json()[0]["status"] == "completed"
 
 
+def test_a_cancelled_booking_stays_on_the_board_marked_cancelled():
+    c = fresh_client()
+    h = install(c)
+    with clock_override(NOW):
+        kept, gone = book(c, h), book(c, h, slot_index=1)
+        assert c.post(f"/api/bookings/{gone['id']}/cancel", json={"reason": "Demo: customer asked"}).status_code == 200
+        current = {x["id"]: x["status"] for x in c.get("/api/bookings", params={"scope": "current"}).json()}
+        assert current == {kept["id"]: "confirmed", gone["id"]: "cancelled"}
+        assert [x["id"] for x in c.get("/api/bookings").json()] == [kept["id"]]  # reminders still only use what is going ahead
+    with clock_override(NOW + timedelta(days=3)):  # once its time has passed it is history, found under "all"
+        assert c.get("/api/bookings", params={"scope": "current"}).json() == []
+
+
 def test_the_calendar_asks_for_one_month_in_india_time():
     c = fresh_client()
     h = install(c)
