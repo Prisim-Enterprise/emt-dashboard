@@ -97,7 +97,7 @@ export function BookingsView({ user, refresh, open = "" }: { user: Me; refresh: 
   const [mode, setMode] = useState<"list" | "calendar">("calendar");
   const [month, setMonth] = useState(() => todayIst().slice(0, 7));
   const [showServices, setShowServices] = useState(false);
-  const [scope, setScope] = useState<"upcoming" | "all">("upcoming");
+  const [scope, setScope] = useState<"current" | "all">("current");
   const [day, setDay] = useState("");
   const [kind, setKind] = useState("");
   const [list, setList] = useState<Booking[] | null>(null);
@@ -142,9 +142,9 @@ export function BookingsView({ user, refresh, open = "" }: { user: Me; refresh: 
             <button onClick={() => setMonth(todayIst().slice(0, 7))}>This month</button>
           </>}
           {mode === "list" && <>
-          <select value={scope} onChange={(e) => setScope(e.target.value as "upcoming" | "all")} aria-label="Which bookings">
-            <option value="upcoming">Upcoming</option>
-            <option value="all">All (including past and cancelled)</option>
+          <select value={scope} onChange={(e) => setScope(e.target.value as "current" | "all")} aria-label="Which bookings">
+            <option value="current">Upcoming (cancelled ones stay, marked)</option>
+            <option value="all">All (including past)</option>
           </select>
           <label className="toggle inline">Day <input type="date" value={day} onChange={(e) => setDay(e.target.value)} /></label>
           <button onClick={() => setDay(todayIst())}>Today</button>
@@ -166,14 +166,14 @@ export function BookingsView({ user, refresh, open = "" }: { user: Me; refresh: 
             <thead><tr><th>When</th><th>Service</th><th>Patient</th><th>Where</th><th>Assigned</th><th>Payment</th><th>Status</th></tr></thead>
             <tbody>
               {shown.map((b) => (
-                <tr key={b.id} className={`clickable${selected === b.id ? " selected" : ""}`} onClick={() => setSelected(b.id)}>
+                <tr key={b.id} className={`clickable${selected === b.id ? " selected" : ""}${b.status === "cancelled" ? " booking-row-cancelled" : ""}`} onClick={() => setSelected(b.id)}>
                   <td className="small nowrap">{slotText(b)}</td>
                   <td>{SERVICE[b.option] ?? b.option}<div className="muted small">{b.reference}</div></td>
                   <td>{b.patientName}</td>
                   <td className="small">{b.address.addressLine ?? "–"}</td>
                   <td>{b.assignedTo ?? (b.status === "confirmed" ? <span className="pill warnpill">Not assigned</span> : <span className="muted">–</span>)}</td>
                   <td className="small nowrap">₹{b.priceInr} · {PAYMENT[b.paymentStatus]}</td>
-                  <td><span className={`pill booking-${b.status}`}>{b.status}</span>{b.feedback && <div className="small nowrap" aria-label={`Rated ${b.feedback.rating} of 5`}>★ {b.feedback.rating} of 5</div>}</td>
+                  <td><span className={`pill booking-${b.status}`}>{b.status}</span>{b.status === "cancelled" && b.cancelledAt && <div className="small muted nowrap">{istTime(b.cancelledAt)}</div>}{b.feedback && <div className="small nowrap" aria-label={`Rated ${b.feedback.rating} of 5`}>★ {b.feedback.rating} of 5</div>}</td>
                 </tr>
               ))}
               {list && !shown.length && <tr><td colSpan={7} className="muted">No bookings match.</td></tr>}

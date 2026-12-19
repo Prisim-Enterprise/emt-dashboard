@@ -864,3 +864,5 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .booking-pop .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 6px; }
 .booking-pop a.button { padding: 6px 12px; border-radius: 12px; background: var(--ink, #171c18); color: #fff; text-decoration: none; font-size: 13px; }
 @media (max-width: 900px) { .cal-cell { min-height: 84px; } .cal-item { font-size: 11px; padding: 2px 4px; } }
+.table tr.booking-row-cancelled td:not(:last-child) { color: var(--muted); text-decoration: line-through; }
+.pill.booking-cancelled { background: var(--crit-soft, #fbe4e2); color: #9b2c20; }
