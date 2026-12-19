@@ -977,16 +977,30 @@ function CallerAppSection({ c, now, clinical }: { c: Case; now: number; clinical
 
 function CallerPhoto({ caseId, path, at }: { caseId: number; path: string; at: string }) {
   const [url, setUrl] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let made: string | null = null;
     let live = true;
+    let again: number | undefined;
     blobUrl(path)
       .then((u) => { made = u; if (live) setUrl(u); else URL.revokeObjectURL(u); })
-      .catch(() => live && setFailed(true));
-    return () => { live = false; if (made) URL.revokeObjectURL(made); };
-  }, [caseId, path]);
-  if (failed) return <span className="muted small">Photo unavailable</span>;
+      .catch((e) => {
+        if (!live) return;
+        // One quiet second try: the first request after a pause can fail while the server wakes up.
+        if (attempt === 0) again = window.setTimeout(() => setAttempt(1), 2000);
+        else setFailed(e instanceof Error && e.message ? e.message : "it could not be loaded");
+      });
+    return () => { live = false; window.clearTimeout(again); if (made) URL.revokeObjectURL(made); };
+  }, [caseId, path, attempt]);
+  if (failed) {
+    return (
+      <span className="muted small">
+        Photo unavailable: {failed}{" "}
+        <button className="link" onClick={() => { setFailed(null); setAttempt((n) => n + 1); }}>Try again</button>
+      </span>
+    );
+  }
   if (!url) return <span className="muted small">Loading photo…</span>;
   return (
     <a href={url} target="_blank" rel="noreferrer" title={`Sent ${clock(at)}`}>
