@@ -332,7 +332,7 @@ Content-Type: application/json
 
 #### `POST /api/cases/{case_id}/caller-cancel`
 
-The caller cancels their own SOS (no body). Allowed until a responder has reached the patient; after that, or once the case is over, `409` with a `detail` to show. The reply is the customer view with `status: CANCELLED`. The dispatcher sees the cancellation at once, marked as done by the caller.
+The caller cancels their own SOS. Optional JSON body `{"reason": "..."}` (up to 200 characters): the reason the caller chose, shown to the dispatcher; an empty body or `{}` still works. Allowed until a responder has reached the patient; after that, or once the case is over, `409` with a `detail` to show. The reply is the customer view with `status: CANCELLED`. The dispatcher sees the cancellation at once, marked as done by the caller, and the request stays on the dispatch board under "Cancelled by caller".
 
 
 #### `POST /api/cases/{case_id}/caller-location`

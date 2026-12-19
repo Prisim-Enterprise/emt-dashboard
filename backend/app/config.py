@@ -82,6 +82,8 @@ def validate_production() -> None:
 
 JWT_SECRET_FILE = Path(__file__).resolve().parent.parent / ".jwt_secret"  # dev only; git-ignored
 TOKEN_TTL_HOURS = 12
+# A request the caller cancelled in the app stays on the dispatch board this long (placeholder until operations confirms it).
+CALLER_CANCELLED_STAY_HOURS = float(os.environ.get("EMT_CALLER_CANCELLED_STAY_HOURS", "24"))
 # How long an instance keeps the admin's role-permission changes before reading them again: a change made on one
 # instance reaches the others within this time.
 ROLE_PERMISSIONS_CACHE_SEC = float(os.environ.get("EMT_ROLE_PERMISSIONS_CACHE_SEC", "10"))

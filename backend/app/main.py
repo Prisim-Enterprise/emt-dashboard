@@ -474,7 +474,7 @@ async def stats(_: User = Depends(require("ops.view"))):
 
 @app.get("/api/cases")
 async def cases(
-    scope: Literal["active", "all"] = "active",
+    scope: Literal["active", "all", "caller_cancelled"] = "active",
     user: User = Depends(require("cases.view", "cases.view_scoped", "cases.view_own")),
 ):
     if user.role == Role.USER_APP:  # the customer app lists only the cases its install raised, customer fields only
@@ -829,13 +829,19 @@ def _own_case(case_id: int, user: User) -> dict:
     return case
 
 
+class CallerCancelIn(BaseModel):
+    reason: str | None = Field(default=None, max_length=200)
+
+
 @app.post("/api/cases/{case_id}/caller-cancel")
-async def caller_cancel(case_id: int, user: User = Depends(require("cases.caller"))):
-    """The caller cancels their own SOS from the app, until a responder has reached them. The dispatcher sees it at once."""
+async def caller_cancel(case_id: int, body: CallerCancelIn | None = None, user: User = Depends(require("cases.caller"))):
+    """The caller cancels their own SOS from the app, until a responder has reached them. The dispatcher sees it at once,
+    with the reason the caller chose (`reason`, optional), and the request stays on the board marked as cancelled."""
+    reason = " ".join(((body.reason if body else None) or "").split())
     with svc._tx():
         before = _own_case(case_id, user)
         customer.caller_can_cancel(before)
-        done = svc.transition(case_id, Status.CANCELLED, user.actor, "Cancelled by the caller in the app")
+        done = svc.transition(case_id, Status.CANCELLED, user.actor, svc.CALLER_CANCEL_NOTE + (f": {reason}" if reason else ""))
     return svc.customer_view(await push_case_and_released(before, done))
 
 

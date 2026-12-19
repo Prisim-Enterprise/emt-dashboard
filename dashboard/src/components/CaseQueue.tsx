@@ -5,6 +5,8 @@ import type { AlertItem, Area, Case } from "../types";
 
 interface Props {
   cases: Case[];
+  /** Requests the caller cancelled in the app lately; shown below the active ones. */
+  cancelled?: Case[];
   areas: Area[];
   selectedId: number | null;
   onSelect: (id: number) => void;
@@ -19,7 +21,7 @@ interface Props {
   unreadByCase?: Map<number, number>;
 }
 
-export function CaseQueue({ cases, areas, selectedId, onSelect, now, actionable, alertsByCase, guidanceDesk, unreadByCase }: Props) {
+export function CaseQueue({ cases, cancelled = [], areas, selectedId, onSelect, now, actionable, alertsByCase, guidanceDesk, unreadByCase }: Props) {
   const [onlyAction, setOnlyAction] = useState(false);
   const needsGuidance = (c: Case) => !!guidanceDesk && !(c.guidance_count ?? c.guidance?.length);
   const needsAction = (c: Case) => (actionable && c.needs_dispatcher) || needsGuidance(c);
@@ -33,6 +35,7 @@ export function CaseQueue({ cases, areas, selectedId, onSelect, now, actionable,
         a.created_at.localeCompare(b.created_at),
     );
   const gaps = areas.filter((a) => a.coverage_gap);
+  const gone = [...cancelled].sort((a, b) => (b.closed_at ?? b.updated_at).localeCompare(a.closed_at ?? a.updated_at));
 
   return (
     <aside className="queue">
@@ -86,6 +89,19 @@ export function CaseQueue({ cases, areas, selectedId, onSelect, now, actionable,
             </button>
           );
         })}
+        {gone.length > 0 && <h3 className="queue-sub">Cancelled by caller ({gone.length})</h3>}
+        {gone.map((c) => (
+          <button key={c.id} className={`case-card cancelled ${c.id === selectedId ? "selected" : ""}`} onClick={() => onSelect(c.id)} data-testid="cancelled-card">
+            <div className="row">
+              <span className={`prio ${c.priority}`}>{c.priority}</span>
+              <span className="code">{c.code}</span>
+              <span className="cancel-badge">Cancelled</span>
+              <span className="timer" title="Time since the caller cancelled">{since(c.closed_at ?? c.updated_at, now)}</span>
+            </div>
+            <div className="desc">{c.description || "No description"}</div>
+            <div className="small muted">{c.cancel_reason ? `Reason: ${c.cancel_reason}` : "No reason given"} · {c.area}</div>
+          </button>
+        ))}
       </div>
       {gaps.length > 0 && (
         <div className="coverage">

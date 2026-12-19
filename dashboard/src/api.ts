@@ -132,6 +132,7 @@ export const reportsApi = {
 
 export const api = {
   cases: () => get<Case[]>("/cases?scope=active"),
+  callerCancelled: () => get<Case[]>("/cases?scope=caller_cancelled"),
   case: (id: number) => get<Case>(`/cases/${id}`),
   candidates: (id: number, type: "BIKE" | "AMBULANCE") => get<Responder[]>(`/cases/${id}/candidates?type=${type}`),
   alerts: () => get<AlertItem[]>("/alerts"),

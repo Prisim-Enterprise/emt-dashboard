@@ -115,6 +115,10 @@ export interface Case {
   closed_at: string | null;
   bucket: Bucket | null;
   is_active: boolean;
+  /** True when the caller cancelled this request in the app; it then stays on the board, marked as cancelled. */
+  cancelled_by_caller?: boolean;
+  /** The reason the caller chose when cancelling, if the app sent one. */
+  cancel_reason?: string | null;
   needs_dispatcher: boolean;
   sla: Sla;
   /** Number of open "possible duplicate of" suggestions on this case. */
