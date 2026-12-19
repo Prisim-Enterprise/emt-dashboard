@@ -36,7 +36,7 @@ interface Patient extends Omit<PatientRow, "sharedRecords"> {
   insurancePolicyNumber?: string | null;
   hasPhoto: boolean;
   /** Every SOS the account raised, newest first; cancelled ones stay listed. */
-  requests?: { caseId: number; code: string; status: Status; priority: string; createdAt: string; updatedAt: string }[];
+  requests?: { caseId: number; code: string; status: Status; priority: string; createdAt: string; updatedAt: string; cancelledAt?: string; cancelledByCaller?: boolean; cancelReason?: string | null }[];
   emergencyContacts: { id: string; name?: string; phone?: string; relation?: string }[];
   addresses: { id: string; label?: string; addressLine?: string; landmark?: string | null }[];
   records: PatientRecord[];
@@ -187,6 +187,12 @@ function PatientPanel({ row, refresh, onClose }: { row: PatientRow; refresh: num
                 <div className={`small ${r.status === "CANCELLED" ? "warn" : "muted"}`}>
                   {STATUS_LABEL[r.status] ?? r.status} · {r.priority[0] + r.priority.slice(1).toLowerCase()} · {istTime(r.createdAt)}
                 </div>
+                {r.status === "CANCELLED" && r.cancelledAt && (
+                  <div className="small warn" data-testid="patient-cancel">
+                    Cancelled by {r.cancelledByCaller ? "the caller in the app" : "EMT staff"} · {istTime(r.cancelledAt)}
+                    {r.cancelledByCaller && <> · {r.cancelReason ? `Reason: ${r.cancelReason}` : "No reason given"}</>}
+                  </div>
+                )}
               </li>
             ))}
           </ul>

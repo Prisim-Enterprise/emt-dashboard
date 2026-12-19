@@ -16,7 +16,7 @@ from . import config
 from . import services as svc
 from .db import now_iso
 from .permissions import Role, has_permission, permissions_of
-from .security import hash_password, make_token, read_token, verify_password
+from .security import hash_password, make_token, read_token, token_problem, verify_password
 from .state_machine import Status
 
 S = Status
@@ -93,6 +93,17 @@ def user_from_token(token: str | None) -> tuple[User, datetime] | None:
     return _to_user(row), parsed[1]
 
 
+EXPIRED = "Your sign-in has expired"
+NOT_VALID = "This sign-in is not valid on the server"
+NO_ACCOUNT = "This account is no longer active"
+
+
+def _why_refused(token: str) -> str:
+    """The 401 wording for a token that was sent but not accepted, so a sudden sign-out says which of the three it was."""
+    problem = token_problem(token)
+    return EXPIRED if problem == "expired" else NOT_VALID if problem == "invalid" else NO_ACCOUNT
+
+
 BLOCKED = "This app install has been blocked"
 
 
@@ -100,7 +111,7 @@ async def current_user_any(creds: HTTPAuthorizationCredentials | None = Depends(
     """The signed-in user, even if they still have to change a temporary password."""
     found = user_from_token(creds.credentials if creds else None)
     if not found:
-        raise _unauthorized("Not authenticated" if creds is None else "Invalid or expired token")
+        raise _unauthorized("Not authenticated" if creds is None else _why_refused(creds.credentials))
     if found[0].blocked:
         raise HTTPException(403, BLOCKED)
     if found[0].role == Role.USER_APP:
