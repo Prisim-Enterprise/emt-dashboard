@@ -88,7 +88,7 @@ def parse_filters(date_from: str | None, date_to: str | None, division_id: int |
 
 def _where(f: Filters, alias: str = "c", dates: bool = True) -> tuple[str, list]:
     """SQL condition and arguments selecting the cases this report looks at."""
-    where, args = [], []
+    where, args = [f"{alias}.deleted_at IS NULL"], []  # a request an admin deleted is in no report
     if dates:
         where += [f"{alias}.created_at >= ?", f"{alias}.created_at < ?"]
         args += [_iso(f.start), _iso(f.end)]

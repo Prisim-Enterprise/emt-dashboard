@@ -781,7 +781,8 @@ def user_requests(user_id: int, limit: int = 100) -> dict:
     marks = ",".join("?" * len(by_case))
     cases = {c["id"]: c for c in _all(
         f"SELECT c.id, c.code, c.priority, c.status, c.created_at, a.name AS area FROM cases c LEFT JOIN areas a ON a.id = c.area_id "
-        f"WHERE c.id IN ({marks})", tuple(by_case))}
+        f"WHERE c.id IN ({marks}) AND c.deleted_at IS NULL", tuple(by_case))}
+    by_case = {cid: steps for cid, steps in by_case.items() if cid in cases}  # without the requests an admin deleted
     return {"actor": actor, "items": [
         {"case_id": cid, "code": cases[cid]["code"], "priority": cases[cid]["priority"], "status": cases[cid]["status"],
          "area": cases[cid]["area"], "case_created_at": cases[cid]["created_at"],
@@ -798,6 +799,50 @@ def reset_user_password(user_id: int, password_hash: str, actor: str) -> dict:
         after = public_user(_user(user_id))
         audit(actor, "user", user_id, "reset_password", before, after)
     return after
+
+
+# ---------------------------------------------------------------- deleting a request (admin)
+
+_FINISHED = ("CLOSED", "CLOSED_NO_TRANSPORT", "CANCELLED", "DUPLICATE")
+DELETE_REASON_MIN = 5
+
+
+def list_requests(limit: int = 300) -> list[dict]:
+    """The admin's list of requests as they are stored, newest first: no patient or caller details."""
+    rows = _all(
+        "SELECT c.id, c.code, c.status, c.priority, c.source, c.created_at, c.closed_at, c.created_by, c.outcome, a.name AS area "
+        "FROM cases c LEFT JOIN areas a ON a.id = c.area_id WHERE c.deleted_at IS NULL ORDER BY c.created_at DESC, c.id DESC LIMIT ?", (limit,))
+    for r in rows:
+        r["finished"] = r["status"] in _FINISHED
+    return rows
+
+
+def list_deleted_requests(limit: int = 300) -> list[dict]:
+    """What was deleted, by whom, when and why."""
+    return _all(
+        "SELECT c.id, c.code, c.status, c.priority, c.source, c.created_at, c.deleted_at, c.deleted_by, c.delete_reason, a.name AS area "
+        "FROM cases c LEFT JOIN areas a ON a.id = c.area_id WHERE c.deleted_at IS NOT NULL ORDER BY c.deleted_at DESC, c.id DESC LIMIT ?", (limit,))
+
+
+def delete_request(case_id: int, reason: str, actor: str) -> dict:
+    """Remove a finished request from every screen, app and report. A reason is required and is kept with who deleted it
+    and when. The row stays in the database (marked deleted) so the removal itself can be audited; nothing shows it
+    again except the admin's list of deleted requests. One transaction with its config_audit row."""
+    reason = " ".join((reason or "").split())
+    if len(reason) < DELETE_REASON_MIN:
+        raise BadRequest("Give the reason for deleting this request")
+    with _tx():
+        row = _one("SELECT id, code, status, priority, created_at, deleted_at FROM cases WHERE id = ?", (case_id,))
+        if not row or row["deleted_at"] is not None:
+            raise NotFound(f"Case {case_id} not found")
+        if row["status"] not in _FINISHED:
+            raise BadRequest("Only a finished request can be deleted. Cancel or close it first")
+        at = now_iso()
+        conn().execute("UPDATE cases SET deleted_at = ?, deleted_by = ?, delete_reason = ? WHERE id = ?", (at, actor, reason, case_id))
+        conn().execute("UPDATE alerts SET resolved_at = COALESCE(resolved_at, ?) WHERE case_id = ?", (at, case_id))
+        audit(actor, "case", case_id, "delete",
+              {"code": row["code"], "status": row["status"], "priority": row["priority"], "created_at": row["created_at"]}, {"reason": reason})
+    return {"id": case_id, "code": row["code"], "deleted_at": at, "deleted_by": actor, "delete_reason": reason}
 
 
 # ---------------------------------------------------------------- what each staff role may do

@@ -736,7 +736,7 @@ def lock_conn():
 
 # Bump when SCHEMA / AUTH_SCHEMA / migrate() change. A PostgreSQL database that already carries this version skips the DDL at
 # start-up (a serverless function cold-starts often, and 60 CREATE statements per start is wasted work and a race).
-SCHEMA_VERSION = "8"  # 8: role_permission_overrides; 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case; 6: user_profiles, rented vehicles; 7: announcements
+SCHEMA_VERSION = "9"  # 9: cases.deleted_at (admin delete); 8: role_permission_overrides; 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case; 6: user_profiles, rented vehicles; 7: announcements
 _PG_LOCK = 7_243_001  # advisory-lock key that serialises schema creation between instances starting at the same time
 
 
@@ -981,6 +981,9 @@ def _migrate(c: sqlite3.Connection) -> None:
                           ("doctor_decision_at", "TEXT"), ("doctor_decision_note", "TEXT"), ("doctor_forwarded_at", "TEXT")):
             _add_column(c, "cases", col, decl)
         c.execute("UPDATE cases SET created_by = (SELECT e.actor FROM case_events e WHERE e.case_id = cases.id ORDER BY e.id LIMIT 1) WHERE created_by IS NULL")
+        # A request an admin deleted (with a reason): hidden from every screen, app and report; the row itself stays.
+        for col in ("deleted_at", "deleted_by", "delete_reason"):
+            _add_column(c, "cases", col, "TEXT")
         _add_column(c, "case_events", "kind", "TEXT")
         _add_column(c, "case_events", "ref_case_id", "INTEGER REFERENCES cases(id)")
         c.execute("UPDATE case_tried_responders SET reason = 'TIMED_OUT' WHERE reason = 'ACCEPT_TIMEOUT'")

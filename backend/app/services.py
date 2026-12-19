@@ -237,7 +237,7 @@ def _decorate(case: dict, events: list[dict], include_events: bool, rules: dict 
 
 
 def get_case(case_id: int, include_events: bool = True) -> dict:
-    case = _one(_CASE_SELECT + " WHERE c.id = ?", (case_id,))
+    case = _one(_CASE_SELECT + " WHERE c.id = ? AND c.deleted_at IS NULL", (case_id,))  # a deleted request is gone for everyone
     if not case:
         raise NotFound(f"Case {case_id} not found")
     events = _all("SELECT e.*, rc.code AS ref_case_code FROM case_events e LEFT JOIN cases rc ON rc.id = e.ref_case_id "
@@ -256,12 +256,12 @@ def get_case(case_id: int, include_events: bool = True) -> dict:
         case["caller_photos"] = _all("SELECT id, mime_type, size_bytes, at FROM case_photos WHERE case_id = ? ORDER BY id", (case_id,))
         case["patient_photo"] = _one("SELECT mime_type, size_bytes, at FROM case_patient_photos WHERE case_id = ?", (case_id,))
         case["duplicate_links"] = duplicate_links(case_id)
-        case["merged_cases"] = _all("SELECT id, code, caller_name, caller_phone, description, created_at FROM cases WHERE duplicate_of = ? ORDER BY created_at", (case_id,))
+        case["merged_cases"] = _all("SELECT id, code, caller_name, caller_phone, description, created_at FROM cases WHERE duplicate_of = ? AND deleted_at IS NULL ORDER BY created_at", (case_id,))
     return case
 
 
 def list_cases(scope: str = "active", limit: int = 200, hospital_id: int | None = None) -> list[dict]:
-    where: list[str] = []
+    where: list[str] = ["c.deleted_at IS NULL"]
     args: list = []
     if scope == "active":
         where.append(f"c.status NOT IN ({','.join('?' * len(TERMINAL))})")
@@ -850,7 +850,7 @@ def duplicate_links(case_id: int) -> list[dict]:
         "SELECT l.id, l.other_case_id, l.distance_m, l.minutes_apart, l.status, l.created_at, l.resolved_by, l.resolved_at, "
         "o.code AS other_code, o.status AS other_status, o.priority AS other_priority, o.description AS other_description, "
         "o.caller_name AS other_caller_name, o.caller_phone AS other_caller_phone, o.created_at AS other_created_at, o.source AS other_source "
-        "FROM case_duplicate_links l JOIN cases o ON o.id = l.other_case_id WHERE l.case_id = ? ORDER BY l.distance_m, l.id",
+        "FROM case_duplicate_links l JOIN cases o ON o.id = l.other_case_id WHERE l.case_id = ? AND o.deleted_at IS NULL ORDER BY l.distance_m, l.id",
         (case_id,),
     )
 
@@ -1219,7 +1219,7 @@ def lock_seconds_left(user: dict) -> int:
 def stats() -> dict:
     active = list_cases("active", limit=1000)
     today = datetime.now(timezone.utc).date().isoformat()
-    closed_today = _all("SELECT * FROM cases WHERE closed_at >= ? ", (today,))
+    closed_today = _all("SELECT * FROM cases WHERE closed_at >= ? AND deleted_at IS NULL", (today,))
     closed_ids = [c["id"] for c in closed_today]
     on_scene_times = []
     if closed_ids:
@@ -1609,7 +1609,7 @@ def case_history(case_id: int) -> list[dict]:
         return []
     rows = _all(
         "SELECT id, code, created_at, priority, status, outcome, caller_phone, patient_phone FROM cases "
-        "WHERE id != ? AND created_at < ? AND (caller_phone IS NOT NULL OR patient_phone IS NOT NULL) "
+        "WHERE id != ? AND created_at < ? AND deleted_at IS NULL AND (caller_phone IS NOT NULL OR patient_phone IS NOT NULL) "
         "ORDER BY created_at DESC LIMIT 2000", (case_id, case["created_at"]),
     )
     return [
@@ -1657,7 +1657,7 @@ def own_cases(actor: str, scope: str = "active", limit: int = 50) -> list[dict]:
     """Cases an install raised, newest first, as the customer screen sees them."""
     clause = f" AND c.status NOT IN ({','.join('?' * len(TERMINAL))})" if scope == "active" else ""
     args = [actor, *([s.value for s in TERMINAL] if scope == "active" else []), limit]
-    rows = _all(_CASE_SELECT + " WHERE c.created_by = ?" + clause + " ORDER BY c.created_at DESC, c.id DESC LIMIT ?", tuple(args))
+    rows = _all(_CASE_SELECT + " WHERE c.created_by = ? AND c.deleted_at IS NULL" + clause + " ORDER BY c.created_at DESC, c.id DESC LIMIT ?", tuple(args))
     return [customer_view(_decorate(r, [], False)) for r in rows]
 
 

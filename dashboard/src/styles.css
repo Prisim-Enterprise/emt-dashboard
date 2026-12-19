@@ -818,3 +818,11 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .table.roles td.role.changed { background: var(--high-soft); }
 .table.roles td.role.always { color: var(--muted, #6b7a72); }
 .pill.health { background: var(--crit-soft); color: #9b1c21; }
+
+/* Admin > Requests */
+.requests-tools { margin-bottom: 10px; }
+.requests-tools input { max-width: 260px; }
+.requests-tools select { width: auto; }
+.table.requests .nowrap { white-space: nowrap; }
+.table.requests td.reason { max-width: 360px; overflow-wrap: anywhere; }
+.modal .form textarea { width: 100%; resize: vertical; font: inherit; }
