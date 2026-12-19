@@ -84,6 +84,8 @@ ALL = "*"  # ADMIN holds every permission
 #                         (health data; every opening is logged), WebSocket "patient"
 #   announcements.manage  GET/POST /admin/announcements, withdraw one (admin: messages to the field apps)
 #   announcements.read    GET /announcements: the announcements addressed to the caller's own kind of app
+#   cases.delete          GET /admin/requests, /admin/requests/deleted, POST /cases/{id}/delete: an admin removes a finished
+#                         request with a reason (admin only, never grantable)
 #   roles.manage          GET/PUT /admin/role-permissions: what each staff role may do (admin only, never grantable)
 #   dev.reset             POST /dev/reset (also needs EMT_ENV=dev)
 PERMISSIONS: dict[Role, frozenset[str]] = {

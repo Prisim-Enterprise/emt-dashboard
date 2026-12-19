@@ -6,6 +6,7 @@ import { FleetPage } from "./FleetPage";
 import { HierarchyPage } from "./HierarchyPage";
 import { HospitalsPage } from "./HospitalsPage";
 import { InstallsPage } from "./InstallsPage";
+import { RequestsPage } from "./RequestsPage";
 import { RolesPage } from "./RolesPage";
 import { RulesPage } from "./RulesPage";
 import { UsersPage } from "./UsersPage";
@@ -22,6 +23,7 @@ const PAGES: AdminPage[] = [
   { key: "roles", label: "Role permissions", permission: "roles.manage" },
   { key: "installs", label: "App installs", permission: "installs.manage" },
   { key: "announcements", label: "Announcements", permission: "announcements.manage" },
+  { key: "requests", label: "Requests", permission: "cases.delete" },
 ];
 
 export const adminPages = (user: Me) => PAGES.filter((p) => can(user, p.permission));
@@ -43,6 +45,7 @@ export function AdminView({ user, page, refresh }: { user: Me; page: string; ref
         {current.key === "fleet" && <FleetPage refresh={refresh} />}
         {current.key === "rules" && <RulesPage refresh={refresh} />}
         {current.key === "installs" && <InstallsPage refresh={refresh} />}
+        {current.key === "requests" && <RequestsPage refresh={refresh} />}
         {current.key === "roles" && <RolesPage refresh={refresh} />}
         {current.key === "announcements" && <AnnouncementsPage refresh={refresh} />}
         {current.key === "users" && <UsersPage me={user} refresh={refresh} />}

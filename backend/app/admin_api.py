@@ -438,6 +438,35 @@ async def reset_password(user_id: int, user: User = Depends(users_manage)):
     return {"user": updated, "temporary_password": password}
 
 
+# ---------------------------------------------------------------- deleting a request (admin)
+
+class DeleteRequestIn(BaseModel):
+    reason: str = Field(min_length=1, max_length=500)
+
+
+cases_delete = require("cases.delete")
+
+
+@router.get("/api/admin/requests")
+async def admin_requests(limit: int = Query(default=300, ge=1, le=1000), _: User = Depends(cases_delete)):
+    return master.list_requests(limit)
+
+
+@router.get("/api/admin/requests/deleted")
+async def admin_deleted_requests(limit: int = Query(default=300, ge=1, le=1000), _: User = Depends(cases_delete)):
+    return master.list_deleted_requests(limit)
+
+
+@router.post("/api/cases/{case_id}/delete")
+async def delete_request(case_id: int, body: DeleteRequestIn, user: User = Depends(cases_delete)):
+    """Delete a finished request, with the reason. It disappears from every dashboard, app and report."""
+    out = master.delete_request(case_id, body.reason, user.actor)
+    await hub.broadcast({"type": "config", "entity": "case", "action": "delete", "id": case_id})
+    await hub.broadcast({"type": "patient"})
+    await hub.broadcast({"type": "stats", "stats": svc.stats()})
+    return out
+
+
 # ---------------------------------------------------------------- what each staff role may do
 
 class RolePermissionIn(BaseModel):
