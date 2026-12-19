@@ -50,6 +50,17 @@ def test_staff_see_upcoming_bookings_with_the_customer_number_and_history():
         assert c.get("/api/bookings", params={"scope": "all"}).json()[0]["status"] == "completed"
 
 
+def test_the_calendar_asks_for_one_month_in_india_time():
+    c = fresh_client()
+    h = install(c)
+    with clock_override(NOW + timedelta(days=15)):  # 30 December: the two days either side of the month's end can be booked
+        dec = book(c, h, day="2026-12-31")
+        jan = book(c, h, day="2027-01-01")
+        month = lambda m: [x["id"] for x in c.get("/api/bookings", params={"scope": "all", "month": m}).json()]
+        assert month("2026-12") == [dec["id"]] and month("2027-01") == [jan["id"]] and month("2026-11") == []
+        assert c.get("/api/bookings", params={"month": "2026-13"}).status_code == 400
+
+
 def test_assigning_staff_tells_the_customer_and_shows_in_the_app():
     c = fresh_client()
     h = install(c)

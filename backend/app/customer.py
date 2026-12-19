@@ -1061,9 +1061,9 @@ def _any_booking(booking_id: str) -> dict:
     return b
 
 
-def staff_list_bookings(scope: str = "upcoming", day: str | None = None) -> list[dict]:
+def staff_list_bookings(scope: str = "upcoming", day: str | None = None, month: str | None = None) -> list[dict]:
     """upcoming: confirmed visits that have not ended, soonest first. all: everything, newest slot first.
-    day (YYYY-MM-DD, India time) narrows either to that day."""
+    day (YYYY-MM-DD, India time) narrows either to that day; month (YYYY-MM, India time) to that month, for the calendar."""
     sql, args = "SELECT * FROM bookings", []
     clauses = []
     if scope == "upcoming":
@@ -1077,6 +1077,14 @@ def staff_list_bookings(scope: str = "upcoming", day: str | None = None) -> list
         start = datetime(d.year, d.month, d.day, tzinfo=IST)
         clauses.append("slot_start >= ? AND slot_start < ?")
         args += [_iso(start), _iso(start + timedelta(days=1))]
+    if month:
+        try:
+            first = date.fromisoformat(month + "-01")
+        except ValueError:
+            raise BadRequest("month must look like 2026-12") from None
+        after = date(first.year + first.month // 12, first.month % 12 + 1, 1)
+        clauses.append("slot_start >= ? AND slot_start < ?")
+        args += [_iso(datetime(first.year, first.month, 1, tzinfo=IST)), _iso(datetime(after.year, after.month, 1, tzinfo=IST))]
     if clauses:
         sql += " WHERE " + " AND ".join(clauses)
     sql += " ORDER BY slot_start" + ("" if scope == "upcoming" else " DESC") + " LIMIT 500"

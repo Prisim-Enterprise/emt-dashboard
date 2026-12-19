@@ -12,6 +12,7 @@ import { ChangePasswordDialog } from "./components/PasswordScreens";
 import { TopBar, type NavTab } from "./components/TopBar";
 import { PatientsView } from "./components/PatientsView";
 import { BookingsView } from "./components/BookingsView";
+import { BookingReminders } from "./components/BookingReminders";
 import { href, useRoute, type Route } from "./router";
 import type { Me } from "./types";
 import { useLive, type AlertHandler } from "./useLive";
@@ -99,7 +100,7 @@ export default function App({ user }: { user: Me }) {
       )}
       {view === "ops" && <OperationsView user={user} live={live} notify={notify} selectedId={selectedId} onSelect={setSelectedId} canAck={can(user, "alerts.ack")} onAck={acknowledge} />}
       {view === "case" && <PatientView key={route.page} user={user} caseId={Number(route.page)} live={live} now={now} onError={notify} />}
-      {view === "bookings" && <BookingsView user={user} refresh={live.bookingsVersion} />}
+      {view === "bookings" && <BookingsView user={user} refresh={live.bookingsVersion} open={route.page} />}
       {view === "patients" && <PatientsView page={route.page} refresh={live.patientsVersion} />}
       {view === "admin" && <AdminView user={user} page={route.page} refresh={live.configVersion} />}
       {view === "reports" && <ReportsView page={route.page} onOpenCase={openCase} />}
@@ -108,6 +109,7 @@ export default function App({ user }: { user: Me }) {
         <ChangePasswordDialog onClose={() => setChangingPassword(false)} onChanged={() => notify("Password changed.")} />
       )}
       <AlertToasts toasts={toasts} onOpen={openCase} onDismiss={(key) => setToasts((t) => t.filter((x) => x.key !== key))} />
+      {allowed.bookings && <BookingReminders refresh={live.bookingsVersion} now={now} />}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );
