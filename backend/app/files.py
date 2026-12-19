@@ -67,7 +67,10 @@ class SupabaseFiles:
         self.bucket = bucket
         self._http = httpx.Client(
             base_url=f"{url}/storage/v1", headers={"apikey": key, "Authorization": f"Bearer {key}"},
-            timeout=httpx.Timeout(30, connect=5), transport=transport,
+            # No connection is kept for the next call: a serverless instance is frozen between requests, and a connection
+            # kept from before can hang until the function's own time limit instead of failing. 12 s per step leaves
+            # room for the one retry inside that limit.
+            timeout=httpx.Timeout(12, connect=5), limits=httpx.Limits(max_keepalive_connections=0), transport=transport,
         )
 
     def _send(self, method: str, url: str, **kwargs) -> httpx.Response:

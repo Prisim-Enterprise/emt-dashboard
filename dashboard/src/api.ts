@@ -97,7 +97,11 @@ export async function blobUrl(path: string): Promise<string> {
   const token = getToken();
   const res = await fetch(`${API_BASE}/api${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
   if (res.status === 401) unauthorized(token);
-  if (!res.ok) throw new ApiError(res.statusText, res.status);
+  if (!res.ok) {
+    let detail = res.statusText;
+    try { const j = await res.json(); if (typeof j.detail === "string") detail = j.detail; } catch { /* keep statusText */ }
+    throw new ApiError(detail, res.status); // the server's own reason, so a missing file reads differently from storage being down
+  }
   return URL.createObjectURL(await res.blob());
 }
 
