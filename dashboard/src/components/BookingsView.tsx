@@ -6,7 +6,7 @@ import type { Me } from "../types";
 import { istTime } from "./ReportsView";
 
 /** A customer booking as staff see it (GET /api/bookings). Times are UTC; shown in India time. */
-interface Booking {
+export interface Booking {
   id: string;
   reference: string;
   option: string;
@@ -29,7 +29,7 @@ interface Booking {
   events?: { action: string; actor: string; note: string | null; at: string }[];
 }
 
-const SERVICE: Record<string, string> = {
+export const SERVICE: Record<string, string> = {
   generalPhysician: "Doctor visit", doctorFollowUp: "Doctor follow-up", injection: "Injection", woundDressing: "Wound dressing",
   elderCare: "Elder care", firstAid: "First aid", sampleCollection: "Sample collection", vitalsCheck: "Vitals check",
   basicAmbulance: "Basic ambulance", advancedAmbulance: "Advanced ambulance", dischargeDrop: "Discharge drop",
@@ -47,10 +47,55 @@ const ACTION: Record<string, string> = {
 };
 
 const todayIst = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
-const slotText = (b: Booking) =>
+export const slotText = (b: Booking) =>
   `${istTime(b.slot.start)} – ${new Date(b.slot.end).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false })}`;
 
-export function BookingsView({ user, refresh }: { user: Me; refresh: number }) {
+const istDay = (iso: string) => new Date(iso).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+const istClock = (iso: string) => new Date(iso).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false });
+const shiftMonth = (month: string, by: number) => {
+  const [y, m] = month.split("-").map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + by, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+};
+
+/** One month of bookings as a calendar (India time), Monday first. A booking opens its panel; a day's number opens that day's list. */
+function Calendar({ month, bookings, selected, onOpen, onDay }: { month: string; bookings: Booking[]; selected: string | null; onOpen: (id: string) => void; onDay: (day: string) => void }) {
+  const [y, m] = month.split("-").map(Number);
+  const days = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const lead = (new Date(Date.UTC(y, m - 1, 1)).getUTCDay() + 6) % 7; // empty cells before the 1st
+  const byDay = new Map<string, Booking[]>();
+  for (const b of [...bookings].sort((a, c) => a.slot.start.localeCompare(c.slot.start))) {
+    const d = istDay(b.slot.start);
+    byDay.set(d, [...(byDay.get(d) ?? []), b]);
+  }
+  const today = todayIst();
+  return (
+    <div className="cal" data-testid="bookings-calendar">
+      {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => <div key={d} className="cal-head">{d}</div>)}
+      {Array.from({ length: lead }, (_, i) => <div key={`e${i}`} className="cal-cell empty" />)}
+      {Array.from({ length: days }, (_, i) => {
+        const day = `${month}-${String(i + 1).padStart(2, "0")}`;
+        const list = byDay.get(day) ?? [];
+        return (
+          <div key={day} className={`cal-cell${day === today ? " today" : ""}${day < today ? " past" : ""}`}>
+            <button className="cal-day link" onClick={() => onDay(day)} title="Show this day as a list">{i + 1}{list.length ? <span className="muted"> · {list.length}</span> : null}</button>
+            {list.slice(0, 4).map((b) => (
+              <button key={b.id} className={`cal-item booking-${b.status}${selected === b.id ? " selected" : ""}${b.status === "confirmed" && !b.assignedTo ? " unassigned" : ""}`}
+                onClick={() => onOpen(b.id)} title={`${SERVICE[b.option] ?? b.option} · ${b.patientName} · ${b.status}${b.status === "confirmed" && !b.assignedTo ? " · not assigned" : ""}`}>
+                <b>{istClock(b.slot.start)}</b> {SERVICE[b.option] ?? b.option}
+              </button>
+            ))}
+            {list.length > 4 && <button className="cal-more link" onClick={() => onDay(day)}>+{list.length - 4} more</button>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export function BookingsView({ user, refresh, open = "" }: { user: Me; refresh: number; open?: string }) {
+  const [mode, setMode] = useState<"list" | "calendar">("calendar");
+  const [month, setMonth] = useState(() => todayIst().slice(0, 7));
   const [showServices, setShowServices] = useState(false);
   const [scope, setScope] = useState<"upcoming" | "all">("upcoming");
   const [day, setDay] = useState("");
@@ -61,12 +106,15 @@ export function BookingsView({ user, refresh }: { user: Me; refresh: number }) {
 
   useEffect(() => {
     let live = true;
-    const q = new URLSearchParams({ scope, ...(day ? { day } : {}) });
+    const q = new URLSearchParams(mode === "calendar" ? { scope: "all", month } : { scope, ...(day ? { day } : {}) });
     http.get<Booking[]>(`/bookings?${q}`)
       .then((b) => { if (live) { setList(b); setError(null); } })
       .catch((e: Error) => { if (live) setError(e.message); });
     return () => { live = false; };
-  }, [scope, day, refresh]);
+  }, [scope, day, refresh, mode, month]);
+
+  // A reminder pop-up links to #/bookings/<id>: open that booking.
+  useEffect(() => { if (open) setSelected(open); }, [open]);
 
   const shown = (list ?? []).filter((b) => !kind || b.kind === kind);
   const ratings = shown.flatMap((b) => (b.feedback ? [b.feedback.rating] : []));
@@ -83,6 +131,17 @@ export function BookingsView({ user, refresh }: { user: Me; refresh: number }) {
         </div>
         {showServices && <ServicesPanel canManage={can(user, "services.manage")} />}
         <div className="toolbar">
+          <div className="seg-toggle" role="tablist" aria-label="How to show bookings">
+            <button className={mode === "calendar" ? "on" : ""} onClick={() => setMode("calendar")}>Calendar</button>
+            <button className={mode === "list" ? "on" : ""} onClick={() => setMode("list")}>List</button>
+          </div>
+          {mode === "calendar" && <>
+            <button onClick={() => setMonth(shiftMonth(month, -1))} aria-label="Previous month">‹</button>
+            <b className="cal-title">{new Date(`${month}-01T00:00:00Z`).toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" })}</b>
+            <button onClick={() => setMonth(shiftMonth(month, 1))} aria-label="Next month">›</button>
+            <button onClick={() => setMonth(todayIst().slice(0, 7))}>This month</button>
+          </>}
+          {mode === "list" && <>
           <select value={scope} onChange={(e) => setScope(e.target.value as "upcoming" | "all")} aria-label="Which bookings">
             <option value="upcoming">Upcoming</option>
             <option value="all">All (including past and cancelled)</option>
@@ -90,6 +149,7 @@ export function BookingsView({ user, refresh }: { user: Me; refresh: number }) {
           <label className="toggle inline">Day <input type="date" value={day} onChange={(e) => setDay(e.target.value)} /></label>
           <button onClick={() => setDay(todayIst())}>Today</button>
           {day && <button onClick={() => setDay("")}>Any day</button>}
+          </>}
           <select value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Service type">
             <option value="">All services</option>
             {Object.entries(KIND).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
@@ -98,7 +158,11 @@ export function BookingsView({ user, refresh }: { user: Me; refresh: number }) {
         </div>
         {error && <div className="login-msg error">{error}</div>}
         <div className="bookings-layout">
-          <table className="table">
+          {mode === "calendar" && (
+            <Calendar month={month} bookings={shown} selected={selected} onOpen={setSelected}
+              onDay={(d) => { setDay(d); setScope("all"); setMode("list"); }} />
+          )}
+          {mode === "list" && <table className="table">
             <thead><tr><th>When</th><th>Service</th><th>Patient</th><th>Where</th><th>Assigned</th><th>Payment</th><th>Status</th></tr></thead>
             <tbody>
               {shown.map((b) => (
@@ -114,7 +178,7 @@ export function BookingsView({ user, refresh }: { user: Me; refresh: number }) {
               ))}
               {list && !shown.length && <tr><td colSpan={7} className="muted">No bookings match.</td></tr>}
             </tbody>
-          </table>
+          </table>}
           {selected && (
             <BookingPanel id={selected} refresh={refresh} canManage={can(user, "bookings.manage")} onClose={() => setSelected(null)} />
           )}

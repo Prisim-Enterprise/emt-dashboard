@@ -45,9 +45,10 @@ class StaffCancelIn(BaseModel):
 async def list_bookings(
     scope: Literal["upcoming", "all"] = "upcoming",
     day: str | None = Query(default=None, max_length=10),
+    month: str | None = Query(default=None, max_length=7),
     _: User = Depends(view),
 ):
-    return cus.staff_list_bookings(scope, day)
+    return cus.staff_list_bookings(scope, day, month)
 
 
 @router.get("/api/bookings/{booking_id}")

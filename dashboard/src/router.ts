@@ -12,7 +12,7 @@ export function parseHash(hash: string): Route {
   if (view === "admin") return { view: "admin", page };
   if (view === "reports") return { view: "reports", page };
   if (view === "audit") return { view: "audit", page: "" };
-  if (view === "bookings") return { view: "bookings", page: "" };
+  if (view === "bookings") return { view: "bookings", page }; // a booking id opens that booking
   if (view === "patients") return { view: "patients", page };
   return { view: "ops", page: "" };
 }

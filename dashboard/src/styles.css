@@ -839,3 +839,28 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .vehicle-picker .seg button { padding: 7px 8px; font-size: 13px; border-radius: 12px; }
 .vehicle-picker .seg button.on { background: var(--ink, #171c18); color: #fff; border-color: var(--ink, #171c18); }
 .cand .cand-info { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); }
+/* Bookings calendar and booking reminder pop-ups. */
+.seg-toggle { display: inline-flex; border: 1px solid var(--line-2); border-radius: 12px; overflow: hidden; }
+.seg-toggle button { border: 0; border-radius: 0; padding: 7px 14px; background: transparent; }
+.seg-toggle button.on { background: var(--ink, #171c18); color: #fff; }
+.cal-title { min-width: 150px; text-align: center; }
+.cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.cal-head { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); padding: 2px 6px; }
+.cal-cell { min-height: 116px; background: var(--glass-strong, #fff); border: 1px solid var(--line); border-radius: 14px; padding: 6px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.cal-cell.empty { background: transparent; border-color: transparent; }
+.cal-cell.past { opacity: 0.72; }
+.cal-cell.today { border-color: var(--ink, #171c18); box-shadow: 0 0 0 2px rgba(23, 28, 24, 0.12); }
+.cal-day { align-self: flex-start; font-weight: 600; font-size: 13px; padding: 0 2px; }
+.cal-item { text-align: left; font-size: 12px; padding: 3px 7px; border-radius: 8px; border: 1px solid transparent; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: var(--normal-soft); color: #22579f; }
+.cal-item.booking-completed { background: var(--good-soft); color: #18703f; }
+.cal-item.booking-cancelled { background: #eceff1; color: #4b5960; text-decoration: line-through; }
+.cal-item.unassigned { border-color: var(--high); }
+.cal-item.selected { border-color: var(--ink, #171c18); }
+.cal-more { font-size: 12px; align-self: flex-start; }
+.booking-pops { position: fixed; right: 20px; bottom: 20px; z-index: 3300; display: flex; flex-direction: column; gap: 10px; width: 360px; max-width: calc(100vw - 40px); }
+.booking-pop { background: #fff; border: 1px solid var(--line-2); border-left: 6px solid var(--high); border-radius: 18px; padding: 12px 14px; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.18); display: flex; flex-direction: column; gap: 3px; }
+.booking-pop.new { border-left-color: var(--normal, #2f6fd0); }
+.booking-pop-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.booking-pop .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 6px; }
+.booking-pop a.button { padding: 6px 12px; border-radius: 12px; background: var(--ink, #171c18); color: #fff; text-decoration: none; font-size: 13px; }
+@media (max-width: 900px) { .cal-cell { min-height: 84px; } .cal-item { font-size: 11px; padding: 2px 4px; } }
