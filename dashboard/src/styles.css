@@ -826,3 +826,16 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .table.requests .nowrap { white-space: nowrap; }
 .table.requests td.reason { max-width: 360px; overflow-wrap: anywhere; }
 .modal .form textarea { width: 100%; resize: vertical; font: inherit; }
+
+/* Requests the caller cancelled in the app: kept on the board, greyed. */
+.queue-sub { margin: 10px 4px 0; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+.case-card.cancelled { opacity: 0.78; }
+.case-card.cancelled .code { text-decoration: line-through; }
+.case-card .cancel-badge { font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 999px; background: var(--crit-soft, #fbe4e2); color: #9b2c20; white-space: nowrap; }
+.cancel-note { margin-top: 4px; padding: 6px 10px; border-radius: 10px; background: var(--crit-soft, #fbe4e2); color: #7d241a; }
+/* Dispatch: bikes and ambulances side by side when a case waits for a vehicle. */
+.vehicle-picker { display: flex; flex-direction: column; gap: 8px; }
+.vehicle-picker .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.vehicle-picker .seg button { padding: 7px 8px; font-size: 13px; border-radius: 12px; }
+.vehicle-picker .seg button.on { background: var(--ink, #171c18); color: #fff; border-color: var(--ink, #171c18); }
+.cand .cand-info { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); }

@@ -50,6 +50,46 @@ def test_caller_cancels_before_help_arrives_and_dispatch_sees_who_did_it():
     assert c.post(f"/api/cases/{cid}/caller-cancel", headers=h).status_code == 409  # already over
 
 
+def test_a_request_the_caller_cancelled_stays_on_the_board_with_the_reason():
+    c = fresh_client()
+    h = install(c)
+    with_reason, no_reason, by_staff, still_open = (app_sos(c, install(c)) for _ in range(4))
+    del still_open
+    mine = app_sos(c, h)
+    assert c.post(f"/api/cases/{mine}/caller-cancel", json={"reason": "  Pressed it   by mistake "}, headers=h).status_code == 200
+    assert c.post(f"/api/cases/{mine}/caller-cancel", json={"reason": "x" * 201}, headers=h).status_code in (409, 422)
+    del with_reason, no_reason
+    other = install(c)
+    plain = app_sos(c, other)
+    assert c.post(f"/api/cases/{plain}/caller-cancel", json={}, headers=other).status_code == 200
+    assert c.post(f"/api/cases/{by_staff}/transition", json={"to": "CANCELLED"}, headers=H(c, "asha")).status_code == 200
+
+    listed = c.get("/api/cases?scope=caller_cancelled", headers=H(c, "asha"))
+    assert listed.status_code == 200, listed.text
+    rows = {r["id"]: r for r in listed.json()}
+    assert set(rows) == {mine, plain}  # not the one dispatch cancelled, not the open ones
+    assert rows[mine]["cancelled_by_caller"] and rows[mine]["cancel_reason"] == "Pressed it by mistake"
+    assert rows[plain]["cancelled_by_caller"] and rows[plain]["cancel_reason"] is None
+    assert mine not in {r["id"] for r in c.get("/api/cases?scope=active", headers=H(c, "asha")).json()}  # active stays active only
+
+    one = staff_case(c, mine)
+    assert one["cancelled_by_caller"] and one["cancel_reason"] == "Pressed it by mistake"
+    assert one["events"][-1]["note"] == "Cancelled by the caller in the app: Pressed it by mistake"
+    assert staff_case(c, by_staff)["cancelled_by_caller"] is False and staff_case(c, by_staff)["cancel_reason"] is None
+
+    # the app's own list is unchanged in shape and never shows another install's request
+    own = c.get("/api/cases?scope=caller_cancelled", headers=h)
+    assert own.status_code == 200 and all("cancel_reason" not in r for r in own.json()) and plain not in {r["id"] for r in own.json()}
+
+
+def test_a_long_cancel_reason_is_refused():
+    c = fresh_client()
+    h = install(c)
+    cid = app_sos(c, h)
+    assert c.post(f"/api/cases/{cid}/caller-cancel", json={"reason": "x" * 201}, headers=h).status_code == 422
+    assert staff_case(c, cid)["status"] != "CANCELLED"
+
+
 def test_caller_cannot_cancel_once_a_responder_is_on_scene():
     c = fresh_client()
     h = install(c)

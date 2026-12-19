@@ -18,6 +18,8 @@ type Msg =
 
 export interface Live {
   cases: Map<number, Case>;
+  /** Requests the caller cancelled in the app lately: no longer active, but kept on the board so nobody wonders where they went. */
+  cancelled: Map<number, Case>;
   responders: Map<number, Responder>;
   hospitals: Hospital[];
   areas: Area[];
@@ -55,6 +57,7 @@ export type AlertHandler = (event: "created" | "updated" | "resolved", alert: Al
 
 export function useLive(user: Me, onAlert?: AlertHandler): Live {
   const [cases, setCases] = useState(new Map<number, Case>());
+  const [cancelled, setCancelled] = useState(new Map<number, Case>());
   const [responders, setResponders] = useState(new Map<number, Responder>());
   const [hospitals, setHospitals] = useState<Hospital[]>([]);
   const [areas, setAreas] = useState<Area[]>([]);
@@ -84,8 +87,9 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
   const seeChat = can(user, "chat.view");
 
   const loadAll = useCallback(async () => {
-    const [c, r, h, a, s, al, un] = await Promise.all([
+    const [c, cc, r, h, a, s, al, un] = await Promise.all([
       seeCases ? api.cases() : [],
+      seeCases ? api.callerCancelled().catch(() => [] as Case[]) : [],
       seeOps ? api.responders() : [],
       seeHospitals ? api.hospitals() : [],
       seeOps ? api.areas() : [],
@@ -95,6 +99,7 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
     ]);
     setUnread(new Map(Object.entries(un).map(([k, v]) => [Number(k), v])));
     setCases(byId(c));
+    setCancelled(byId(cc));
     setResponders(byId(r));
     setHospitals(h);
     setAreas(a);
@@ -134,6 +139,14 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
           setCases((prev) => {
             const next = new Map(prev);
             if (msg.case.is_active) next.set(msg.case.id, msg.case);
+            else next.delete(msg.case.id);
+            return next;
+          });
+          // A request its caller cancelled stays listed; anything else that changes it later (deleted, reopened) takes it off.
+          setCancelled((prev) => {
+            if (!msg.case.cancelled_by_caller && !prev.has(msg.case.id)) return prev;
+            const next = new Map(prev);
+            if (msg.case.cancelled_by_caller) next.set(msg.case.id, msg.case);
             else next.delete(msg.case.id);
             return next;
           });
@@ -223,7 +236,7 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
     }
   }, []);
 
-  return { cases, responders, hospitals, areas, stats, alerts, applyAlert, connected, liveError, lastCaseUpdate, configVersion, bookingsVersion, patientsVersion, unread, lastChat, setChatVisible };
+  return { cases, cancelled, responders, hospitals, areas, stats, alerts, applyAlert, connected, liveError, lastCaseUpdate, configVersion, bookingsVersion, patientsVersion, unread, lastChat, setChatVisible };
 }
 
 /** Re-renders every second so timers and SLA countdowns stay live. */

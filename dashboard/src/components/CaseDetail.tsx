@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { ApiError, api, blobUrl } from "../api";
 import { liveSla, overrideTargets } from "../flow";
 import { AVPU_LABEL, DECLINE_LABEL, EMERGENCY_LABEL, OUTCOME_LABEL, SEX_LABEL, STATUS_LABEL, TREATMENT_LABEL, actorLabel, ageLabel, clock, since } from "../format";
@@ -68,7 +68,8 @@ const PRIO_RANK: Record<Priority, number> = { NORMAL: 0, HIGH: 1, CRITICAL: 2 };
 
 const TRIED_REASON: Record<string, string> = { DECLINED: "declined", TIMED_OUT: "timed out", NO_ANSWER: "no answer" };
 
-function Candidates({ caseId, type, onAssign }: { caseId: number; type: "BIKE" | "AMBULANCE"; onAssign: (r?: Responder) => void }) {
+/** The nearest free vehicles of one type with their details. Without `onAssign` the list is for information only. */
+function Candidates({ caseId, type, onAssign }: { caseId: number; type: "BIKE" | "AMBULANCE"; onAssign?: (r?: Responder) => void }) {
   const [list, setList] = useState<Responder[] | null>(null);
   useEffect(() => {
     let live = true;
@@ -92,15 +93,58 @@ function Candidates({ caseId, type, onAssign }: { caseId: number; type: "BIKE" |
             <b>{r.code}</b> <span className="muted">{r.area}</span>
             {r.stale && <span className="warn"> · GPS stale</span>}
             {r.already_tried && <span className="tried"> · already tried: {TRIED_REASON[r.tried_reason ?? ""] ?? "did not accept"}</span>}
+            <span className="cand-info" data-testid="cand-info">
+              {[
+                r.registration_no,
+                r.ambulance_level,
+                r.operator === "PARTNER" ? `Partner${r.partner ? `: ${r.partner}` : ""}` : r.ownership === "RENTED" ? `Rented${r.rented_from ? ` from ${r.rented_from}` : ""}` : "Own fleet",
+                r.crew_name ? `Crew: ${r.crew_name}` : "No crew name on record",
+              ].filter(Boolean).join(" · ")}
+              {r.contact_phone && <> · <a href={`tel:${r.contact_phone}`}>{r.contact_phone}</a></>}
+            </span>
           </span>
           <span className="muted">
             {r.distance_km} km · ~{r.eta_min} min
           </span>
-          <button className={i === 0 ? "primary" : ""} onClick={() => onAssign(r)}>
-            Assign
-          </button>
+          {onAssign ? (
+            <button className={i === 0 ? "primary" : ""} onClick={() => onAssign(r)}>
+              Assign
+            </button>
+          ) : <span />}
         </div>
       ))}
+    </div>
+  );
+}
+
+/** Dispatch sees both fleets for a case waiting for a vehicle, side by side, and assigns from either list. */
+function VehiclePicker({ caseId, decision, hospitalPicker, onBike, onAmbulance }: {
+  caseId: number; decision: "BIKE" | "AMBULANCE" | null; hospitalPicker: ReactNode;
+  onBike: (r?: Responder) => void; onAmbulance: (r?: Responder) => void;
+}) {
+  const [tab, setTab] = useState<"BIKE" | "AMBULANCE">(decision ?? "BIKE");
+  return (
+    <div className="vehicle-picker" data-testid="vehicle-picker">
+      <div className="seg">
+        {(["BIKE", "AMBULANCE"] as const).map((t) => (
+          <button key={t} className={tab === t ? "on" : ""} onClick={() => setTab(t)}>
+            {t === "BIKE" ? "Bikes" : "Ambulances"}{decision === t ? " · doctor's choice" : ""}
+          </button>
+        ))}
+      </div>
+      {tab === "BIKE" && (
+        <>
+          {decision === "AMBULANCE" && <p className="small warn" data-testid="locked-note">The doctor decided an ambulance for this case, so a bike cannot be assigned. The bikes are listed for information; the doctor can change the decision.</p>}
+          <Candidates caseId={caseId} type="BIKE" onAssign={decision === "AMBULANCE" ? undefined : onBike} />
+        </>
+      )}
+      {tab === "AMBULANCE" && (
+        <>
+          {decision === "BIKE" && <p className="small warn" data-testid="locked-note">The doctor decided a bike for this case, so an ambulance cannot be assigned yet. The ambulances are listed for information; the doctor can change the decision, and the bike crew can ask for an ambulance from the scene.</p>}
+          {decision !== "BIKE" && hospitalPicker}
+          <Candidates caseId={caseId} type="AMBULANCE" onAssign={decision === "BIKE" ? undefined : onAmbulance} />
+        </>
+      )}
     </div>
   );
 }
@@ -326,6 +370,11 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
             {STATUS_LABEL[st]} · {c.area}{c.ward ? ` · ward ${c.ward_number} ${c.ward}` : ""} · SOS {since(c.created_at, now)} ago · via {c.source === "CALL" ? "phone" : "app"}
             {c.source !== "CALL" && can(user, "patients.view") && <> · <a href={href("patients", `case-${c.id}`)}>Patient profiles and documents</a></>}
           </div>
+          {c.cancelled_by_caller && (
+            <div className="small cancel-note" data-testid="cancel-note">
+              Cancelled by the caller in the app{c.closed_at ? ` at ${clock(c.closed_at)}` : ""}. {c.cancel_reason ? <>Reason: <b>{c.cancel_reason}</b></> : "No reason given."}
+            </div>
+          )}
           {c.auto_priority && (
             <div className="small auto-prio" data-testid="auto-priority">
               Auto: <b>{c.auto_priority}</b>{c.emergency_type ? ` (${(EMERGENCY_LABEL[c.emergency_type] ?? c.emergency_type).toLowerCase()})` : ""}
@@ -552,35 +601,17 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
             </p>
           )}
 
-          {st === "TRIAGED" && decision === "AMBULANCE" && (
+          {st === "TRIAGED" && (canAssign ? (
+            <VehiclePicker
+              caseId={c.id} decision={decision} hospitalPicker={hospitalPicker}
+              onBike={(r) => act(() => api.assignBike(c.id, r?.id))} onAmbulance={(r) => act(() => api.assignAmbulance(c.id, r?.id, hid))}
+            />
+          ) : (
             <>
-              {hospitalPicker}
-              {canAssign ? (
-                <Candidates caseId={c.id} type="AMBULANCE" onAssign={(r) => act(() => api.assignAmbulance(c.id, r?.id, hid))} />
-              ) : (
-                <p className="small">Waiting for a dispatcher to assign an ambulance.</p>
-              )}
+              {decision === "AMBULANCE" && hospitalPicker}
+              <p className="small">Waiting for a dispatcher to assign {decision === "AMBULANCE" ? "an ambulance" : decision === "BIKE" ? "a bike" : "a bike or an ambulance"}.</p>
             </>
-          )}
-
-          {st === "TRIAGED" && decision !== "AMBULANCE" && (
-            <>
-              {canAssign ? (
-                <Candidates caseId={c.id} type="BIKE" onAssign={(r) => act(() => api.assignBike(c.id, r?.id))} />
-              ) : (
-                <p className="small">Waiting for a dispatcher to assign a bike.</p>
-              )}
-              {canAssign && !decision && c.priority === "CRITICAL" && (
-                <div className="alt">
-                  <div className="small">Or skip the bike and send an ambulance now:</div>
-                  {hospitalPicker}
-                  <button className="crit" disabled={busy} onClick={() => act(() => api.assignAmbulance(c.id, undefined, hid))}>
-                    Send nearest ambulance
-                  </button>
-                </div>
-              )}
-            </>
-          )}
+          ))}
 
           {st === "BIKE_ASSIGNED" && (
             <>

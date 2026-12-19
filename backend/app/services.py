@@ -224,6 +224,9 @@ def _doctor_wait_until(case: dict, settings: dict) -> str | None:
     return (parse_iso(case["created_at"]) + timedelta(seconds=timeout)).isoformat(timespec="milliseconds")
 
 
+CALLER_CANCEL_NOTE = "Cancelled by the caller in the app"  # the event note; ": <reason>" follows when the caller gave one
+
+
 def _decorate(case: dict, events: list[dict], include_events: bool, rules: dict | None = None) -> dict:
     status = Status(case["status"])
     case["bucket"] = bucket_of(status)
@@ -231,6 +234,11 @@ def _decorate(case: dict, events: list[dict], include_events: bool, rules: dict 
     case["needs_dispatcher"] = status in NEEDS_DISPATCHER
     case["doctor_wait_until"] = _doctor_wait_until(case, (rules or load_rules())["dispatch"])
     case["sla"] = _sla(case, events, rules or load_rules())
+    # A request the caller cancelled in the app: the board keeps showing it, with the reason the caller chose.
+    cancel = next((e for e in reversed(events) if e["to_status"] == S.CANCELLED.value), None) if status == S.CANCELLED else None
+    by_caller = bool(cancel and str(cancel["actor"]).startswith("user-app:"))
+    case["cancelled_by_caller"] = by_caller
+    case["cancel_reason"] = (cancel["note"] or "")[len(CALLER_CANCEL_NOTE) + 2:].strip() or None if by_caller and (cancel["note"] or "").startswith(CALLER_CANCEL_NOTE + ": ") else None
     if include_events:
         case["events"] = events
     return case
@@ -266,6 +274,10 @@ def list_cases(scope: str = "active", limit: int = 200, hospital_id: int | None 
     if scope == "active":
         where.append(f"c.status NOT IN ({','.join('?' * len(TERMINAL))})")
         args += [s.value for s in TERMINAL]
+    elif scope == "caller_cancelled":  # cancelled lately; the caller's own cancellations are picked out below
+        since = datetime.now(timezone.utc) - timedelta(hours=config.CALLER_CANCELLED_STAY_HOURS)
+        where += ["c.status = ?", "c.closed_at >= ?"]
+        args += [S.CANCELLED.value, since.isoformat(timespec="milliseconds")]
     if hospital_id is not None:  # a hospital device only sees cases routed to it
         where.append("c.hospital_id = ?")
         args.append(hospital_id)
@@ -288,6 +300,8 @@ def list_cases(scope: str = "active", limit: int = 200, hospital_id: int | None 
         )
     }
     out = [_decorate(r, events[r["id"]], include_events=False, rules=rules) for r in rows]
+    if scope == "caller_cancelled":
+        out = [r for r in out if r["cancelled_by_caller"]]
     for r in out:
         r["duplicate_suggestions"] = suggested.get(r["id"], 0)
     guided = {
