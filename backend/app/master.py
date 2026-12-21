@@ -920,6 +920,7 @@ def remove_demo_data(confirm: str, actor: str) -> dict:
         demo_users = (f"SELECT id FROM users WHERE responder_id IN (SELECT id FROM responders WHERE {_DEMO_VEHICLE}) "
                       f"OR hospital_id IN (SELECT id FROM hospitals WHERE {_DEMO_NAME})")
         c.execute(f"DELETE FROM user_profiles WHERE user_id IN ({demo_users})")
+        c.execute(f"DELETE FROM app_disconnects WHERE user_id IN ({demo_users})")
         c.execute(f"DELETE FROM users WHERE id IN ({demo_users})")
         c.execute(f"DELETE FROM responders WHERE {_DEMO_VEHICLE}")
         c.execute(f"DELETE FROM ambulance_partners WHERE {_DEMO_NAME} AND id NOT IN (SELECT partner_id FROM responders WHERE partner_id IS NOT NULL)")
@@ -1073,6 +1074,95 @@ def set_registration_key(key_hash: str, actor: str) -> dict:
         )
         audit(actor, "app_registration_key", None, "update" if had else "create", {"set": had}, {"set": True})
     return app_registration_status()
+
+
+# ---------------------------------------------------------------- connected apps (admin only)
+
+DISCONNECT_REASON_MIN = 5
+_APPS_SELECT = (
+    "SELECT u.id, u.username, u.display_name, u.role, u.active, u.last_login_at, u.responder_id, r.code AS vehicle, r.type AS vehicle_type, "
+    "r.crew_name, r.last_seen AS vehicle_seen_at, r.status AS vehicle_status, r.current_case_id, i.created_at AS registered_at, "
+    "i.last_seen_at AS install_seen_at, i.blocked_at, i.blocked_by, d.at AS disconnected_at, d.actor AS disconnected_by, d.reason AS disconnect_reason "
+    "FROM users u LEFT JOIN responders r ON r.id = u.responder_id LEFT JOIN app_installs i ON i.user_id = u.id "
+    "LEFT JOIN app_disconnects d ON d.user_id = u.id WHERE (u.role = 'USER_APP' OR u.role = 'RESPONDER')"
+)
+
+
+def _app_out(r: dict) -> dict:
+    app = "USER" if r["role"] == "USER_APP" else "BIKER" if r["vehicle_type"] == "BIKE" else "AMBULANCE"
+    off = r["disconnected_at"] or r["blocked_at"]  # an install blocked on the App installs page counts as disconnected
+    return {
+        "id": r["id"], "app": app, "name": r["username"],
+        "label": None if app == "USER" else " · ".join(x for x in (r["vehicle"], r["crew_name"] or r["display_name"]) if x),
+        "account_active": bool(r["active"]),
+        "registered_at": r["registered_at"], "last_login_at": r["last_login_at"],
+        "last_seen_at": r["install_seen_at"] if app == "USER" else r["vehicle_seen_at"],
+        "disconnected": off is not None, "disconnected_at": off,
+        "disconnected_by": r["disconnected_by"] or r["blocked_by"],
+        "disconnect_reason": r["disconnect_reason"] or ("Blocked on the App installs page" if r["blocked_at"] else None),
+    }
+
+
+def _app_row(user_id: int) -> dict:
+    row = _one(_APPS_SELECT + " AND u.id = ?", (user_id,))
+    if not row:
+        raise NotFound(f"App {user_id} not found")
+    return row
+
+
+def connected_apps() -> dict:
+    """Every field app account (customer-app installs, bike and ambulance crew logins) with its connection state, and the
+    log of disconnects and connects, newest first."""
+    rows = _all(_APPS_SELECT + " ORDER BY u.role, u.username")
+    log = _all("SELECT id, at, actor, user_id, app, name, action, reason FROM app_connection_log ORDER BY id DESC LIMIT 500")
+    return {"apps": [_app_out(r) for r in rows], "log": log}
+
+
+def _connection_logged(actor: str, row: dict, action: str, reason: str | None, before: dict, after: dict) -> None:
+    out = _app_out(row)
+    conn().execute(
+        "INSERT INTO app_connection_log (at, actor, user_id, app, name, action, reason) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (now_iso(), actor, row["id"], out["app"], out["name"], action, reason),
+    )
+    audit(actor, "app_connection", row["id"], action.lower(), before, after)
+
+
+def disconnect_app(user_id: int, reason: str, actor: str) -> tuple[dict, int | None]:
+    """An admin disconnects one field app, with a reason: every call from it is refused from now on. A crew on a request is
+    refused (the patient would lose its responder). Returns the app and, if its vehicle went offline, the vehicle id."""
+    reason = " ".join(reason.split())
+    if len(reason) < DISCONNECT_REASON_MIN:
+        raise BadRequest("Give the reason for disconnecting this app (at least a few words)")
+    offline = None
+    with _tx():
+        row = _app_row(user_id)
+        if row["disconnected_at"] or row["blocked_at"]:
+            raise BadRequest(f"{row['username']} is already disconnected")
+        if row["current_case_id"]:
+            case = _one("SELECT code FROM cases WHERE id = ?", (row["current_case_id"],))
+            raise BadRequest(f"{row['vehicle']} is on request {case['code'] if case else row['current_case_id']}: reassign or finish it first")
+        conn().execute("INSERT INTO app_disconnects (user_id, at, actor, reason) VALUES (?, ?, ?, ?)", (user_id, now_iso(), actor, reason))
+        if row["responder_id"] and row["vehicle_status"] == "AVAILABLE":
+            others = _one(
+                "SELECT COUNT(*) AS n FROM users u WHERE u.responder_id = ? AND u.active = 1 AND u.id <> ? "
+                "AND u.id NOT IN (SELECT user_id FROM app_disconnects)", (row["responder_id"], user_id))["n"]
+            if not others:  # nobody is left to answer for this vehicle: dispatch must not be offered it
+                conn().execute("UPDATE responders SET status = 'OFFLINE' WHERE id = ? AND status = 'AVAILABLE'", (row["responder_id"],))
+                offline = row["responder_id"]
+        _connection_logged(actor, row, "DISCONNECT", reason, {"connected": True}, {"connected": False, "reason": reason})
+    return _app_out(_app_row(user_id)), offline
+
+
+def connect_app(user_id: int, actor: str) -> dict:
+    """An admin connects a disconnected app again. The crew sets its own vehicle available in the app."""
+    with _tx():
+        row = _app_row(user_id)
+        if not (row["disconnected_at"] or row["blocked_at"]):
+            raise BadRequest(f"{row['username']} is not disconnected")
+        conn().execute("DELETE FROM app_disconnects WHERE user_id = ?", (user_id,))
+        conn().execute("UPDATE app_installs SET blocked_at = NULL, blocked_by = NULL WHERE user_id = ?", (user_id,))
+        _connection_logged(actor, row, "CONNECT", None, {"connected": False}, {"connected": True})
+    return _app_out(_app_row(user_id))
 
 
 def list_installs() -> list[dict]:

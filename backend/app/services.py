@@ -1102,8 +1102,9 @@ def acknowledge_alert(alert_id: int, actor: str) -> tuple[dict, bool]:
 # ---------------------------------------------------------------- users and the login log
 
 _USER_SELECT = (
-    "SELECT u.*, r.code AS responder_code, r.type AS responder_type, i.blocked_at AS install_blocked_at FROM users u "
-    "LEFT JOIN responders r ON r.id = u.responder_id LEFT JOIN app_installs i ON i.user_id = u.id"
+    "SELECT u.*, r.code AS responder_code, r.type AS responder_type, i.blocked_at AS install_blocked_at, d.at AS disconnected_at FROM users u "
+    "LEFT JOIN responders r ON r.id = u.responder_id LEFT JOIN app_installs i ON i.user_id = u.id "
+    "LEFT JOIN app_disconnects d ON d.user_id = u.id"
 )
 
 
