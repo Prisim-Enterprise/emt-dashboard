@@ -327,7 +327,8 @@ CREATE TABLE IF NOT EXISTS responder_assignments (
     responder_id INTEGER NOT NULL REFERENCES responders(id),
     case_id INTEGER NOT NULL REFERENCES cases(id),
     started_at TEXT NOT NULL,
-    ended_at TEXT
+    ended_at TEXT,
+    pushed_at TEXT  -- when the push message for this offer was handed to Firebase (push.py); NULL: not sent
 );
 CREATE INDEX IF NOT EXISTS ix_assign_responder ON responder_assignments(responder_id, started_at);
 CREATE INDEX IF NOT EXISTS ix_assign_case ON responder_assignments(case_id);
@@ -848,7 +849,7 @@ def lock_conn():
 
 # Bump when SCHEMA / AUTH_SCHEMA / migrate() change. A PostgreSQL database that already carries this version skips the DDL at
 # start-up (a serverless function cold-starts often, and 60 CREATE statements per start is wasted work and a race).
-SCHEMA_VERSION = "10"  # 10: riders and crew, push, responder SOS, shifts; 9: cases.deleted_at (admin delete); 8: role_permission_overrides; 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case; 6: user_profiles, rented vehicles; 7: announcements
+SCHEMA_VERSION = "11"  # 11: attendance, pay rates and bonus, person details, responder_assignments.pushed_at; 10: riders and crew, push, responder SOS, shifts; 9: cases.deleted_at (admin delete); 8: role_permission_overrides; 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case; 6: user_profiles, rented vehicles; 7: announcements
 _PG_LOCK = 7_243_001  # advisory-lock key that serialises schema creation between instances starting at the same time
 
 
@@ -1119,6 +1120,7 @@ def _migrate(c: sqlite3.Connection) -> None:
         _add_column(c, "riders", "crew_role", "TEXT NOT NULL DEFAULT 'RIDER' CHECK (crew_role IN ('RIDER', 'DRIVER', 'PARAMEDIC'))")
         for column in ("id_type", "id_number", "licence_no", "licence_expiry"):
             _add_column(c, "riders", column, "TEXT")
+        _add_column(c, "responder_assignments", "pushed_at", "TEXT")
         if "crew_role" not in _columns(c, "attendance"):
             _add_column(c, "attendance", "crew_role", "TEXT CHECK (crew_role IN ('RIDER', 'DRIVER', 'PARAMEDIC'))")
             c.execute("UPDATE attendance SET crew_role = (SELECT d.crew_role FROM riders d WHERE d.id = attendance.rider_id)")

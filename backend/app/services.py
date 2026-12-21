@@ -1155,16 +1155,26 @@ def responder_assignments(responder_id: int, limit: int = 50, before_id: int | N
     events: dict[int, list[dict]] = {}
     ids = sorted({row["case_id"] for row in rows})
     if ids:
-        for e in _all(f"SELECT case_id, at, to_status, actor FROM case_events WHERE case_id IN ({','.join('?' * len(ids))}) "
+        for e in _all(f"SELECT case_id, at, from_status, to_status, actor FROM case_events WHERE case_id IN ({','.join('?' * len(ids))}) "
                       "ORDER BY at, id", tuple(ids)):
-            events.setdefault(e["case_id"], []).append(e)
+            if e["from_status"] != e["to_status"]:  # a note on the case (priority rules, a hospital pre-alert), not a step
+                events.setdefault(e["case_id"], []).append(e)
     accepted = S.BIKE_EN_ROUTE.value if r["type"] == "BIKE" else S.AMBULANCE_EN_ROUTE.value
+    offered = S.BIKE_ASSIGNED.value if r["type"] == "BIKE" else S.AMBULANCE_ASSIGNED.value
+    releases = {s.value for s in (RELEASES_BIKE if r["type"] == "BIKE" else RELEASES_AMBULANCE)}
     out = []
     for row in rows:
-        # The events of this assignment: from the offer until the event that released the vehicle (same transaction,
-        # stamped just before the release).
-        mine = [e for e in events.get(row["case_id"], [])
-                if e["at"] >= row["started_at"] and (row["ended_at"] is None or e["at"] <= row["ended_at"])]
+        # The events of this assignment: after its offer, until the event that released the vehicle. Taken by their
+        # order, not by the clock: an offer, its release and the next offer can carry the same millisecond.
+        of_case = events.get(row["case_id"], [])
+        start = max((i for i, e in enumerate(of_case) if e["to_status"] == offered and e["at"] <= row["started_at"]), default=None)
+        mine = []
+        for e in of_case[start + 1:] if start is not None else []:
+            mine.append(e)
+            if e["to_status"] in releases:
+                break
+        if start is None:  # the vehicle joined without an offer of its own (an ambulance sent while the case was moving on)
+            mine = [e for e in of_case if e["at"] >= row["started_at"] and (row["ended_at"] is None or e["at"] <= row["ended_at"])]
 
         def first(status: str) -> str | None:
             return next((e["at"] for e in mine if e["to_status"] == status), None)
@@ -1492,6 +1502,12 @@ def push_tokens(responder_id: int) -> list[str]:
         "WHERE u.responder_id = ? AND u.active = 1 AND (p.rider_id IS NULL OR (d.active = 1 AND d.responder_id = u.responder_id))",
         (responder_id,),
     )]
+
+
+def claim_push(assignment_id: int) -> bool:
+    """True once per assignment, whoever asks first: that caller sends the push message for the offer."""
+    done = conn().execute("UPDATE responder_assignments SET pushed_at = ? WHERE id = ? AND pushed_at IS NULL", (now_iso(), assignment_id))
+    return done.rowcount == 1
 
 
 def open_offer(case: dict) -> dict | None:

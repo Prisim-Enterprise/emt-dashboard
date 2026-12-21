@@ -4,7 +4,6 @@ from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from . import attendance, pay
@@ -41,7 +40,7 @@ async def check_in(
 ):
     """Start work: a photo, and the position when the phone has one. Already checked in: that record again (200)."""
     _position(lat, lng)
-    record, new = attendance.check_in(user.rider_id, user.responder_id, await photo.read(attendance.MAX_PHOTO_BYTES + 1), lat, lng, accuracy_m)
+    record, new = await attendance.check_in(user.rider_id, user.responder_id, await photo.read(attendance.MAX_PHOTO_BYTES + 1), lat, lng, accuracy_m)
     response.status_code = 201 if new else 200
     if new:
         await _changed(record["id"])
@@ -54,7 +53,7 @@ async def check_out(
     accuracy_m: float | None = Accuracy, user: User = Depends(require("attendance.self")),
 ):
     _position(lat, lng)
-    record = attendance.check_out(user.rider_id, user.responder_id, await photo.read(attendance.MAX_PHOTO_BYTES + 1), lat, lng, accuracy_m)
+    record = await attendance.check_out(user.rider_id, user.responder_id, await photo.read(attendance.MAX_PHOTO_BYTES + 1), lat, lng, accuracy_m)
     await _changed(record["id"])
     return record
 
@@ -78,10 +77,8 @@ async def attendance_week(day: str | None = None, _: User = Depends(require("att
 
 @router.get("/api/attendance/{attendance_id}/photo/{side}")
 async def attendance_photo(attendance_id: int, side: Literal["in", "out"], _: User = Depends(require("attendance.view"))):
-    path, mime = attendance.photo(attendance_id, side)
-    if not path.exists():
-        raise HTTPException(404, "The photo file is missing")
-    return FileResponse(path, media_type=mime, headers={"Cache-Control": "private, no-store"})
+    data, mime = await attendance.photo(attendance_id, side)
+    return Response(content=data, media_type=mime, headers={"Cache-Control": "private, no-store"})
 
 
 @router.post("/api/attendance/{attendance_id}/review")

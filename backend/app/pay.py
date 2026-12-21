@@ -73,7 +73,7 @@ def _ratings(first: str, last: str) -> dict[int, list[int]]:
         "JOIN case_events e ON e.case_id = c.id AND e.at >= ra.started_at AND (ra.ended_at IS NULL OR e.at <= ra.ended_at) "
         "AND e.to_status = CASE r.type WHEN 'BIKE' THEN 'BIKE_EN_ROUTE' ELSE 'AMBULANCE_EN_ROUTE' END "
         "WHERE c.feedback_rating IS NOT NULL AND EXISTS (SELECT 1 FROM attendance t WHERE t.responder_id = ra.responder_id "
-        "AND t.day BETWEEN ? AND ?) GROUP BY ra.id",
+        "AND t.day BETWEEN ? AND ?) GROUP BY ra.id, ra.responder_id, c.id, c.feedback_rating",
         (first, last),
     )
     found: dict[int, dict[int, int]] = {}

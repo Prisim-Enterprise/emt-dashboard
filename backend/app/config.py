@@ -172,6 +172,11 @@ MSG91_CODE_VARIABLE = os.environ.get("EMT_MSG91_CODE_VARIABLE", "otp")  # the va
 
 # Firebase service-account file for push messages (push.py). Empty = no push. A secret: keep it outside the repo.
 FCM_CREDENTIALS = os.environ.get("EMT_FCM_CREDENTIALS", "")
+# The same key as text (the whole JSON file), for a host without a disk such as Vercel. Wins over the file when both are set.
+FCM_CREDENTIALS_JSON = os.environ.get("EMT_FCM_CREDENTIALS_JSON", "")
+# A serverless function may be frozen as soon as it has answered, so what would run "after the response" on an
+# always-running server (a push message, the SMS with a sign-in code) is sent before answering there.
+SERVERLESS = bool(os.environ.get("VERCEL"))
 # The control room's phone number, shown in the field apps next to the SOS button ("Call control room"). Empty: not shown.
 CONTROL_ROOM_PHONE = os.environ.get("EMT_CONTROL_ROOM_PHONE", "").strip()
 

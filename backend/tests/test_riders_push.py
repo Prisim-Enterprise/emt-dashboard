@@ -321,3 +321,36 @@ def test_push_off_by_default_and_a_bad_key_file_stops_the_start(c, tmp_path, mon
     with pytest.raises(RuntimeError) as e:
         push.check()
     assert "SECRET" not in str(e.value)
+
+
+# ---------------------------------------------------------------- push on a host without a disk (Vercel)
+
+def test_serverless_sends_the_push_before_answering_and_only_once_across_instances(c, firebase, monkeypatch):
+    """A function may be frozen once it has answered, and each instance has its own memory."""
+    register(c, H(c, "B-JAY-1"))
+    monkeypatch.setattr(config, "SERVERLESS", True)
+    case_id = offer(c)
+    assert len(firebase.sent) == 1 and not push._tasks  # sent within the request: nothing is left for afterwards
+    # Another instance sees the same open offer: "already told" is on the assignment, not in this process's memory.
+    push._told.clear()
+    c.post(f"/api/cases/{case_id}/patient", json={"name": "Demo"})
+    assert len(firebase.sent) == 1
+    told = conn().execute("SELECT pushed_at FROM responder_assignments WHERE case_id = ?", (case_id,)).fetchone()["pushed_at"]
+    assert told is not None
+
+
+def test_the_key_can_be_given_as_text_for_a_host_without_files(c, firebase, monkeypatch):
+    account = open(config.FCM_CREDENTIALS, encoding="utf-8").read()
+    monkeypatch.setattr(config, "FCM_CREDENTIALS", "")
+    assert not push.configured()
+    monkeypatch.setattr(config, "FCM_CREDENTIALS_JSON", account)
+    push.check()
+    register(c, H(c, "B-JAY-1"))
+    offer(c)
+    settle()
+    assert len(firebase.sent) == 1
+    monkeypatch.setattr(config, "FCM_CREDENTIALS_JSON", "{not json")
+    with pytest.raises(RuntimeError) as e:
+        push.check()
+    assert "EMT_FCM_CREDENTIALS_JSON" in str(e.value) and "not json" not in str(e.value)
+    monkeypatch.setattr(config, "FCM_CREDENTIALS_JSON", "")

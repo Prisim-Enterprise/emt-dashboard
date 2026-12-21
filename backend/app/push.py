@@ -21,12 +21,12 @@ SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
 
 _account: dict | None = None
 _access: tuple[str, float] = ("", 0.0)  # Google access token, monotonic time it stops being used
-_told: dict[int, str] = {}              # responder id -> the last assignment it was told about
+_told: dict[int, str] = {}              # no longer used: "already told" is kept on the assignment (services.claim_push)
 _tasks: set[asyncio.Task] = set()       # keeps running sends from being garbage-collected
 
 
 def configured() -> bool:
-    return bool(config.FCM_CREDENTIALS)
+    return bool(config.FCM_CREDENTIALS or config.FCM_CREDENTIALS_JSON)
 
 
 def check() -> None:
@@ -36,11 +36,12 @@ def check() -> None:
     if not configured():
         return
     try:
-        account = json.loads(Path(config.FCM_CREDENTIALS).read_text(encoding="utf-8"))
+        account = json.loads(config.FCM_CREDENTIALS_JSON or Path(config.FCM_CREDENTIALS).read_text(encoding="utf-8"))
         _assertion(account)
         account["project_id"]
     except Exception as e:  # never echo the content: it holds a private key
-        raise RuntimeError(f"EMT_FCM_CREDENTIALS is not a usable Firebase service-account file ({type(e).__name__})") from None
+        name = "EMT_FCM_CREDENTIALS_JSON" if config.FCM_CREDENTIALS_JSON else "EMT_FCM_CREDENTIALS"
+        raise RuntimeError(f"{name} is not a usable Firebase service-account file ({type(e).__name__})") from None
     _account = account
 
 
@@ -67,24 +68,34 @@ async def _access_token(c: httpx.AsyncClient) -> str:
     return _access[0]
 
 
-def offer(case: dict) -> None:
-    """Tell the responder a case has just been offered to. Call after every case change: it sends once per assignment."""
+def _due(case: dict) -> tuple[list[str], dict] | None:
+    """The phones to tell about this case's open offer and what to tell them, once per assignment. "Already told" is
+    written on the assignment itself, so several server instances (or a restart) never send it twice."""
     if not configured():
-        return
+        return None
     found = svc.open_offer(case)
-    if not found:
-        return
-    rid, key = found["responder_id"], f"{found['assignment_id']}@{found['started_at']}"  # ids restart after a dev reset
-    if _told.get(rid) == key:
-        return
-    _told[rid] = key
-    tokens = svc.push_tokens(rid)
+    if not found or not svc.claim_push(found["assignment_id"]):
+        return None
+    tokens = svc.push_tokens(found["responder_id"])
     if not tokens:
-        return
-    ttl = int(svc.dispatch_setting("accept_timeout_sec", config.ACCEPT_TIMEOUT_SEC))
-    task = asyncio.create_task(_send(tokens, _message(case, ttl)))
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
+        return None
+    return tokens, _message(case, int(svc.dispatch_setting("accept_timeout_sec", config.ACCEPT_TIMEOUT_SEC)))
+
+
+def offer(case: dict) -> None:
+    """Tell the responder a case has just been offered to, after the response. Call after every case change."""
+    due = _due(case)
+    if due:
+        task = asyncio.create_task(_send(*due))
+        _tasks.add(task)
+        task.add_done_callback(_tasks.discard)
+
+
+async def offer_now(case: dict) -> None:
+    """As offer(), but sent before returning: for a serverless host, which may stop the moment it has answered."""
+    due = _due(case)
+    if due:
+        await _send(*due)
 
 
 def _message(case: dict, ttl_sec: int) -> dict:

@@ -369,6 +369,11 @@ async def request_code(phone: str, ip: str | None) -> dict:
     svc.set_rider_code(rider["id"], code_hash(rider["id"], code), config.OTP_TTL_SEC)
     if not sms.configured():  # dev only, see above
         return {**out, "dev_code": code}
+    if config.SERVERLESS:
+        # A function may be frozen once it has answered, and the SMS would never leave. The longer answer can hint that
+        # the number is registered; the limits per number and per address still apply.
+        await _send_code(rider, code, ip)
+        return out
     # In the background: waiting for the SMS company would show that the number is registered.
     task = asyncio.create_task(_send_code(rider, code, ip))
     _sending.add(task)

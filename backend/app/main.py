@@ -270,7 +270,10 @@ async def _taken(_: Request, e: Exception):
 
 async def push_case(case: dict) -> dict:
     await hub.broadcast({"type": "case", "case": case}, on_case=svc.responders_on_case(case))
-    push.offer(case)
+    if config.SERVERLESS:
+        await push.offer_now(case)
+    else:
+        push.offer(case)
     # Assignments change responder availability; refresh their state too.
     for rid in (case.get("bike_id"), case.get("ambulance_id")):
         if rid:

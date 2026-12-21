@@ -5,15 +5,15 @@ looks wrong is flagged for operations to approve or reject. What does stop a che
 (ID proof, driving licence) the dashboard team has not entered yet, or whose licence has expired.
 
 Days are India-time days; a night shift belongs to the day it started. Weeks run Monday to Sunday.
-Photos of staff are personal data: they are kept in config.UPLOAD_DIR and only shown with attendance.view.
+Photos of staff are personal data: they are kept in the private file store (files.py, under attendance/) and only shown
+with attendance.view.
 """
 
 import secrets
 from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
 
-from . import config
-from .customer import IST, sniff_mime
+from . import config, files
+from .customer import IST, _forget_file, sniff_mime
 from .db import now_iso, parse_iso
 from .geo import haversine_km
 from .master import audit
@@ -112,7 +112,8 @@ def _own(record: dict) -> dict:
     return {k: v for k, v in record.items() if k != "reviewed_by"}
 
 
-def _store_photo(data: bytes) -> tuple[str, str]:
+async def _store_photo(data: bytes) -> tuple[str, str]:
+    """Checks the photo and puts it in the file store, outside any transaction (a slow upload must not hold one open)."""
     if not data:
         raise BadRequest("The photo is empty")
     if len(data) > MAX_PHOTO_BYTES:
@@ -120,15 +121,13 @@ def _store_photo(data: bytes) -> tuple[str, str]:
     mime = sniff_mime(data[:16])
     if mime not in ("image/jpeg", "image/png"):
         raise BadRequest("Only JPG or PNG photos can be used")
-    folder = _folder()
-    folder.mkdir(parents=True, exist_ok=True)
     stored = secrets.token_hex(16)
-    (folder / stored).write_bytes(data)
+    await files.put(_path(stored), data, mime)  # storage down: files.Unavailable, answered as 503 by main.py
     return stored, mime
 
 
-def _folder() -> Path:
-    return config.UPLOAD_DIR / "attendance"
+def _path(stored: str) -> str:
+    return f"attendance/{stored}"
 
 
 def _distance(rider: dict, lat: float | None, lng: float | None) -> float | None:
@@ -138,7 +137,7 @@ def _distance(rider: dict, lat: float | None, lng: float | None) -> float | None
     return round(haversine_km(lat, lng, area["lat"], area["lng"]), 2)
 
 
-def check_in(rider_id: int | None, responder_id: int | None, photo: bytes, lat: float | None, lng: float | None,
+async def check_in(rider_id: int | None, responder_id: int | None, photo: bytes, lat: float | None, lng: float | None,
              accuracy_m: float | None) -> tuple[dict, bool]:
     """Returns (record, new). Already checked in: that record again, so a repeat after a lost answer changes nothing."""
     rider = _person(rider_id, responder_id)
@@ -147,12 +146,12 @@ def check_in(rider_id: int | None, responder_id: int | None, photo: bytes, lat: 
     current = _open_row(rider["id"])
     if current and not _overdue(current):
         return _own(_out(current)), False
-    stored, mime = _store_photo(photo)
+    stored, mime = await _store_photo(photo)
     try:
         with _tx():
             current = _open_row(rider["id"])  # again, now that nobody else can write
             if current and not _overdue(current):
-                (_folder() / stored).unlink(missing_ok=True)
+                _forget_file(_path(stored))
                 return _own(_out(current)), False
             if current:  # forgot to check out last time: that record stays, flagged, without hours
                 conn().execute("UPDATE attendance SET missed_check_out = 1 WHERE id = ?", (current["id"],))
@@ -162,18 +161,18 @@ def check_in(rider_id: int | None, responder_id: int | None, photo: bytes, lat: 
                 (rider["id"], rider["responder_id"], rider["crew_role"], today().isoformat(), now_iso(), lat, lng, accuracy_m, _distance(rider, lat, lng), stored, mime),
             )
     except BaseException:
-        (_folder() / stored).unlink(missing_ok=True)
+        _forget_file(_path(stored))  # purge_files() removes it
         raise
     return _own(get(cur.lastrowid)), True
 
 
-def check_out(rider_id: int | None, responder_id: int | None, photo: bytes, lat: float | None, lng: float | None,
+async def check_out(rider_id: int | None, responder_id: int | None, photo: bytes, lat: float | None, lng: float | None,
               accuracy_m: float | None) -> dict:
     rider = _person(rider_id, responder_id)
     current = _open_row(rider["id"])
     if not current or _overdue(current):
         raise Conflict("NOT_CHECKED_IN", "You are not checked in")
-    stored, mime = _store_photo(photo)
+    stored, mime = await _store_photo(photo)
     try:
         with _tx():
             done = conn().execute(
@@ -184,7 +183,7 @@ def check_out(rider_id: int | None, responder_id: int | None, photo: bytes, lat:
             if not done.rowcount:
                 raise Conflict("NOT_CHECKED_IN", "You are not checked in")
     except BaseException:
-        (_folder() / stored).unlink(missing_ok=True)
+        _forget_file(_path(stored))  # purge_files() removes it
         raise
     return _own(get(current["id"]))
 
@@ -250,8 +249,11 @@ def review(attendance_id: int, decision: str, note: str | None, actor: str) -> d
     return after
 
 
-def photo(attendance_id: int, side: str) -> tuple[Path, str]:
+async def photo(attendance_id: int, side: str) -> tuple[bytes, str]:
     row = _one("SELECT * FROM attendance WHERE id = ?", (attendance_id,))
     if not row or not row[f"{side}_photo"]:
         raise NotFound("Photo not found")
-    return _folder() / row[f"{side}_photo"], row[f"{side}_mime"]
+    try:
+        return await files.get(_path(row[f"{side}_photo"])), row[f"{side}_mime"]
+    except files.Missing:
+        raise NotFound("The photo file is missing") from None
