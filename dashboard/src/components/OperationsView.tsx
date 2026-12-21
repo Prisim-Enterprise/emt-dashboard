@@ -65,6 +65,7 @@ export function OperationsView({ user, live, notify, selectedId, onSelect: setSe
       <div className="main">
         <CaseQueue
           cases={[...live.cases.values()]} cancelled={[...live.cancelled.values()]} areas={live.areas} selectedId={selectedId} onSelect={setSelectedId} now={now} actionable={canTriage} alertsByCase={alertsByCase} guidanceDesk={user.role === "DOCTOR"} unreadByCase={live.unread}
+          ambulances={[...live.responders.values()].filter((r) => r.type === "AMBULANCE")}
         />
         <div className="map-wrap">
           {picking && (

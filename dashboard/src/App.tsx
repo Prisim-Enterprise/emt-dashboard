@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import { ALERT_LABEL, isMuted, playAlarm } from "./alerts";
+import { ALARM_TYPES, ALERT_LABEL, isMuted, playAlarm } from "./alerts";
 import { can, logout } from "./auth";
 import { AdminView, adminPages } from "./components/admin/AdminView";
 import { AlertBell, AlertToasts, type AlertToast } from "./components/AlertBell";
@@ -45,7 +45,7 @@ export default function App({ user }: { user: Me }) {
     const escalated = event === "updated" && alert.escalation_level > (previous?.escalation_level ?? 0);
     if (event === "created" && alert.severity === "CRITICAL") pushToast(alert, label);
     else if (escalated) pushToast(alert, `Escalated: ${label}`);
-    if ((event === "created" || escalated) && alert.alert_type === "NEW_CRITICAL_SOS" && !isMuted()) playAlarm();
+    if ((event === "created" || escalated) && ALARM_TYPES.has(alert.alert_type) && !isMuted()) playAlarm();
   }, [pushToast]);
 
   const live = useLive(user, onAlert);

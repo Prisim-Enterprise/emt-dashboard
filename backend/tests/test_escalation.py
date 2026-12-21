@@ -429,3 +429,49 @@ def test_reassign_needs_the_assign_permission():
     first = case_in_state(c, "BIKE_ASSIGNED")
     for user in ("vikram", "dr.rao", "auditor", first["bike_code"]):
         assert c.post(f"/api/cases/{first['id']}/reassign", headers=H(c, user)).status_code == 403, user
+
+
+# ---------------------------------------------------------------- the bike reports that an ambulance is needed
+
+def test_a_bike_asking_for_an_ambulance_alerts_dispatch_until_one_is_assigned():
+    c = admin()
+    on_scene = case_in_state(c, "BIKE_ON_SCENE")
+    cid, bike = on_scene["id"], on_scene["bike_code"]
+    run(c)
+    assert alerts_of(c, cid, "AMBULANCE_NEEDED") == []                                    # still assessing
+    report = {"to": "AMBULANCE_REQUESTED", "note": "Head injury (demo)"}
+    assert c.post(f"/api/cases/{cid}/transition", json=report, headers=H(c, bike)).status_code == 200
+    run(c)
+    run(c)
+    [alert] = alerts_of(c, cid, "AMBULANCE_NEEDED")                                       # once, not at every pass
+    assert alert["open"] and alert["severity"] == "CRITICAL" and alert["roles"] == ["DISPATCH"]
+    assert bike in alert["message"] and "Head injury" not in alert["message"]             # no clinical details in alerts
+
+    given = c.post(f"/api/cases/{cid}/assign-ambulance", json={}, headers=H(c, "asha")).json()
+    run(c)
+    assert not alerts_of(c, cid, "AMBULANCE_NEEDED")[0]["open"]
+
+    # The crew declines: dispatch has to act again.
+    assert c.post(f"/api/cases/{cid}/transition", json={"to": "AMBULANCE_REQUESTED"}, headers=H(c, given["ambulance_code"])).status_code == 200
+    run(c)
+    assert [a["open"] for a in alerts_of(c, cid, "AMBULANCE_NEEDED")].count(True) == 1
+
+
+def test_an_ambulance_requested_without_a_bike_raises_no_bike_report():
+    c = admin()
+    cid = c.post("/api/cases", json=CRITICAL_CALL, headers=H(c, "asha")).json()["id"]
+    c.post(f"/api/cases/{cid}/triage", json={"priority": "CRITICAL"}, headers=H(c, "asha"))
+    assert c.post(f"/api/cases/{cid}/request-ambulance", headers=H(c, "asha")).status_code == 200
+    run(c)
+    assert alerts_of(c, cid, "AMBULANCE_NEEDED") == []
+
+
+def test_every_open_case_is_listed_however_many_newer_ones_there_are():
+    c = admin()
+    first = c.post("/api/cases", json=SOS, headers=H(c, "asha")).json()["id"]
+    row = dict(conn().execute("SELECT * FROM cases WHERE id = ?", (first,)).fetchone())
+    for i in range(205):
+        new = {**row, "id": None, "code": f"EMT-DEMO-{i}", "created_at": f"2099-01-01T00:00:00.{i:03d}+00:00"}
+        conn().execute(f"INSERT INTO cases ({','.join(new)}) VALUES ({','.join('?' * len(new))})", tuple(new.values()))
+    listed = [x["id"] for x in c.get("/api/cases", headers=H(c, "asha")).json()]
+    assert first in listed and len(listed) == 206

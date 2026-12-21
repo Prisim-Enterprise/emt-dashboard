@@ -209,6 +209,23 @@ class UserIn(BaseModel):
     password: str | None = Field(default=None, min_length=config.MIN_PASSWORD_LEN, max_length=256)  # omit to generate one
 
 
+CrewRole = Literal["RIDER", "DRIVER", "PARAMEDIC"]  # crew.ROLES
+
+
+class RiderIn(BaseModel):
+    name: str = Name
+    phone: str = Field(min_length=1, max_length=25)
+    responder_id: int  # the bike, or the ambulance for a DRIVER or PARAMEDIC
+    crew_role: CrewRole = "RIDER"
+
+
+class RiderPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    phone: str | None = Field(default=None, min_length=1, max_length=25)
+    responder_id: int | None = None
+    crew_role: CrewRole | None = None
+
+
 class UserPatch(BaseModel):
     role: STAFF | None = None
     display_name: str | None = Field(default=None, min_length=1, max_length=120)
@@ -291,8 +308,9 @@ async def audit_log(
 
 # ---------------------------------------------------------------- master data writes
 
-def _crud(path: str, spec: master.Spec, create_model, patch_model, create_fn=None, update_fn=None, active_fn=None) -> None:
-    """Register POST /api/admin/<path>, PATCH /{id}, POST /{id}/deactivate and /{id}/activate for one entity."""
+def _crud(path: str, spec: master.Spec, create_model, patch_model, create_fn=None, update_fn=None, active_fn=None, after=None) -> None:
+    """Register POST /api/admin/<path>, PATCH /{id}, POST /{id}/deactivate and /{id}/activate for one entity.
+    `after(row)` is awaited once a row was updated or deactivated."""
     entity = spec.entity
     create_fn = create_fn or (lambda values, actor: master.create(spec, values, actor))
     update_fn = update_fn or (lambda row_id, changes, actor: master.update(spec, row_id, changes, actor))
@@ -305,11 +323,15 @@ def _crud(path: str, spec: master.Spec, create_model, patch_model, create_fn=Non
 
     async def patch(row_id: int, body: patch_model, user: User = Depends(manage)):
         row, warnings = update_fn(row_id, _changes(body), user.actor)
+        if after:
+            await after(row)
         await changed(entity, "update", row_id)
         return _out(row, warnings)
 
     async def deactivate(row_id: int, user: User = Depends(manage)):
         row, warnings = active_fn(row_id, False, user.actor)
+        if after:
+            await after(row)
         await changed(entity, "deactivate", row_id)
         return _out(row, warnings)
 
@@ -336,6 +358,24 @@ _crud(
     "responders", master.RESPONDER, ResponderIn, ResponderPatch,
     create_fn=master.create_responder, update_fn=master.update_responder, active_fn=master.set_responder_active,
 )
+
+
+async def _end_rider_feed(rider: dict) -> None:
+    await hub.drop_rider(rider["id"], rider["responder_id"] if rider["active"] else None)
+    for shift in svc.close_shifts_not_held(rider, "system"):  # deactivated or moved: their shift on the old vehicle is over
+        await hub.broadcast({"type": "crew_shift", "shift": shift})
+
+
+_crud(
+    "riders", master.RIDER, RiderIn, RiderPatch,
+    create_fn=master.create_rider, update_fn=master.update_rider, active_fn=master.set_rider_active, after=_end_rider_feed,
+)
+
+
+@router.get("/api/admin/riders")
+async def riders(_: User = Depends(require("users.manage"))):
+    """The people who ride the bikes, deactivated ones included."""
+    return master.list_riders()
 
 
 # ---------------------------------------------------------------- rules and alert settings
@@ -429,9 +469,19 @@ async def activate_user(user_id: int, user: User = Depends(users_manage)):
     return master.set_user_active(user_id, True, user.id, user.actor)
 
 
+@router.post("/api/admin/responders/{responder_id}/login", status_code=201)
+async def create_vehicle_login(responder_id: int, user: User = Depends(users_manage)):
+    """Creates the app login of a bike or ambulance: username = its code, a generated password shown once in
+    `temporary_password`. The dashboard team hands both to the crew; apps cannot sign up by themselves."""
+    password = secrets.token_urlsafe(12)
+    pw_hash = await asyncio.to_thread(hash_password, password)
+    created = master.create_vehicle_login(responder_id, pw_hash, user.actor)
+    return {"user": created, "temporary_password": password}
+
+
 @router.post("/api/admin/users/{user_id}/reset-password")
 async def reset_password(user_id: int, user: User = Depends(users_manage)):
-    """Sets a generated temporary password (shown once) and forces a change at the next sign-in."""
+    """Sets a generated password (shown once). A person must change it at the next sign-in; a vehicle login keeps it."""
     password = secrets.token_urlsafe(12)
     pw_hash = await asyncio.to_thread(hash_password, password)
     updated = master.reset_user_password(user_id, pw_hash, user.actor)

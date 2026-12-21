@@ -88,6 +88,13 @@ def test_alerts_reach_only_the_recipient_roles_and_stats_only_ops_roles():
     assert stats == {f"emt:staff:{r.value}" for r in STAFF if has_permission(r, "ops.view")} and "emt:staff:DOCTOR" not in stats
 
 
+def test_an_sos_reaches_staff_who_see_alerts_and_only_the_vehicle_that_raised_it():
+    topics = {t for t, _ in realtime.plan({"type": "sos", "sos": {"id": 1, "responder_id": 4}})}
+    assert topics == {f"emt:staff:{r.value}" for r in STAFF if has_permission(r, "alerts.view")} | {"emt:responder:4"}
+    shift = {t for t, _ in realtime.plan({"type": "crew_shift", "shift": {"id": 1, "responder_id": 4}})}
+    assert shift == {f"emt:staff:{r.value}" for r in STAFF if has_permission(r, "crew.view")}
+
+
 def test_an_unknown_message_type_is_admin_only():
     assert {t for t, _ in realtime.plan({"type": "brand-new"})} == {"emt:staff:ADMIN"}
 
@@ -115,6 +122,9 @@ def test_plan_matches_the_hub_for_every_audience():
         ({"type": "stats", "stats": {"open": 1}}, {}), ({"type": "responder", "responder": {"id": bike}}, {}),
         ({"type": "config", "entity": "areas", "action": "update", "id": 1}, {}), ({"type": "hospital", "hospital": {"id": 7}}, {}),
         ({"type": "reset"}, {}), ({"type": "something-new"}, {}),
+        # ambulance and rider work: an SOS goes to staff who see alerts and to the vehicle that raised it, a shift to staff only
+        ({"type": "sos", "sos": {"id": 1, "responder_id": bike}}, {}), ({"type": "sos", "sos": {"id": 2, "responder_id": bike + 1}}, {}),
+        ({"type": "crew_shift", "shift": {"id": 1, "responder_id": bike}}, {}),
     ]
 
     async def run():

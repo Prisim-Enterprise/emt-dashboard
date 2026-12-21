@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, http } from "./api";
 import { can, updateUser } from "./auth";
 import { openLive, type LiveLink } from "./live";
-import type { AlertItem, Area, Case, ChatMessage, Hospital, Me, Responder, Stats } from "./types";
+import type { AlertItem, Area, Case, ChatMessage, CrewShift, Hospital, Me, Responder, Stats } from "./types";
 
 type Msg =
   | { type: "case"; case: Case }
@@ -12,6 +12,7 @@ type Msg =
   | { type: "config"; entity: string; action: string; id: number | string | null }
   | { type: "hospital"; hospital: Hospital }
   | { type: "chat"; case_id: number; message: ChatMessage }
+  | { type: "crew_shift"; shift: CrewShift }
   | { type: "booking"; id: string }
   | { type: "patient" }
   | { type: "reset" };
@@ -193,6 +194,9 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
             if (seeOps) api.stats().then(setStats).catch(() => undefined);
             setConfigVersion((v) => v + 1);
           }, 400);
+        } else if (msg.type === "crew_shift") {
+          // Ambulance crew went on or off duty or did a vehicle check: the screens that show it refetch.
+          setConfigVersion((v) => v + 1);
         } else if (msg.type === "booking") {
           setBookingsVersion((v) => v + 1);
         } else if (msg.type === "patient") {

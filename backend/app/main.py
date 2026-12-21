@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from fastapi import BackgroundTasks, Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Header, HTTPException, Query, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from fastapi.responses import JSONResponse, Response
@@ -24,7 +24,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import auth, config, escalation, files, privacy
+from . import auth, config, escalation, files, privacy, push
 from . import customer
 from . import services as svc
 from .admin_api import router as admin_router
@@ -58,6 +58,7 @@ async def lifespan(_: FastAPI):
     jwt_secret()  # fail at startup, not at the first login, if the secret is missing or weak
     config.validate_db_limits()
     config.validate_production()
+    push.check()
     init_db()
     tasks = [
         asyncio.create_task(escalation.loop(config.ESCALATION_INTERVAL_SEC)),
@@ -210,6 +211,11 @@ async def _un(request: Request, e: Exception):
     return _error(request, 409, str(e))
 
 
+@app.exception_handler(svc.Conflict)
+async def _cf(_: Request, e: Exception):
+    return JSONResponse(status_code=409, content={"detail": str(e), "code": e.code})
+
+
 @app.exception_handler(svc.BadRequest)
 async def _br(request: Request, e: Exception):
     return _error(request, 400, str(e))
@@ -263,6 +269,7 @@ async def _taken(_: Request, e: Exception):
 
 async def push_case(case: dict) -> dict:
     await hub.broadcast({"type": "case", "case": case}, on_case=svc.responders_on_case(case))
+    push.offer(case)
     # Assignments change responder availability; refresh their state too.
     for rid in (case.get("bike_id"), case.get("ambulance_id")):
         if rid:
@@ -285,6 +292,22 @@ async def push_case_and_released(before: dict, after: dict) -> dict:
 class LoginIn(BaseModel):
     username: str = Field(min_length=1, max_length=80)
     password: str = Field(min_length=1, max_length=256)
+
+
+class CodeRequestIn(BaseModel):
+    phone: str = Field(min_length=1, max_length=25)
+
+
+class CodeLoginIn(CodeRequestIn):
+    code: str = Field(pattern=r"^[0-9]{6}$")
+
+
+class FirebaseLoginIn(BaseModel):
+    id_token: str = Field(min_length=20, max_length=8192)
+
+
+class PushTokenIn(BaseModel):
+    token: str = Field(min_length=20, max_length=1000)
 
 
 class PasswordChangeIn(BaseModel):
@@ -430,6 +453,18 @@ class LocationIn(BaseModel):
     lng: float = Field(**LNG)
 
 
+class SosIn(BaseModel):
+    # Anywhere on earth: an SOS is never refused for its position. Leave both out when the phone has no fix.
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lng: float | None = Field(default=None, ge=-180, le=180)
+    accuracy_m: float | None = Field(default=None, ge=0, le=100_000)
+    note: str | None = Field(default=None, max_length=300)
+
+
+class SosResolveIn(BaseModel):
+    resolution: str = Field(min_length=1, max_length=300)
+
+
 class ResponderStatusIn(BaseModel):
     status: Literal["AVAILABLE", "OFFLINE"]
 
@@ -459,6 +494,24 @@ async def login(body: LoginIn, request: Request):
     return await auth.login(body.username.strip(), body.password, ip)
 
 
+@app.post("/api/auth/otp/request")
+async def request_code(body: CodeRequestIn, request: Request):
+    """Send a rider's phone a one-time sign-in code. Answers the same whether or not the number is registered."""
+    return await auth.request_code(body.phone, auth.client_ip(request))
+
+
+@app.post("/api/auth/otp/verify")
+async def login_with_code(body: CodeLoginIn, request: Request):
+    """Sign a rider in with that code. They act as the bike an admin put them on."""
+    return await auth.login_with_code(body.phone, body.code, auth.client_ip(request))
+
+
+@app.post("/api/auth/firebase")
+async def login_with_firebase(body: FirebaseLoginIn, request: Request):
+    """Sign a rider or crew member in with the ID token of their Firebase phone sign-in. No token needed."""
+    return await auth.login_with_firebase(body.id_token, auth.client_ip(request))
+
+
 @app.post("/api/app/register", status_code=201)
 async def register_app_install(body: RegisterIn, request: Request):
     """A customer-app install registers once (no username or password) and gets its own device token. No token needed."""
@@ -482,6 +535,20 @@ async def change_my_password(body: PasswordChangeIn, request: Request, user: Use
     return await auth.change_password(user, body.current_password, body.new_password, auth.client_ip(request))
 
 
+@app.post("/api/me/push-token")
+async def add_push_token(body: PushTokenIn, user: User = Depends(require("push.receive"))):
+    """This phone wants a push message when its vehicle is offered a case. `enabled` is false while the server has no push set up."""
+    svc.save_push_token(body.token, user.id, user.rider_id)
+    return {"ok": True, "enabled": push.configured()}
+
+
+@app.post("/api/me/push-token/remove")
+async def remove_push_token(body: PushTokenIn, user: User = Depends(require("push.receive"))):
+    """Before signing out: this phone gets no more push messages."""
+    svc.remove_push_token(body.token, user.id)
+    return {"ok": True}
+
+
 # ---------------------------------------------------------------- master data
 
 @app.get("/api/meta")
@@ -491,6 +558,7 @@ async def meta(_: User = Depends(current_user)):
         "priorities": [p.value for p in Priority],
         "emergency_types": [{"code": k, "label": v} for k, v in EMERGENCY_LABEL.items()],
         "transitions": {k.value: sorted(v.value for v in vs) for k, vs in TRANSITIONS.items()},
+        "control_room_phone": config.CONTROL_ROOM_PHONE or None,
     }
 
 
@@ -994,6 +1062,8 @@ async def acknowledge_alert(alert_id: int, user: User = Depends(require("alerts.
     alert, changed = svc.acknowledge_alert(alert_id, user.actor)  # the audit actor is always the login
     if changed:
         await hub.broadcast({"type": "alert", "event": "updated", "alert": alert}, roles=alert["roles"])
+        if alert["alert_type"] == "RESPONDER_SOS":  # the rider sees at once that the control room has it
+            await hub.broadcast({"type": "sos", "sos": svc.get_sos(alert["stage"])})
     return alert
 
 
@@ -1012,10 +1082,164 @@ async def responder_status(
     responder_id: int, body: ResponderStatusIn, user: User = Depends(require("responders.manage", "responders.self"))
 ):
     _own_responder_only(user, responder_id)
+    if user.rider_id and body.status == "AVAILABLE":
+        rider = svc.get_rider(user.rider_id)
+        if rider and rider["crew_role"] != "RIDER":  # ambulance crew: on duty, with a vehicle check that passed
+            svc.check_crew_may_go_available(svc.crew_member(user.rider_id, user.responder_id))
     r = svc.set_responder_status(responder_id, body.status)
     await hub.broadcast({"type": "responder", "responder": r})
     await hub.broadcast({"type": "stats", "stats": svc.stats()})
     return r
+
+
+# ---------------------------------------------------------------- SOS from a rider or crew in danger
+
+async def _sos_changed(sos: dict, event: str | None = None, alert: dict | None = None) -> None:
+    if alert:
+        await escalation.publish(escalation.Changes(alerts=[(event, alert)]))
+    await hub.broadcast({"type": "sos", "sos": sos})
+
+
+def _own_sos(responder_id: int, sos_id: int) -> dict:
+    sos = svc.get_sos(sos_id)
+    if sos["responder_id"] != responder_id:
+        raise HTTPException(404, f"SOS {sos_id} not found")
+    return sos
+
+
+@app.post("/api/responders/{responder_id}/sos")
+async def raise_sos(responder_id: int, body: SosIn, response: Response, user: User = Depends(require("sos.raise"))):
+    """The rider or crew is in danger. Alerts dispatch at once (critical, with the position); one open SOS per vehicle,
+    so pressing again only updates the position (200 instead of 201). EMT's own vehicles only: a partner ambulance gets 403."""
+    _own_responder_only(user, responder_id)
+    if svc.get_responder(responder_id)["operator"] == "PARTNER":
+        raise HTTPException(403, "SOS is only for EMT's own vehicles. Call the control room, or 112 in immediate danger.")
+    if (body.lat is None) != (body.lng is None):
+        raise HTTPException(422, "Send lat and lng together, or neither")
+    sos, alert = svc.raise_sos(responder_id, user.rider_id, user.actor, body.lat, body.lng, body.accuracy_m, body.note)
+    response.status_code = 201 if alert else 200
+    await _sos_changed(sos, "created", alert)
+    return sos
+
+
+@app.get("/api/responders/{responder_id}/sos")
+async def vehicle_sos(responder_id: int, user: User = Depends(require("sos.raise"))):
+    """This vehicle's SOS history, newest first, with whether the control room has acknowledged each one."""
+    _own_responder_only(user, responder_id)
+    return svc.list_sos(responder_id=responder_id, limit=50)
+
+
+@app.post("/api/responders/{responder_id}/sos/{sos_id}/cancel")
+async def cancel_sos(responder_id: int, sos_id: int, user: User = Depends(require("sos.raise"))):
+    """The crew is safe after all (or pressed it by mistake)."""
+    _own_responder_only(user, responder_id)
+    _own_sos(responder_id, sos_id)
+    sos, alert = svc.resolve_sos(sos_id, user.actor, "Cancelled by the crew")
+    await _sos_changed(sos, "resolved", alert)
+    return sos
+
+
+@app.get("/api/sos")
+async def all_sos(open_only: bool = False, user: User = Depends(require("alerts.view"))):
+    return svc.list_sos(open_only=open_only)
+
+
+@app.post("/api/sos/{sos_id}/resolve")
+async def resolve_sos(sos_id: int, body: SosResolveIn, user: User = Depends(require("alerts.ack"))):
+    """Dispatch closes an SOS once the rider is safe, saying what was done."""
+    sos = svc.get_sos(sos_id)
+    alert = svc.get_alert(sos["alert_id"]) if sos["alert_id"] else None
+    if alert and user.role.value not in alert["roles"]:
+        raise HTTPException(403, "This SOS alert was not sent to your role")
+    sos, resolved = svc.resolve_sos(sos_id, user.actor, body.resolution.strip())
+    await _sos_changed(sos, "resolved", resolved)
+    return sos
+
+
+# ---------------------------------------------------------------- ambulance crew: shifts and the vehicle check
+
+class ShiftIn(BaseModel):
+    odometer_km: int | None = Field(default=None, ge=0, le=10_000_000)
+
+
+class ChecklistItemIn(BaseModel):
+    key: str = Field(min_length=1, max_length=40)
+    status: Literal["ok", "notOk", "notApplicable"]
+    value: float | None = Field(default=None, ge=0, le=100_000)
+    note: str | None = Field(default=None, max_length=300)
+
+
+class ChecklistIn(BaseModel):
+    shift_id: int
+    template_version: int
+    items: list[ChecklistItemIn] = Field(max_length=100)
+
+
+def _crew(user: User) -> dict:
+    return svc.crew_member(user.rider_id, user.responder_id)
+
+
+async def _crew_changed(shift: dict, responder: dict | None = None) -> None:
+    await hub.broadcast({"type": "crew_shift", "shift": shift})
+    if responder:
+        await hub.broadcast({"type": "responder", "responder": responder})
+        await hub.broadcast({"type": "stats", "stats": svc.stats()})
+
+
+@app.get("/api/crew/me")
+async def crew_me(user: User = Depends(require("crew.duty"))):
+    """Who is signed in (name, role), their ambulance and their open shift (null when off duty)."""
+    rider = _crew(user)
+    r = svc.get_responder(rider["responder_id"])
+    return {
+        "crew": {"id": rider["id"], "name": rider["name"], "crew_role": rider["crew_role"]},
+        "vehicle": {"id": r["id"], "code": r["code"], "status": r["status"], "ambulance_level": r["ambulance_level"],
+                    "registration_no": r["registration_no"]},
+        "shift": svc.open_shift(rider["id"]),
+    }
+
+
+@app.post("/api/crew/shift/start")
+async def crew_shift_start(body: ShiftIn, response: Response, user: User = Depends(require("crew.duty"))):
+    """Go on duty in your ambulance. Already on duty: the open shift again (200 instead of 201)."""
+    shift, new = svc.start_shift(_crew(user), user.actor, body.odometer_km)
+    response.status_code = 201 if new else 200
+    if new:
+        await _crew_changed(shift)
+    return shift
+
+
+@app.post("/api/crew/shift/end")
+async def crew_shift_end(body: ShiftIn, user: User = Depends(require("crew.duty"))):
+    """Go off duty. The ambulance goes offline when nobody of its crew is left on duty; refused during a trip (409 ON_TRIP)."""
+    shift, responder = svc.end_shift(_crew(user), user.actor, body.odometer_km)
+    await _crew_changed(shift, responder)
+    return shift
+
+
+@app.get("/api/crew/checklist/template")
+async def crew_checklist_template(user: User = Depends(require("crew.duty"))):
+    return svc.checklist_template(_crew(user)["responder_id"])
+
+
+@app.post("/api/crew/checklist", status_code=201)
+async def crew_checklist(body: ChecklistIn, user: User = Depends(require("crew.duty"))):
+    """The vehicle check. The server decides readiness; a check that fails takes an available ambulance off the board."""
+    rider = _crew(user)
+    out = svc.submit_checklist(rider, body.shift_id, body.template_version, [i.model_dump() for i in body.items])
+    await _crew_changed(svc.get_shift(body.shift_id), out.pop("responder"))
+    return out
+
+
+@app.get("/api/crew/shifts")
+async def crew_shifts(responder_id: int | None = None, open_only: bool = False, _: User = Depends(require("crew.view"))):
+    """Shifts, newest first, each with its latest vehicle check."""
+    return svc.list_shifts(responder_id, open_only)
+
+
+@app.get("/api/crew/checklists/{checklist_id}")
+async def crew_checklist_detail(checklist_id: int, _: User = Depends(require("crew.view"))):
+    return svc.get_checklist(checklist_id)
 
 
 # ---------------------------------------------------------------- dev only
@@ -1032,6 +1256,7 @@ async def dev_reset(_: User = Depends(require("dev.reset"))):
         end_deadline(token)
     svc.forget_role_overrides()
     auth.reset_registration_throttle()
+    auth.reset_code_throttle()
     await hub.broadcast({"type": "reset"})
     return {"ok": True}
 
@@ -1117,7 +1342,7 @@ async def ws(websocket: WebSocket, token: str | None = Query(default=None)):
         return
     await hub.connect(websocket, user.can, expires, user.role.value,
                       user.responder_id if user.role == Role.RESPONDER else None, user.hospital_id if user.role == Role.HOSPITAL else None,
-                      user.actor if customer_feed else None, user.id)
+                      user.actor if customer_feed else None, user.id, user.rider_id)
     try:
         while True:
             await websocket.receive_text()  # keep-alive; clients don't send commands here

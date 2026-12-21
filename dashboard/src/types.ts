@@ -351,6 +351,8 @@ export interface AlertItem {
   alert_type: string;
   case_id: number | null;
   case_code: string | null;
+  /** For RESPONDER_SOS: the SOS id (POST /sos/{id}/resolve). */
+  stage: number;
   area: string | null;
   severity: AlertSeverity;
   message: string;
@@ -368,6 +370,25 @@ export interface AdminUser {
   id: number; username: string; display_name: string; role: Role; active: boolean;
   responder_id: number | null; hospital_id: number | null; must_change_password: boolean;
   created_at: string; last_login_at: string | null;
+}
+
+/** A person who rides a bike and signs in to the biker app with a phone code. user_id: the bike's own account. */
+export interface Rider {
+  id: number; name: string; phone: string; responder_id: number; responder_code: string; active: number;
+  last_login_at: string | null; user_id: number | null; crew_role: CrewRole;
+}
+
+/** RIDER rides a bike; DRIVER and PARAMEDIC work on an ambulance. */
+export type CrewRole = "RIDER" | "DRIVER" | "PARAMEDIC";
+
+export type Readiness = "READY" | "READY_WITH_WARNINGS" | "NOT_READY";
+
+/** An ambulance crew member's shift, with their latest vehicle check (GET /crew/shifts). */
+export interface CrewShift {
+  id: number; rider_id: number; responder_id: number; responder_code: string; crew_name: string; crew_role: CrewRole;
+  started_at: string; ended_at: string | null; end_reason: string | null; odometer_start_km: number | null; odometer_end_km: number | null;
+  open: boolean;
+  checklist: { id: number; readiness: Readiness; problems: string[]; submitted_at: string } | null;
 }
 
 export interface AuditRow {
