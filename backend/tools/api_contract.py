@@ -267,9 +267,10 @@ def run_script() -> Recording:
     call("health", "anonymous", "GET", "/api/health")
     ok = c.post("/api/auth/login", json={"username": bike, "password": config.DEV_PASSWORD}, headers={})
     rec.calls["login"] = Call("login", "anonymous", "POST", "/api/auth/login", {"username": bike, "password": "<the account's password>"}, ok.status_code, ok.json())
-    call("", "admin", "POST", "/api/admin/riders", {"name": "Demo Rider", "phone": "9000000001", "responder_id": rid}, 201)
+    details = {"id_type": "AADHAAR", "id_number": "1234", "licence_no": "KA0120110012345", "licence_expiry": "2099-12-31"}
+    call("", "admin", "POST", "/api/admin/riders", {"name": "Demo Rider", "phone": "9000000001", "responder_id": rid, **details}, 201)
     asked = call("otp_request", "anonymous", "POST", "/api/auth/otp/request", {"phone": "90000 00001"})
-    call("otp_verify", "anonymous", "POST", "/api/auth/otp/verify", {"phone": "90000 00001", "code": asked["dev_code"]})
+    tokens["rider"] = call("otp_verify", "anonymous", "POST", "/api/auth/otp/verify", {"phone": "90000 00001", "code": asked["dev_code"]})["access_token"]
     # Firebase sign-in: Google signs the real tokens; here a throwaway key stands in for Google's.
     fb_key = firebase_test_token.make_key()
     firebase_auth.set_keys([firebase_test_token.jwk(fb_key, "contract-key")])
@@ -278,11 +279,19 @@ def run_script() -> Recording:
     assert signed_in.status_code == 200, signed_in.text
     rec.calls["firebase_login"] = Call("firebase_login", "anonymous", "POST", "/api/auth/firebase", {"id_token": "<the Firebase ID token>"},
                                        signed_in.status_code, signed_in.json())
+    for side, at in (("in", {"lat": 12.9250, "lng": 77.5938, "accuracy_m": 12}), ("out", {"lat": 12.9250, "lng": 77.5938})):
+        path = f"/api/me/attendance/check-{side}"
+        got = c.post(path, files={"photo": ("me.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 64)}, data=at, headers={"Authorization": f"Bearer {tokens['rider']}"})
+        assert got.status_code in (200, 201), got.text
+        rec.calls[f"check_{side}"] = Call(f"check_{side}", "rider", "POST", path, None, got.status_code, got.json())
+    call("my_attendance", "rider", "GET", "/api/me/attendance")
+    call("attendance_not_a_person", bike, "GET", "/api/me/attendance", expect=409)
     call("push_token", bike, "POST", "/api/me/push-token", {"token": "<the Firebase Installation ID>"})
     call("push_token_remove", bike, "POST", "/api/me/push-token/remove", {"token": "<the Firebase Installation ID>"})
     raised = call("sos_raise", bike, "POST", f"/api/responders/{rid}/sos", {"lat": 12.9352, "lng": 77.6245, "accuracy_m": 9, "note": "Crowd turning hostile"}, 201)
     call("sos_list", bike, "GET", f"/api/responders/{rid}/sos")
     call("sos_cancel", bike, "POST", f"/api/responders/{rid}/sos/{raised['id']}/cancel")
+    call("assignments", bike, "GET", f"/api/responders/{rid}/assignments")
     call("change_password_bad", bike, "POST", "/api/me/password", {"current_password": "wrong", "new_password": "a-new-long-password"}, expect=400)
 
     # --- the errors every app must handle, each produced by a real call
@@ -320,7 +329,7 @@ def run_script() -> Recording:
     # --- ambulance crew: a driver signs in by phone, starts a shift, does the vehicle check, goes on the board, ends the shift.
     # AMB-06 is not used by the case above.
     amb = next(r for r in call("", "admin", "GET", "/api/responders") if r["code"] == "AMB-06")
-    call("crew_add", "admin", "POST", "/api/admin/riders", {"name": "Demo Driver", "phone": "9000000006", "responder_id": amb["id"], "crew_role": "DRIVER"}, 201)
+    call("crew_add", "admin", "POST", "/api/admin/riders", {"name": "Demo Driver", "phone": "9000000006", "responder_id": amb["id"], "crew_role": "DRIVER", **details}, 201)
     auth.reset_code_throttle()
     asked = call("", "anonymous", "POST", "/api/auth/otp/request", {"phone": "90000 00006"})
     tokens["crew"] = call("", "anonymous", "POST", "/api/auth/otp/verify", {"phone": "90000 00006", "code": asked["dev_code"]})["access_token"]
@@ -445,6 +454,10 @@ def render(rec: Recording) -> str:
     x65 = _ep(rec, "POST", "/api/responders/{responder_id}/sos", "The rider or crew is in danger. Dispatch gets a critical `RESPONDER_SOS` alert at once, with the vehicle, the rider, the case it is on and the position. Send `lat`/`lng` (and `accuracy_m`) when the phone has a fix; leave both out when it has none and the vehicle's last known position is used: an SOS is never refused for its position. `note` is optional (300 characters). One open SOS per vehicle: pressing again answers `200` with the same SOS and only updates its position. `status` is `SENT`, then `ACKNOWLEDGED` (the control room has seen it: `acknowledged_by`, `acknowledged_at`), then `RESOLVED` (`resolved_by`, `resolution`). EMT's own vehicles only: a partner ambulance (`operator` `PARTNER`) gets `403` and nothing is recorded; its crew calls the control room. Each change also arrives on the live feed as an `sos` message (section 2.5). `GET /api/meta` gives `control_room_phone` (or `null`) for a \"Call control room\" button.", "sos_raise")
     x66 = _ep(rec, "GET", "/api/responders/{responder_id}/sos", "This vehicle's SOS history, newest first (50 at most).", "sos_list")
     x67 = _ep(rec, "POST", "/api/responders/{responder_id}/sos/{sos_id}/cancel", "The crew is safe after all, or pressed SOS by mistake: closes the SOS and its alert (`resolution` \"Cancelled by the crew\").", "sos_cancel")
+    x68a = _ep(rec, "GET", "/api/responders/{responder_id}/assignments", "This vehicle's mission history, newest first: one row per assignment, from the offer until the vehicle was released, the same on any phone. Times and how it ended only: no patient, caller or clinical data (`emergency_type` is added only for staff with clinical view). `limit` 1 to 200, default 50; page back with `before_id`, the last row's `assignment_id`. Another vehicle's history is `403`.\n\n`result`: `ACTIVE` (still on it), `HANDED_OVER` (patient picked up by the ambulance; for an ambulance, handed over at the hospital), `CLOSED_ON_SCENE` (with `outcome`), `DECLINED` (the vehicle said no), `WITHDRAWN` (no answer in time, or dispatch took it back), `CANCELLED` (cancelled or a duplicate), `ENDED` (anything else). `completed` is true for `HANDED_OVER` and `CLOSED_ON_SCENE`. `on_scene_at` is for bikes only; times are `null` when that step did not happen during this assignment.", "assignments")
+    x69 = _ep(rec, "GET", "/api/me/attendance", "Attendance belongs to a person, so it needs a phone sign-in; a vehicle's password gets `409 NOT_A_PERSON`. `missing_details` lists what the dashboard team must still enter (ID proof, and a valid driving licence for riders and drivers); while it is not empty, checking in and going `AVAILABLE` are refused with `409 DETAILS_MISSING`. `open` is the current check-in or `null`; `recent` the last 14 records, with `review` (`APPROVED`, `REJECTED` or `null`) and `review_note`.", "my_attendance", "attendance_not_a_person")
+    x69a = _ep(rec, "POST", "/api/me/attendance/check-in", f"Start work. `multipart/form-data`: `photo` (a selfie, JPG or PNG, 5 MB) and, when the phone has a position, `lat`, `lng` and `accuracy_m`. Never refused for the place: more than {config.ATTENDANCE_FAR_KM:g} km from the vehicle's area, or no position, only adds to `flags` (`FAR_IN`, `NO_LOCATION_IN`, and the same with `_OUT`) for operations to review. Already checked in answers `200` with that record, so it is safe to repeat. `day` is the India-time date; a night shift belongs to the day it started.", "check_in")
+    x69b = _ep(rec, "POST", "/api/me/attendance/check-out", f"End work: the same fields. `409 NOT_CHECKED_IN` when there is nothing open. A check-in left open for more than {config.ATTENDANCE_MAX_HOURS} hours counts as a forgotten check-out (`NO_CHECK_OUT`, `hours` `null`) and the next check-in starts a new record.", "check_out")
     x70 = _ep(rec, "GET", "/api/crew/me", "Who is signed in (`crew`: name and `crew_role`), their ambulance (`vehicle`) and their open shift (`shift`, `null` off duty).", "crew_me_off")
     x71 = _ep(rec, "POST", "/api/crew/shift/start", "Go on duty in your ambulance, with the odometer reading if the app has it. Pressing it again answers `200` with the same open shift. A crew member moved to another ambulance since gets a new shift there; the old one ends.", "crew_start")
     x72 = _ep(rec, "GET", "/api/crew/checklist/template", "The vehicle check for this ambulance: each item's `key`, `label`, `group`, whether it is `required`, its `input` (`check`, `percent`, `number`) and `min_acceptable`. An ALS ambulance also checks its ventilator. `version` goes up when the list changes.", "crew_template")
@@ -708,6 +721,10 @@ Not for bike riders: `GET /api/crew/me`, `POST /api/crew/shift/start`, `POST /ap
 {x65}
 {x66}
 {x67}
+{x68a}
+{x69}
+{x69a}
+{x69b}
 {x26}
 {x27}
 {x28}
@@ -788,6 +805,9 @@ same locations as section 0. The endpoints it may call are exactly the rider app
 | `POST /api/responders/{{responder_id}}/sos` | The crew is in danger: alerts dispatch at once |
 | `GET /api/responders/{{responder_id}}/sos` | Its SOS history and whether each was acknowledged |
 | `POST /api/responders/{{responder_id}}/sos/{{sos_id}}/cancel` | The crew is safe: closes its SOS |
+| `GET /api/responders/{{responder_id}}/assignments` | Its mission history: times and how each case ended (see 2.3) |
+| `GET /api/me/attendance` | The signed-in person's attendance and missing details (see 2.3) |
+| `POST /api/me/attendance/check-in`, `POST /api/me/attendance/check-out` | Start and end the working day with a photo and position (see 2.3) |
 | `GET /api/responders` | Its own record only |
 | `GET /api/hospitals` | Destination hospital, beds and specialties (read only) |
 | `GET /api/announcements` | The admin's current announcements for the ambulance app |

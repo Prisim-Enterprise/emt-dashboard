@@ -4,7 +4,7 @@ import pytest
 
 from app import auth
 from app.permissions import Role
-from helpers import USERS, H, case_in_state, fresh_client, responder_ids
+from helpers import DETAILS, USERS, H, case_in_state, fresh_client, responder_ids
 
 DRIVER_PHONE = "98450 11111"
 MEDIC_PHONE = "98450 22222"
@@ -18,7 +18,7 @@ def c():
 
 
 def add_crew(c, vehicle="AMB-02", phone=DRIVER_PHONE, role="DRIVER", name="Demo Driver"):
-    body = {"name": name, "phone": phone, "responder_id": responder_ids(c)[vehicle], "crew_role": role}
+    body = {"name": name, "phone": phone, "responder_id": responder_ids(c)[vehicle], "crew_role": role, **DETAILS}
     r = c.post("/api/admin/riders", json=body, headers=H(c, "admin"))
     assert r.status_code == 201, r.text
     return r.json()

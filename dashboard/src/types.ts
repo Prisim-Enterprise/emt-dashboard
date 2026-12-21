@@ -376,6 +376,48 @@ export interface AdminUser {
 export interface Rider {
   id: number; name: string; phone: string; responder_id: number; responder_code: string; active: number;
   last_login_at: string | null; user_id: number | null; crew_role: CrewRole;
+  id_type: IdType | null; id_number: string | null; licence_no: string | null; licence_expiry: string | null;
+  /** What must still be entered before this person can check in or go online. */
+  missing_details: string[];
+}
+
+export type IdType = "AADHAAR" | "PAN" | "VOTER_ID" | "PASSPORT";
+
+export interface AttendanceSide { at: string; lat: number | null; lng: number | null; accuracy_m: number | null; distance_km: number | null }
+
+/** One person's working day (GET /attendance). */
+export interface AttendanceRecord {
+  id: number; rider_id: number; name: string; crew_role: CrewRole; responder_id: number; responder_code: string;
+  operator: string; partner_name: string | null; area: string; day: string;
+  check_in: AttendanceSide; check_out: AttendanceSide | null; open: boolean; hours: number | null;
+  flags: string[]; needs_review: boolean;
+  review: "APPROVED" | "REJECTED" | null; review_note: string | null; reviewed_by: string | null; reviewed_at: string | null;
+}
+
+/** What one day present is worth for a role, from `from_day` until its next rate starts (GET /pay/rates). */
+export interface PayRate { crew_role: CrewRole; from_day: string; rate_inr: number; set_by: string; set_at: string }
+
+/** The weekly bonus for a good average rating, from the week starting `from_week` (GET /pay/bonus). */
+export interface PayBonus { from_week: string; bonus_inr: number; set_by: string; set_at: string }
+
+/** Weekly pay per person (GET /pay/week). `pay_inr` is null while a rate it needs is not set. */
+export interface PayWeek {
+  from: string; to: string; ended: boolean; total_inr: number; missing_rates: CrewRole[];
+  /** The bonus amount of this week; null when none was ever set for it. */
+  bonus_inr: number | null; bonus_min_rating: number;
+  people: (AttendanceWeek["people"][number] & {
+    lines: { crew_role: CrewRole; rate_inr: number | null; days: number }[];
+    pay_inr: number | null; bonus_earned: boolean; bonus_inr: number; rating: number | null; rated_cases: number;
+  })[];
+}
+
+/** Days and hours per person, Monday to Sunday (GET /attendance/week). */
+export interface AttendanceWeek {
+  from: string; to: string; days: string[];
+  people: {
+    rider_id: number; name: string; crew_role: CrewRole; active: number; responder_code: string; operator: string; partner_name: string | null;
+    days: string[]; days_present: number; hours: number; to_review: number; rejected: number;
+  }[];
 }
 
 /** RIDER rides a bike; DRIVER and PARAMEDIC work on an ambulance. */

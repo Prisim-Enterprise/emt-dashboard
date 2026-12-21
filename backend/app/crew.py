@@ -8,6 +8,23 @@ readiness itself: the server computes it from the answers with `readiness()` bel
 CREW_ROLES = ("DRIVER", "PARAMEDIC")  # people on an ambulance; RIDER is the person on a bike
 ROLES = ("RIDER", *CREW_ROLES)
 
+DRIVING_ROLES = ("RIDER", "DRIVER")  # these need a driving licence
+ID_TYPES = ("AADHAAR", "PAN", "VOTER_ID", "PASSPORT")
+
+
+def missing_details(rider: dict, today: str) -> list[str]:
+    """What the dashboard team must still enter or renew before this person can work. `today`: ISO date in India."""
+    out = []
+    if not rider["id_type"] or not rider["id_number"]:
+        out.append("ID proof")
+    if rider["crew_role"] in DRIVING_ROLES:
+        if not rider["licence_no"] or not rider["licence_expiry"]:
+            out.append("driving licence")
+        elif rider["licence_expiry"] < today:
+            out.append("driving licence (expired)")
+    return out
+
+
 READY = "READY"
 READY_WITH_WARNINGS = "READY_WITH_WARNINGS"
 NOT_READY = "NOT_READY"

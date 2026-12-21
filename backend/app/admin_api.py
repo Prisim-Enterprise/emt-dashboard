@@ -7,6 +7,7 @@ Reads need `master.view`; every write needs an ADMIN-only permission (`master.ma
 
 import asyncio
 import secrets
+from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -27,7 +28,7 @@ Name = Field(min_length=1, max_length=120)
 Phone = Field(default=None, max_length=20)
 
 STAFF = Literal["ADMIN", "DISPATCH", "OPERATIONS", "DOCTOR", "AUDITOR"]
-NULLABLE = {"phone", "contact", "registration_no", "boundary", "crew_name", "contact_phone", "rented_from", "rent_until"}  # may be cleared by sending null; others may not
+NULLABLE = {"id_type", "id_number", "licence_no", "licence_expiry", "phone", "contact", "registration_no", "boundary", "crew_name", "contact_phone", "rented_from", "rent_until"}  # may be cleared by sending null; others may not
 
 view = require("master.view")
 manage = require("master.manage")
@@ -210,6 +211,7 @@ class UserIn(BaseModel):
 
 
 CrewRole = Literal["RIDER", "DRIVER", "PARAMEDIC"]  # crew.ROLES
+IdType = Literal["AADHAAR", "PAN", "VOTER_ID", "PASSPORT"]  # crew.ID_TYPES
 
 
 class RiderIn(BaseModel):
@@ -217,6 +219,10 @@ class RiderIn(BaseModel):
     phone: str = Field(min_length=1, max_length=25)
     responder_id: int  # the bike, or the ambulance for a DRIVER or PARAMEDIC
     crew_role: CrewRole = "RIDER"
+    id_type: IdType | None = None
+    id_number: str | None = Field(default=None, max_length=30)  # Aadhaar: the last 4 digits only
+    licence_no: str | None = Field(default=None, max_length=30)
+    licence_expiry: date | None = None
 
 
 class RiderPatch(BaseModel):
@@ -224,6 +230,10 @@ class RiderPatch(BaseModel):
     phone: str | None = Field(default=None, min_length=1, max_length=25)
     responder_id: int | None = None
     crew_role: CrewRole | None = None
+    id_type: IdType | None = None
+    id_number: str | None = Field(default=None, max_length=30)  # Aadhaar: the last 4 digits only
+    licence_no: str | None = Field(default=None, max_length=30)
+    licence_expiry: date | None = None
 
 
 class UserPatch(BaseModel):

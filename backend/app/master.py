@@ -45,9 +45,17 @@ _SECRET_KEYS = {"password", "password_hash", "temporary_password", "new_password
 
 # ---------------------------------------------------------------- audit
 
+# Identity numbers: the log shows that they changed and the last four characters, never the whole number.
+_MASKED_KEYS = {"id_number", "licence_no"}
+
+
+def _mask(value):
+    return value if not value else "••••" + str(value)[-4:]
+
+
 def _scrub(value):
     if isinstance(value, dict):
-        return {k: _scrub(v) for k, v in value.items() if k not in _SECRET_KEYS}
+        return {k: _mask(v) if k in _MASKED_KEYS else _scrub(v) for k, v in value.items() if k not in _SECRET_KEYS}
     if isinstance(value, list):
         return [_scrub(v) for v in value]
     return value
@@ -484,19 +492,51 @@ def _rider_prepare(v: dict, current: dict | None) -> dict:
             raise BadRequest(f"{r['code']} is not an ambulance")
         if not r["active"]:
             raise BadRequest(f"{r['code']} is deactivated")
-    return {**v, "phone": normalize_phone(v["phone"])}
+    return {**v, "phone": normalize_phone(v["phone"]), **_person_details(v)}
+
+
+_ID_NUMBER = {
+    "AADHAAR": (r"[0-9]{4}", "the last 4 digits only"),
+    "PAN": (r"[A-Z]{5}[0-9]{4}[A-Z]", "like ABCDE1234F"),
+    "VOTER_ID": (r"[A-Z]{3}[0-9]{7}", "like ABC1234567"),
+    "PASSPORT": (r"[A-Z][0-9]{7}", "like A1234567"),
+}
+
+
+def _person_details(v: dict) -> dict:
+    """ID proof and driving licence, tidied and checked. All may be empty: the person can then be saved but not work."""
+    tidy = lambda k: re.sub(r"[ \-/]", "", v.get(k) or "").upper() or None  # noqa: E731
+    id_type, id_number, licence, expiry = v.get("id_type") or None, tidy("id_number"), tidy("licence_no"), v.get("licence_expiry") or None
+    if (id_type is None) != (id_number is None):
+        raise BadRequest("id_number: give both the ID type and its number")
+    if id_type:
+        pattern, example = _ID_NUMBER[id_type]
+        if not re.fullmatch(pattern, id_number):
+            raise BadRequest(f"id_number: for this ID, enter {example}")
+    if licence and not re.fullmatch(r"[A-Z0-9]{8,20}", licence):
+        raise BadRequest("licence_no: enter the driving licence number, for example KA01 20110012345")
+    if (licence is None) != (expiry is None):
+        raise BadRequest("licence_expiry: give both the licence number and its expiry date")
+    return {"id_type": id_type, "id_number": id_number, "licence_no": licence, "licence_expiry": str(expiry) if expiry else None}
 
 
 RIDER = Spec(
-    "rider", "riders", "rider", ("name", "phone", "responder_id", "crew_role"), prepare=_rider_prepare, initial={"crew_role": "RIDER"},
+    "rider", "riders", "rider", ("name", "phone", "responder_id", "crew_role", "id_type", "id_number", "licence_no", "licence_expiry"),
+    prepare=_rider_prepare, initial={"crew_role": "RIDER"},
 )
 
 
 def _rider_result(result: tuple[dict, list[str]]) -> tuple[dict, list[str]]:
     rider = get_rider(result[0]["id"])
     if rider["active"] and rider["user_id"] is None:
-        return rider, [f"{rider['responder_code']} has no active app account, so this rider cannot sign in yet"]
-    return rider, result[1]
+        return rider, [f"{rider['responder_code']} has no active app account, so this rider cannot sign in yet", *_details_warning(rider)]
+    return rider, result[1] + _details_warning(rider)
+
+
+def _details_warning(rider: dict) -> list[str]:
+    if not rider["active"] or not rider["missing_details"]:
+        return []
+    return [f"{rider['name']} cannot check in or go online until these are entered: {', '.join(rider['missing_details'])}"]
 
 
 def create_rider(values: dict, actor: str) -> tuple[dict, list[str]]:

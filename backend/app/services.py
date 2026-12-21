@@ -1126,6 +1126,79 @@ def get_sos(sos_id: int) -> dict:
     return _sos(row)
 
 
+# How a vehicle's part in a case ended, by the status the case moved to when the vehicle was released
+# (RELEASES_BIKE / RELEASES_AMBULANCE). TRIAGED and AMBULANCE_REQUESTED are DECLINED or WITHDRAWN, decided by who moved it.
+_ASSIGNMENT_RESULT = {
+    S.PATIENT_PICKED_UP.value: "HANDED_OVER",
+    S.HANDED_OVER.value: "HANDED_OVER",
+    S.CLOSED_NO_TRANSPORT.value: "CLOSED_ON_SCENE",
+    S.CANCELLED.value: "CANCELLED",
+    S.DUPLICATE.value: "CANCELLED",
+}
+_GIVEN_BACK = {S.TRIAGED.value, S.AMBULANCE_REQUESTED.value}
+
+
+def responder_assignments(responder_id: int, limit: int = 50, before_id: int | None = None,
+                          with_emergency_type: bool = False) -> list[dict]:
+    """A vehicle's missions, newest first: one row per assignment (offer until release), with when it was accepted,
+    reached the scene and ended, and how it ended. No patient data; `emergency_type` only when asked for (clinical view).
+    `before_id` pages back: pass the last row's `assignment_id`."""
+    r = get_responder(responder_id)
+    me = f"{'bike' if r['type'] == 'BIKE' else 'ambulance'}:{r['code']}"
+    rows = _all(
+        "SELECT ra.id AS assignment_id, ra.case_id, c.code AS case_code, c.priority, c.emergency_type, c.outcome, "
+        "a.name AS area, w.name AS ward, ra.started_at, ra.ended_at FROM responder_assignments ra "
+        "JOIN cases c ON c.id = ra.case_id LEFT JOIN areas a ON a.id = c.area_id LEFT JOIN wards w ON w.id = c.ward_id "
+        "WHERE ra.responder_id = ?" + (" AND ra.id < ?" if before_id is not None else "") + " ORDER BY ra.id DESC LIMIT ?",
+        (responder_id, *([before_id] if before_id is not None else []), limit),
+    )
+    events: dict[int, list[dict]] = {}
+    ids = sorted({row["case_id"] for row in rows})
+    if ids:
+        for e in _all(f"SELECT case_id, at, to_status, actor FROM case_events WHERE case_id IN ({','.join('?' * len(ids))}) "
+                      "ORDER BY at, id", tuple(ids)):
+            events.setdefault(e["case_id"], []).append(e)
+    accepted = S.BIKE_EN_ROUTE.value if r["type"] == "BIKE" else S.AMBULANCE_EN_ROUTE.value
+    out = []
+    for row in rows:
+        # The events of this assignment: from the offer until the event that released the vehicle (same transaction,
+        # stamped just before the release).
+        mine = [e for e in events.get(row["case_id"], [])
+                if e["at"] >= row["started_at"] and (row["ended_at"] is None or e["at"] <= row["ended_at"])]
+
+        def first(status: str) -> str | None:
+            return next((e["at"] for e in mine if e["to_status"] == status), None)
+
+        if row["ended_at"] is None:
+            result = "ACTIVE"
+        elif not mine:
+            result = "ENDED"
+        elif mine[-1]["to_status"] in _GIVEN_BACK:
+            result = "DECLINED" if mine[-1]["actor"] == me else "WITHDRAWN"
+        else:
+            result = _ASSIGNMENT_RESULT.get(mine[-1]["to_status"], "ENDED")
+        item = {
+            "assignment_id": row["assignment_id"],
+            "case_id": row["case_id"],
+            "case_code": row["case_code"],
+            "priority": row["priority"],
+            "area": row["area"],
+            "ward": row["ward"],
+            "offered_at": row["started_at"],
+            "accepted_at": first(accepted),
+            "on_scene_at": first(S.BIKE_ON_SCENE.value) if r["type"] == "BIKE" else None,
+            "picked_up_at": first(S.PATIENT_PICKED_UP.value),
+            "ended_at": row["ended_at"],
+            "result": result,
+            "completed": result in ("HANDED_OVER", "CLOSED_ON_SCENE"),
+            "outcome": row["outcome"] if result == "CLOSED_ON_SCENE" else None,
+        }
+        if with_emergency_type:
+            item["emergency_type"] = row["emergency_type"]
+        out.append(item)
+    return out
+
+
 def list_sos(responder_id: int | None = None, open_only: bool = False, limit: int = 100) -> list[dict]:
     where, args = [], []
     if responder_id is not None:
@@ -1347,6 +1420,7 @@ def normalize_phone(text: str) -> str:
     raise BadRequest("Enter a valid mobile phone number, for example 98765 43210")
 
 
+_IST = timezone(timedelta(hours=5, minutes=30))
 _RIDER_SELECT = (
     "SELECT d.*, r.code AS responder_code, "
     "(SELECT MIN(u.id) FROM users u WHERE u.responder_id = d.responder_id AND u.active = 1) AS user_id "
@@ -1356,7 +1430,16 @@ _RIDER_SELECT = (
 
 def get_rider(rider_id: int) -> dict | None:
     """`user_id` is the bike's own account, the one a rider acts as (None: the bike has no active account)."""
-    return _one(_RIDER_SELECT + " WHERE d.id = ?", (rider_id,))
+    rider = _one(_RIDER_SELECT + " WHERE d.id = ?", (rider_id,))
+    if rider:
+        rider["missing_details"] = crew_rules.missing_details(rider, datetime.now(_IST).date().isoformat())
+    return rider
+
+
+def check_details_complete(rider: dict) -> None:
+    """Nobody works before the dashboard team has their ID proof and (for those who drive) a valid licence."""
+    if rider["missing_details"]:
+        raise Conflict("DETAILS_MISSING", "You cannot go online yet. Ask the dashboard team to update: " + ", ".join(rider["missing_details"]) + ".")
 
 
 def find_rider(phone: str) -> dict | None:

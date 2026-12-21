@@ -28,6 +28,7 @@ from . import auth, config, escalation, files, privacy, push
 from . import customer
 from . import services as svc
 from .admin_api import router as admin_router
+from .attendance_api import router as attendance_router
 from .bookings_api import router as bookings_router
 from .patients_api import router as patients_router
 from .customer_api import P as CUSTOMER_PREFIX
@@ -166,7 +167,7 @@ async def _security_headers(request: Request, call_next):
 
 # Register the admin routes directly on the app instead of include_router(): newer FastAPI keeps an included router
 # as one opaque entry, which would hide these routes from the route-coverage tests (every route must need a token).
-for _route in [*admin_router.routes, *reports_router.routes, *customer_router.routes, *bookings_router.routes, *patients_router.routes]:
+for _route in [*admin_router.routes, *attendance_router.routes, *reports_router.routes, *customer_router.routes, *bookings_router.routes, *patients_router.routes]:
     app.router.add_api_route(_route.path, _route.endpoint, methods=sorted(_route.methods), status_code=_route.status_code, name=_route.name)
 
 
@@ -1084,6 +1085,8 @@ async def responder_status(
     _own_responder_only(user, responder_id)
     if user.rider_id and body.status == "AVAILABLE":
         rider = svc.get_rider(user.rider_id)
+        if rider:
+            svc.check_details_complete(rider)
         if rider and rider["crew_role"] != "RIDER":  # ambulance crew: on duty, with a vehicle check that passed
             svc.check_crew_may_go_available(svc.crew_member(user.rider_id, user.responder_id))
     r = svc.set_responder_status(responder_id, body.status)
@@ -1105,6 +1108,19 @@ def _own_sos(responder_id: int, sos_id: int) -> dict:
     if sos["responder_id"] != responder_id:
         raise HTTPException(404, f"SOS {sos_id} not found")
     return sos
+
+
+@app.get("/api/responders/{responder_id}/assignments")
+async def responder_assignments(
+    responder_id: int,
+    limit: int = Query(50, ge=1, le=200),
+    before_id: int | None = Query(None, ge=1),
+    user: User = Depends(require("ops.view", "responders.view_self")),
+):
+    """A vehicle's mission history, newest first: times and how each assignment ended, no patient data. A responder
+    device sees only its own; staff with ops view see any vehicle's. Page back with `before_id` (the last `assignment_id`)."""
+    _own_responder_only(user, responder_id)
+    return svc.responder_assignments(responder_id, limit, before_id, with_emergency_type=user.can("clinical.view"))
 
 
 @app.post("/api/responders/{responder_id}/sos")

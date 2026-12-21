@@ -11,7 +11,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from app import auth, config, push, sms
 from app.db import conn
-from helpers import H, SOS, case_in_state, fresh_client, responder_ids
+from helpers import DETAILS, H, SOS, case_in_state, fresh_client, responder_ids
 
 PHONE = "98765 43210"
 
@@ -24,7 +24,7 @@ def c():
 
 
 def add_rider(c, bike="B-JAY-1", phone=PHONE, name="Test Rider"):
-    r = c.post("/api/admin/riders", json={"name": name, "phone": phone, "responder_id": responder_ids(c)[bike]}, headers=H(c, "admin"))
+    r = c.post("/api/admin/riders", json={"name": name, "phone": phone, "responder_id": responder_ids(c)[bike], **DETAILS}, headers=H(c, "admin"))
     assert r.status_code == 201, r.text
     return r.json()
 

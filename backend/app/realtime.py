@@ -43,6 +43,7 @@ MESSAGE_PERMISSION: dict[str, str | None] = {
     "hospital": "hospitals.view",
     # An ambulance crew member started or ended a shift or did a vehicle check (names, roles, readiness; no patient data).
     "crew_shift": "crew.view",
+    "attendance": "attendance.view",
 }
 WS_CLOSE_UNAUTHORIZED = 4401  # missing, bad or expired token
 WS_CLOSE_FORBIDDEN = 4403     # valid token, but this role may not use the live feed

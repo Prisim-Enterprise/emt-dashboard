@@ -43,6 +43,11 @@ HOSPITAL_RESPONSE_TIMEOUT_MIN = 3     # placeholder: a pre-alert unanswered for 
 # Production should use a road-routing ETA (Google / Ola Maps), not straight-line distance.
 SPEED_KMH = {"BIKE": 25.0, "AMBULANCE": 30.0}
 
+# Attendance (attendance.py). Placeholders until operations confirms them.
+ATTENDANCE_FAR_KM = 5.0     # a check-in or check-out further than this from the vehicle's area is flagged for review
+PAY_BONUS_MIN_RATING = 4.5  # average rating of the week that earns the weekly bonus
+ATTENDANCE_MAX_HOURS = 16   # still checked in after this long: taken as a forgotten check-out
+
 # A responder with no GPS ping for this long is shown as stale.
 STALE_LOCATION_SEC = 60
 
