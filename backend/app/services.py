@@ -1197,6 +1197,23 @@ def recent_wrong_registration_keys(ip: str | None, since: str) -> list[str]:
     return [r["at"] for r in rows]
 
 
+_FAILED_LOGIN_REASONS = ("UNKNOWN_USER", "BAD_PASSWORD", "BAD_PASSWORD_ACCOUNT_LOCKED")  # a throttled attempt is NOT counted
+
+
+def recent_failed_logins(ip: str | None, since: str) -> list[str]:
+    """Times (oldest first) of the failed sign-ins from this address since `since`, after the latest throttle reset.
+    Read from the auth log, so every instance of the API shares one limit. No address: nothing to count."""
+    if not ip:
+        return []
+    c = conn()
+    marker = c.execute("SELECT MAX(at) AS at FROM auth_events WHERE ip = ?", (_THROTTLE_RESET_IP,)).fetchone()["at"]
+    rows = c.execute(
+        "SELECT at FROM auth_events WHERE ip = ? AND at > ? AND success = 0 AND reason IN (?, ?, ?) ORDER BY at",
+        (ip, max(since, marker or ""), *_FAILED_LOGIN_REASONS),
+    ).fetchall()
+    return [r["at"] for r in rows]
+
+
 def reset_registration_throttle() -> None:
     """Forget earlier wrong keys (dev reset). The log is kept; a marker row says where counting starts again."""
     record_auth_event("app-register", None, True, "REGISTRATION_THROTTLE_RESET", _THROTTLE_RESET_IP)
