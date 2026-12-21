@@ -476,7 +476,7 @@ uses the same API.
 |---|---|
 | `400` | The request is understood but refused by a rule (feedback before the case is closed, a vitals reading with no measurement, a wrong current password). The `detail` says why. Do not retry unchanged. |
 | `401` | No token, a bad token, or an expired one. Refresh it (`POST /api/auth/refresh`) while it is still valid; once it has expired, sign in again (customer app: register again). |
-| `403` | You are signed in but may not do this: a case that is not yours, a move your role may not make, or (customer app) a blocked install. Do not retry. |
+| `403` | You are signed in but may not do this: a case that is not yours, a move your role may not make, or (customer app) a blocked install. Any field app also gets `403` with `This app has been disconnected by the control room` after an admin disconnects it (sign-in included); show that message and stop calling until the control room connects it again. Do not retry. |
 | `404` | The case, responder or hospital does not exist. |
 | `409` | The case's lifecycle does not allow that move from its current status. Read the case and decide again. |
 | `422` | The body failed validation (a missing or out-of-range field). Fix the request. |
