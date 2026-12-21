@@ -38,6 +38,39 @@ export function TempPassword({ username, password, vehicle, onClose }: { usernam
   );
 }
 
+/** Reset any account's password: the admin types one (12 characters or more) or leaves it empty to have one generated. */
+export function ResetPasswordDialog({ target, onClose, onDone }: {
+  target: AdminUser; onClose: () => void; onDone: (secret: { username: string; password: string; vehicle?: boolean }) => void;
+}) {
+  const [chosen, setChosen] = useState("");
+  const s = useSubmit(["password"]);
+  const vehicle = target.role === "RESPONDER";
+  const tooShort = chosen.length > 0 && chosen.length < 12;
+  const go = async () => {
+    const r = await s.run(() => http.post<{ temporary_password: string }>(`/admin/users/${target.id}/reset-password`, chosen ? { password: chosen } : {}));
+    if (r) onDone({ username: target.username, password: r.temporary_password, vehicle });
+  };
+  return (
+    <Modal title="Reset password" onClose={onClose}>
+      <div className="form" data-testid="reset-password-form">
+        <div>
+          {vehicle
+            ? <>Reset the app password of <b>{target.username}</b>? The app is signed out at once and the current password stops working. Give the new password to the crew.</>
+            : <>Reset the password of <b>{target.username}</b>? Their current password stops working now, and they must choose their own when they next sign in.</>}
+        </div>
+        <Field label="New password" error={s.fields.password ?? (tooShort ? "At least 12 characters" : undefined)} hint="Type the new password, or leave empty to have one generated. It is shown once after the reset.">
+          <input type="text" value={chosen} maxLength={256} autoComplete="off" onChange={(e) => setChosen(e.target.value)} />
+        </Field>
+        {s.error && <div className="login-msg error" role="alert">{s.error}</div>}
+        <div className="actions">
+          <button onClick={onClose}>Cancel</button>
+          <button className="crit" disabled={s.busy || tooShort} onClick={go}>{s.busy ? "Working…" : "Reset password"}</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 export function UsersPage({ me, refresh }: { me: Me; refresh: number }) {
   const users = useRemote<AdminUser[]>("/admin/users", refresh);
   const [search, setSearch] = useState("");
@@ -49,7 +82,6 @@ export function UsersPage({ me, refresh }: { me: Me; refresh: number }) {
   const [secret, setSecret] = useState<{ username: string; password: string; vehicle?: boolean } | null>(null);
   const [viewing, setViewing] = useState<AdminUser | null>(null);
   const tSub = useSubmit();
-  const rSub = useSubmit();
 
   const shown = (users.data ?? []).filter(
     (u) => (inactive || u.active) && (matches(u.username, search) || matches(u.display_name, search)) && (!role || u.role === role),
@@ -59,11 +91,6 @@ export function UsersPage({ me, refresh }: { me: Me; refresh: number }) {
     if (!toggling) return;
     const r = await tSub.run(() => http.post(`/admin/users/${toggling.id}/${toggling.active ? "deactivate" : "activate"}`));
     if (r) { setToggling(null); users.reload(); }
-  };
-  const doReset = async () => {
-    if (!resetting) return;
-    const r = await rSub.run(() => http.post<{ temporary_password: string }>(`/admin/users/${resetting.id}/reset-password`));
-    if (r) { setSecret({ username: resetting.username, password: r.temporary_password, vehicle: resetting.role === "RESPONDER" }); setResetting(null); users.reload(); }
   };
 
   return (
@@ -92,7 +119,7 @@ export function UsersPage({ me, refresh }: { me: Me; refresh: number }) {
                 <td className="row-actions">
                   <button onClick={() => setViewing(u)}>Details</button>
                   <button onClick={() => setEditing(u)}>Edit</button>
-                  {!self && <button onClick={() => { rSub.clear(); setResetting(u); }}>Reset password</button>}
+                  {!self && <button onClick={() => setResetting(u)}>Reset password</button>}
                   {!self && <button className={u.active ? "danger" : ""} onClick={() => { tSub.clear(); setToggling(u); }}>{u.active ? "Deactivate" : "Activate"}</button>}
                 </td>
               </tr>
@@ -101,7 +128,7 @@ export function UsersPage({ me, refresh }: { me: Me; refresh: number }) {
           {!shown.length && <tr><td colSpan={6} className="muted">Nothing to show.</td></tr>}
         </tbody>
       </table>
-      <p className="muted small">Bike and ambulance app logins are created on the Fleet page (Create login); hospital devices with the command line tool. Device accounts keep their role.</p>
+      <p className="muted small">Your own password is changed from the menu under your name, top right. Bike and ambulance app logins are created on the Fleet page (Create login); hospital devices with the command line tool. Device accounts keep their role.</p>
 
       {editing && (
         <UserForm existing={editing === "new" ? null : editing} self={editing !== "new" && editing.id === me.id} onClose={() => setEditing(null)}
@@ -115,14 +142,7 @@ export function UsersPage({ me, refresh }: { me: Me; refresh: number }) {
           onConfirm={doToggle} onCancel={() => setToggling(null)}
         />
       )}
-      {resetting && (
-        <ConfirmDialog
-          title="Reset password" confirmLabel="Reset password" danger busy={rSub.busy} error={rSub.error ?? Object.values(rSub.fields)[0] ?? null} onConfirm={doReset} onCancel={() => setResetting(null)}
-          message={resetting.role === "RESPONDER"
-            ? <>Reset the app password of <b>{resetting.username}</b>? The app is signed out at once and the current password stops working. You will get a new password to give the crew.</>
-            : <>Reset the password of <b>{resetting.username}</b>? Their current password stops working now. You will get a temporary password to pass on, and they must change it when they sign in.</>}
-        />
-      )}
+      {resetting && <ResetPasswordDialog target={resetting} onClose={() => setResetting(null)} onDone={(x) => { setSecret(x); setResetting(null); users.reload(); }} />}
       {viewing && <UserProfileDialog user={viewing} onClose={() => setViewing(null)} />}
       {secret && <TempPassword username={secret.username} password={secret.password} vehicle={secret.vehicle} onClose={() => setSecret(null)} />}
     </div>
