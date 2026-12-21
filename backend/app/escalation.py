@@ -39,6 +39,7 @@ SEVERITY = {
     "SLA_ON_SCENE_BREACH": "WARNING",
     "DOCTOR_DECISION_NEEDED": "CRITICAL",
     "DOCTOR_NO_RESPONSE": "CRITICAL",
+    "RESPONDER_SOS": "CRITICAL",
 }
 # The accept timer has been won once the responder is moving: these statuses end an ACCEPT_TIMEOUT alert.
 _ACCEPTED = {
@@ -226,6 +227,8 @@ def _hospital_alerts(now: datetime, c: dict, changes: Changes) -> None:
 
 def _still_true(alert: dict, case: dict | None, available: dict) -> bool:
     """Is the condition behind an open alert still true? A closed or missing case clears everything."""
+    if alert["alert_type"] == "RESPONDER_SOS":  # a person in danger: open until resolved, whatever the case does
+        return svc.sos_is_open(alert["stage"])
     if case is None or not case["is_active"]:
         return False
     kind, status = alert["alert_type"], Status(case["status"])

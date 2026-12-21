@@ -28,6 +28,8 @@ MESSAGE_PERMISSION: dict[str, str | None] = {
     "responder": "ops.view",
     "stats": "ops.view",
     "reset": None,
+    # A rider's or crew's SOS changed (raised, acknowledged, resolved): staff who see alerts, and that vehicle's own device.
+    "sos": "alerts.view",
     # Master data or rules changed; carries only {entity, action, id}, so any staff dashboard may receive it
     # and re-fetch what it shows (hospitals, responders, areas ...).
     "config": "cases.view",
@@ -151,6 +153,9 @@ class Hub:
                     allowed = on_case if on_case is not None else {case.get("bike_id"), case.get("ambulance_id")}
                     if responder_id not in allowed:
                         continue
+                elif kind == "sos":
+                    if (message.get("sos") or {}).get("responder_id") != responder_id:
+                        continue
                 elif kind != "chat" or responder_id not in (message.get("bike_id"), message.get("ambulance_id")):
                     continue
             elif hospital_id is not None:  # a hospital device: only the chat of a case it is the destination of
@@ -237,6 +242,10 @@ def plan(message: dict, roles: list[str] | None = None, on_case: set[int] | None
         if str(case.get("created_by") or "").startswith("user-app:"):  # raised from a customer app (not by a dispatcher)
             from . import services as svc  # imported here: services does not depend on the hub, and this keeps it that way
             out.append((install_topic(case["created_by"]), {"type": "case", "case": svc.customer_view(case)}))
+    elif kind == "sos":
+        rid = (message.get("sos") or {}).get("responder_id")
+        if rid:
+            out.append((responder_topic(rid), message))
     elif kind == "chat":
         for rid in {message.get("bike_id"), message.get("ambulance_id")}:
             if rid:

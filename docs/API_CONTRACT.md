@@ -460,7 +460,8 @@ Authorization: Bearer <token>
     "HANDED_OVER": [
       "CLOSED"
     ]
-  }
+  },
+  "control_room_phone": null
 }
 ```
 
@@ -861,7 +862,7 @@ Content-Type: application/json
 
 #### `GET /api/meta`
 
-Status and priority names and the lifecycle table.
+Status and priority names and the lifecycle table. `control_room_phone` is the number the field apps show next to the SOS button ("Call control room"), or `null` when the server has none set.
 
 **Request**
 ```http
@@ -940,7 +941,8 @@ Authorization: Bearer <token>
     "HANDED_OVER": [
       "CLOSED"
     ]
-  }
+  },
+  "control_room_phone": null
 }
 ```
 
@@ -1184,6 +1186,159 @@ Authorization: Bearer <token>
   },
   "... 5 more"
 ]
+```
+
+
+#### `GET /api/responders/{responder_id}/assignments`
+
+This vehicle's mission history, newest first: one row per assignment (from the offer until the vehicle was released), with when it was accepted, reached the scene and ended, and how it ended (`result`: `ACTIVE`, `DECLINED`, `WITHDRAWN`, `CLOSED_ON_SCENE`, `HANDED_OVER`, `CANCELLED`, `ENDED`). No patient data. `limit` 1 to 200 (default 50); page back with `before_id`, the last row's `assignment_id`. Only your own vehicle.
+
+**Request**
+```http
+GET /api/responders/2/assignments?limit=2
+Authorization: Bearer <token>
+```
+**Response** `200`
+```json
+[
+  {
+    "assignment_id": 2,
+    "case_id": 1,
+    "case_code": "EMT-261221-0001",
+    "priority": "HIGH",
+    "area": "Jayanagar",
+    "ward": null,
+    "offered_at": "2026-12-21T08:21:54.400+00:00",
+    "accepted_at": "2026-12-21T08:21:54.413+00:00",
+    "on_scene_at": "2026-12-21T08:21:54.436+00:00",
+    "picked_up_at": "2026-12-21T08:21:54.674+00:00",
+    "ended_at": "2026-12-21T08:21:54.674+00:00",
+    "result": "HANDED_OVER",
+    "completed": true,
+    "outcome": null
+  }
+]
+```
+
+
+#### `POST /api/responders/{responder_id}/sos`
+
+The rider or crew is in danger. The control room is alerted at once (a critical alert with the position). Send `lat` and `lng` together, or neither: without them the vehicle's last known position is used, so an SOS is never refused for its position. `accuracy_m` and `note` (up to 300 characters) are optional. A vehicle has one open SOS at a time: the first press answers `201`, pressing again only updates the position and answers `200`. `status` is `SENT`, then `ACKNOWLEDGED` once the control room has seen it, then `RESOLVED`. Only your own vehicle.
+
+**Request**
+```http
+POST /api/responders/2/sos
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "lat": 12.9275,
+  "lng": 77.5862,
+  "accuracy_m": 8,
+  "note": "Crowd turning hostile"
+}
+```
+**Response** `201`
+```json
+{
+  "id": 1,
+  "responder_id": 2,
+  "raised_by": "bike:B-JAY-2",
+  "case_id": null,
+  "lat": 12.9275,
+  "lng": 77.5862,
+  "accuracy_m": 8.0,
+  "note": "Crowd turning hostile",
+  "created_at": "2026-12-21T08:21:54.776+00:00",
+  "alert_id": 1,
+  "resolved_at": null,
+  "resolved_by": null,
+  "resolution": null,
+  "responder_code": "B-JAY-2",
+  "responder_type": "BIKE",
+  "case_code": null,
+  "acknowledged_at": null,
+  "acknowledged_by": null,
+  "escalation_level": 0,
+  "open": true,
+  "status": "SENT"
+}
+```
+
+
+#### `GET /api/responders/{responder_id}/sos`
+
+This vehicle's SOS history, newest first (50 at most), each with its `status` and who acknowledged it.
+
+**Request**
+```http
+GET /api/responders/2/sos
+Authorization: Bearer <token>
+```
+**Response** `200`
+```json
+[
+  {
+    "id": 1,
+    "responder_id": 2,
+    "raised_by": "bike:B-JAY-2",
+    "case_id": null,
+    "lat": 12.9275,
+    "lng": 77.5862,
+    "accuracy_m": 8.0,
+    "note": "Crowd turning hostile",
+    "created_at": "2026-12-21T08:21:54.776+00:00",
+    "alert_id": 1,
+    "resolved_at": null,
+    "resolved_by": null,
+    "resolution": null,
+    "responder_code": "B-JAY-2",
+    "responder_type": "BIKE",
+    "case_code": null,
+    "acknowledged_at": null,
+    "acknowledged_by": null,
+    "escalation_level": 0,
+    "open": true,
+    "status": "SENT"
+  }
+]
+```
+
+
+#### `POST /api/responders/{responder_id}/sos/{sos_id}/cancel`
+
+The crew is safe after all, or pressed it by mistake: closes the SOS and its alert. Another vehicle's SOS is `404`.
+
+**Request**
+```http
+POST /api/responders/2/sos/1/cancel
+Authorization: Bearer <token>
+```
+**Response** `200`
+```json
+{
+  "id": 1,
+  "responder_id": 2,
+  "raised_by": "bike:B-JAY-2",
+  "case_id": null,
+  "lat": 12.9275,
+  "lng": 77.5862,
+  "accuracy_m": 8.0,
+  "note": "Crowd turning hostile",
+  "created_at": "2026-12-21T08:21:54.776+00:00",
+  "alert_id": 1,
+  "resolved_at": "2026-12-21T08:21:54.792+00:00",
+  "resolved_by": "bike:B-JAY-2",
+  "resolution": "Cancelled by the crew",
+  "responder_code": "B-JAY-2",
+  "responder_type": "BIKE",
+  "case_code": null,
+  "acknowledged_at": null,
+  "acknowledged_by": null,
+  "escalation_level": 0,
+  "open": false,
+  "status": "RESOLVED"
+}
 ```
 
 
@@ -2030,7 +2185,8 @@ Content-Type: application/json
 Connect to `wss://<host>/ws?token=<token>`. A responder device receives:
 
 * `case` messages **in full** (the whole case record, including caller, patient, vitals and timeline, because the rider treats the patient) for the case where `bike_id` or `ambulance_id` is its own vehicle;
-* `chat` messages for that case.
+* `chat` messages for that case;
+* `sos` messages for an SOS its own vehicle raised (`{"type": "sos", "sos": {...}}`, the same record as `POST /api/responders/{responder_id}/sos` returns), each time its `status` changes: the app shows at once that the control room has acknowledged or resolved it.
 
 Nothing else: no other cases, no responders, stats, alerts, hospital beds or configuration. The offer arrives as a `case` message with `status` `BIKE_ASSIGNED`:
 
@@ -2143,6 +2299,10 @@ same locations as section 0. The endpoints it may call are exactly the rider app
 | `GET /api/responders` | Its own record only |
 | `GET /api/hospitals` | Destination hospital, beds and specialties (read only) |
 | `GET /api/announcements` | The admin's current announcements for the ambulance app |
+| `GET /api/responders/{responder_id}/assignments` | Its mission history, newest first (no patient data) |
+| `POST /api/responders/{responder_id}/sos` | The crew is in danger: alerts the control room with the position |
+| `GET /api/responders/{responder_id}/sos` | Its SOS history and whether each was acknowledged |
+| `POST /api/responders/{responder_id}/sos/{sos_id}/cancel` | The crew is safe after all |
 | `GET /api/cases` | The case it is on |
 | `GET /api/cases/{case_id}` | The full case (patient, vitals, assessment, destination hospital) |
 | `GET /api/cases/{case_id}/photos/{photo_id}` | A photo the caller added from the app |

@@ -153,6 +153,9 @@ REGISTRATION_WINDOW_MIN = 10
 LOGIN_FAILS_PER_IP = 30              # failed sign-ins from one address within the window, then 429 (a control room shares one address)
 LOGIN_WINDOW_MIN = 10
 
+# The control room's phone number, shown in the field apps next to the SOS button ("Call control room"). Empty: not shown.
+CONTROL_ROOM_PHONE = os.environ.get("EMT_CONTROL_ROOM_PHONE", "").strip()
+
 # scrypt cost. Stored inside each hash, so raising it later keeps old passwords working.
 # N=2**14, r=8 uses 16 MiB and about 50 ms per hash. Tests lower N to keep database resets fast.
 SCRYPT_N = int(os.environ.get("EMT_SCRYPT_N", 2**14))

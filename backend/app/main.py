@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
-from fastapi import BackgroundTasks, Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Header, HTTPException, Query, Request, Response, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from fastapi.responses import JSONResponse, Response
@@ -430,6 +430,18 @@ class LocationIn(BaseModel):
     lng: float = Field(**LNG)
 
 
+class SosIn(BaseModel):
+    # Anywhere on earth: an SOS is never refused for its position. Leave both out when the phone has no fix.
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lng: float | None = Field(default=None, ge=-180, le=180)
+    accuracy_m: float | None = Field(default=None, ge=0, le=100_000)
+    note: str | None = Field(default=None, max_length=300)
+
+
+class SosResolveIn(BaseModel):
+    resolution: str = Field(min_length=1, max_length=300)
+
+
 class ResponderStatusIn(BaseModel):
     status: Literal["AVAILABLE", "OFFLINE"]
 
@@ -491,6 +503,7 @@ async def meta(_: User = Depends(current_user)):
         "priorities": [p.value for p in Priority],
         "emergency_types": [{"code": k, "label": v} for k, v in EMERGENCY_LABEL.items()],
         "transitions": {k.value: sorted(v.value for v in vs) for k, vs in TRANSITIONS.items()},
+        "control_room_phone": config.CONTROL_ROOM_PHONE or None,
     }
 
 
@@ -996,7 +1009,84 @@ async def acknowledge_alert(alert_id: int, user: User = Depends(require("alerts.
     alert, changed = svc.acknowledge_alert(alert_id, user.actor)  # the audit actor is always the login
     if changed:
         await hub.broadcast({"type": "alert", "event": "updated", "alert": alert}, roles=alert["roles"])
+        if alert["alert_type"] == "RESPONDER_SOS":  # the rider sees at once that the control room has it
+            await hub.broadcast({"type": "sos", "sos": svc.get_sos(alert["stage"])})
     return alert
+
+
+# ---------------------------------------------------------------- SOS from a rider or crew in danger; a vehicle's missions
+
+async def _sos_changed(sos: dict, event: str | None = None, alert: dict | None = None) -> None:
+    if alert:
+        await escalation.publish(escalation.Changes(alerts=[(event, alert)]))
+    await hub.broadcast({"type": "sos", "sos": sos})
+
+
+def _own_sos(responder_id: int, sos_id: int) -> dict:
+    sos = svc.get_sos(sos_id)
+    if sos["responder_id"] != responder_id:
+        raise HTTPException(404, f"SOS {sos_id} not found")
+    return sos
+
+
+@app.get("/api/responders/{responder_id}/assignments")
+async def responder_assignments(
+    responder_id: int,
+    limit: int = Query(50, ge=1, le=200),
+    before_id: int | None = Query(None, ge=1),
+    user: User = Depends(require("ops.view", "responders.view_self")),
+):
+    """A vehicle's mission history, newest first: times and how each assignment ended, no patient data. A responder
+    device sees only its own; staff with ops view see any vehicle's. Page back with `before_id` (the last `assignment_id`)."""
+    _own_responder_only(user, responder_id)
+    return svc.responder_assignments(responder_id, limit, before_id, with_emergency_type=user.can("clinical.view"))
+
+
+@app.post("/api/responders/{responder_id}/sos")
+async def raise_sos(responder_id: int, body: SosIn, response: Response, user: User = Depends(require("sos.raise"))):
+    """The rider or crew is in danger. Alerts dispatch at once (critical, with the position); one open SOS per vehicle,
+    so pressing again only updates the position (200 instead of 201)."""
+    _own_responder_only(user, responder_id)
+    if (body.lat is None) != (body.lng is None):
+        raise HTTPException(422, "Send lat and lng together, or neither")
+    sos, alert = svc.raise_sos(responder_id, user.actor, body.lat, body.lng, body.accuracy_m, body.note)
+    response.status_code = 201 if alert else 200
+    await _sos_changed(sos, "created", alert)
+    return sos
+
+
+@app.get("/api/responders/{responder_id}/sos")
+async def vehicle_sos(responder_id: int, user: User = Depends(require("sos.raise"))):
+    """This vehicle's SOS history, newest first, with whether the control room has acknowledged each one."""
+    _own_responder_only(user, responder_id)
+    return svc.list_sos(responder_id=responder_id, limit=50)
+
+
+@app.post("/api/responders/{responder_id}/sos/{sos_id}/cancel")
+async def cancel_sos(responder_id: int, sos_id: int, user: User = Depends(require("sos.raise"))):
+    """The crew is safe after all (or pressed it by mistake)."""
+    _own_responder_only(user, responder_id)
+    _own_sos(responder_id, sos_id)
+    sos, alert = svc.resolve_sos(sos_id, user.actor, "Cancelled by the crew")
+    await _sos_changed(sos, "resolved", alert)
+    return sos
+
+
+@app.get("/api/sos")
+async def all_sos(open_only: bool = False, user: User = Depends(require("alerts.view"))):
+    return svc.list_sos(open_only=open_only)
+
+
+@app.post("/api/sos/{sos_id}/resolve")
+async def resolve_sos(sos_id: int, body: SosResolveIn, user: User = Depends(require("alerts.ack"))):
+    """Dispatch closes an SOS once the rider is safe, saying what was done."""
+    sos = svc.get_sos(sos_id)
+    alert = svc.get_alert(sos["alert_id"]) if sos["alert_id"] else None
+    if alert and user.role.value not in alert["roles"]:
+        raise HTTPException(403, "This SOS alert was not sent to your role")
+    sos, resolved = svc.resolve_sos(sos_id, user.actor, body.resolution.strip())
+    await _sos_changed(sos, "resolved", resolved)
+    return sos
 
 
 # ---------------------------------------------------------------- responders (field apps)

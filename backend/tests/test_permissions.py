@@ -149,6 +149,16 @@ ROWS = [
     # Acknowledging needs alerts.ack AND being a recipient: the alert went to DISPATCH and OPERATIONS, not to ADMIN yet.
     Row("POST /alerts/{id}/acknowledge", "NEW", "POST", lambda x: f"/api/alerts/{x['alert']}/acknowledge", None,
         {R.DISPATCH, R.OPERATIONS}),
+    Row("POST own SOS", "NEW", "POST", lambda x: f"/api/responders/{x['ec1']}/sos", {"lat": 12.85, "lng": 77.66}, {R.ADMIN, R.RESPONDER}),
+    Row("POST another vehicle's SOS", "NEW", "POST", lambda x: f"/api/responders/{x['jay2']}/sos", {}, {R.ADMIN}),
+    Row("GET own SOS history", "NEW", "GET", lambda x: f"/api/responders/{x['ec1']}/sos", None, {R.ADMIN, R.RESPONDER}),
+    Row("POST cancel own SOS", "NEW", "POST", lambda x: f"/api/responders/{x['ec1']}/sos/{x['sos']}/cancel", None, {R.ADMIN, R.RESPONDER}),
+    Row("GET own mission history", "NEW", "GET", lambda x: f"/api/responders/{x['ec1']}/assignments", None,
+        {r for r in R if "ops.view" in PERMISSIONS[r] or "*" in PERMISSIONS[r]} | {R.RESPONDER}),
+    Row("GET another vehicle's mission history", "NEW", "GET", lambda x: f"/api/responders/{x['jay2']}/assignments", None,
+        {r for r in R if "ops.view" in PERMISSIONS[r] or "*" in PERMISSIONS[r]}),
+    Row("GET /sos", "NEW", "GET", lambda x: "/api/sos", None, {r for r in R if "alerts.view" in PERMISSIONS[r] or "*" in PERMISSIONS[r]}),
+    Row("POST /sos/{id}/resolve", "NEW", "POST", lambda x: f"/api/sos/{x['sos']}/resolve", {"resolution": "Rider safe"}, {R.DISPATCH, R.OPERATIONS}),
     Row("POST /dev/escalation/run", "NEW", "POST", lambda x: "/api/dev/escalation/run", {"advance_sec": 0}, {R.ADMIN}),
     Row("POST /admin/divisions", "NEW", "POST", lambda x: "/api/admin/divisions", {"name": "Matrix"}, {R.ADMIN}),
     Row("POST /admin/areas", "NEW", "POST", lambda x: "/api/admin/areas",
@@ -202,7 +212,10 @@ def _prepare(c, setup):
     alert = c.get("/api/alerts", headers=H(c, USERS[R.DISPATCH])).json()[0]["id"]
     install = c.post("/api/app/register", json={"registration_key": config.DEV_APP_KEY}).json()["install_id"]
     announcement = c.post("/api/admin/announcements", json={"title": "Demo", "body": "Demo message", "audiences": ["BIKE"]}, headers=H(c, USERS[R.ADMIN])).json()["id"]
-    return {"case": case, "jay2": responder_ids(c)["B-JAY-2"], "alert": alert, "install": install, "announcement": announcement}
+    ec1 = responder_ids(c)[USERS[R.RESPONDER]]
+    sos = c.post(f"/api/responders/{ec1}/sos", json={"lat": 12.85, "lng": 77.66}, headers=H(c, USERS[R.RESPONDER])).json()["id"]
+    return {"case": case, "jay2": responder_ids(c)["B-JAY-2"], "alert": alert, "install": install, "announcement": announcement,
+            "ec1": ec1, "sos": sos}
 
 
 @pytest.mark.parametrize("row", ROWS, ids=[r.name for r in ROWS])

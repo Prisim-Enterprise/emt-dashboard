@@ -1099,6 +1099,163 @@ def acknowledge_alert(alert_id: int, actor: str) -> tuple[dict, bool]:
         return get_alert(alert_id), True
 
 
+# ---------------------------------------------------------------- a rider or crew in danger (SOS), and a vehicle's missions
+
+_SOS_SELECT = (
+    "SELECT s.*, r.code AS responder_code, r.type AS responder_type, c.code AS case_code, "
+    "al.acknowledged_at, al.acknowledged_by, al.escalation_level FROM responder_sos s "
+    "JOIN responders r ON r.id = s.responder_id LEFT JOIN cases c ON c.id = s.case_id LEFT JOIN alerts al ON al.id = s.alert_id"
+)
+
+
+def _sos(row: dict) -> dict:
+    row["open"] = row["resolved_at"] is None
+    row["status"] = "RESOLVED" if row["resolved_at"] else "ACKNOWLEDGED" if row["acknowledged_at"] else "SENT"
+    return row
+
+
+def get_sos(sos_id: int) -> dict:
+    row = _one(_SOS_SELECT + " WHERE s.id = ?", (sos_id,))
+    if not row:
+        raise NotFound(f"SOS {sos_id} not found")
+    return _sos(row)
+
+
+def list_sos(responder_id: int | None = None, open_only: bool = False, limit: int = 100) -> list[dict]:
+    where, args = [], []
+    if responder_id is not None:
+        where.append("s.responder_id = ?")
+        args.append(responder_id)
+    if open_only:
+        where.append("s.resolved_at IS NULL")
+    sql = _SOS_SELECT + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY s.id DESC LIMIT ?"
+    return [_sos(r) for r in _all(sql, (*args, limit))]
+
+
+def sos_is_open(sos_id: int) -> bool:
+    return _one("SELECT id FROM responder_sos WHERE id = ? AND resolved_at IS NULL", (sos_id,)) is not None
+
+
+def raise_sos(responder_id: int, actor: str, lat: float | None, lng: float | None,
+              accuracy_m: float | None, note: str | None) -> tuple[dict, dict | None]:
+    """Record an SOS and alert dispatch. Returns (sos, alert). A vehicle has one open SOS at a time: pressing again
+    only updates its position and returns it with alert None. Never refused for a missing position: the vehicle's
+    last known one is used instead."""
+    r = get_responder(responder_id)
+    with _tx():
+        open_ = _one("SELECT id FROM responder_sos WHERE responder_id = ? AND resolved_at IS NULL ORDER BY id DESC LIMIT 1", (responder_id,))
+        if open_:
+            if lat is not None and lng is not None:
+                conn().execute("UPDATE responder_sos SET lat = ?, lng = ?, accuracy_m = ? WHERE id = ?", (lat, lng, accuracy_m, open_["id"]))
+            return get_sos(open_["id"]), None
+        phone_fix = lat is not None and lng is not None
+        if not phone_fix:
+            lat, lng, accuracy_m = r["lat"], r["lng"], None
+        at = now_iso()
+        cur = conn().execute(
+            "INSERT INTO responder_sos (responder_id, raised_by, case_id, lat, lng, accuracy_m, note, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (responder_id, actor, r["current_case_id"], lat, lng, accuracy_m, note, at),
+        )
+        sos_id = cur.lastrowid
+        where = f"{lat:.5f}, {lng:.5f}" + ("" if phone_fix else " (last known position)")
+        text = f"SOS from {r['code']}" + (f" on {r['case_code']}" if r["case_code"] else "") + f" at {where}" + (f". {note}" if note else "")
+        setting = alert_setting("RESPONDER_SOS")
+        roles = setting["roles"] if setting and setting["roles"] else ["DISPATCH", "OPERATIONS"]  # never silenced
+        alert = create_alert("RESPONDER_SOS", r["current_case_id"], sos_id, "CRITICAL", text, roles, at)
+        if alert:
+            conn().execute("UPDATE responder_sos SET alert_id = ? WHERE id = ?", (alert["id"], sos_id))
+    return get_sos(sos_id), alert
+
+
+def resolve_sos(sos_id: int, actor: str, resolution: str) -> tuple[dict, dict | None]:
+    """Close an SOS and its alert. Returns (sos, resolved alert); closing one already closed changes nothing."""
+    s = get_sos(sos_id)
+    if not s["open"]:
+        return s, None
+    with _tx():
+        at = now_iso()
+        conn().execute(
+            "UPDATE responder_sos SET resolved_at = ?, resolved_by = ?, resolution = ? WHERE id = ? AND resolved_at IS NULL",
+            (at, actor, resolution, sos_id),
+        )
+        alert = resolve_alert(s["alert_id"], at) if s["alert_id"] else None
+    return get_sos(sos_id), alert
+
+
+# How a vehicle's part in a case ended, by the status the case moved to when the vehicle was released.
+# TRIAGED and AMBULANCE_REQUESTED are DECLINED or WITHDRAWN, decided by who moved it.
+_ASSIGNMENT_RESULT = {
+    S.PATIENT_PICKED_UP.value: "HANDED_OVER",
+    S.HANDED_OVER.value: "HANDED_OVER",
+    S.CLOSED_NO_TRANSPORT.value: "CLOSED_ON_SCENE",
+    S.CANCELLED.value: "CANCELLED",
+    S.DUPLICATE.value: "CANCELLED",
+}
+_GIVEN_BACK = {S.TRIAGED.value, S.AMBULANCE_REQUESTED.value}
+
+
+def responder_assignments(responder_id: int, limit: int = 50, before_id: int | None = None,
+                          with_emergency_type: bool = False) -> list[dict]:
+    """A vehicle's missions, newest first: one row per assignment (offer until release), with when it was accepted,
+    reached the scene and ended, and how it ended. No patient data; `emergency_type` only when asked for (clinical view).
+    `before_id` pages back: pass the last row's `assignment_id`."""
+    r = get_responder(responder_id)
+    me = f"{'bike' if r['type'] == 'BIKE' else 'ambulance'}:{r['code']}"
+    rows = _all(
+        "SELECT ra.id AS assignment_id, ra.case_id, c.code AS case_code, c.priority, c.emergency_type, c.outcome, "
+        "a.name AS area, w.name AS ward, ra.started_at, ra.ended_at FROM responder_assignments ra "
+        "JOIN cases c ON c.id = ra.case_id LEFT JOIN areas a ON a.id = c.area_id LEFT JOIN wards w ON w.id = c.ward_id "
+        "WHERE ra.responder_id = ? AND c.deleted_at IS NULL" + (" AND ra.id < ?" if before_id is not None else "") + " ORDER BY ra.id DESC LIMIT ?",
+        (responder_id, *([before_id] if before_id is not None else []), limit),
+    )
+    events: dict[int, list[dict]] = {}
+    ids = sorted({row["case_id"] for row in rows})
+    if ids:
+        for e in _all(f"SELECT case_id, at, to_status, actor FROM case_events WHERE case_id IN ({','.join('?' * len(ids))}) "
+                      "ORDER BY at, id", tuple(ids)):
+            events.setdefault(e["case_id"], []).append(e)
+    accepted = S.BIKE_EN_ROUTE.value if r["type"] == "BIKE" else S.AMBULANCE_EN_ROUTE.value
+    out = []
+    for row in rows:
+        # The events of this assignment: from the offer until the event that released the vehicle (same transaction,
+        # stamped just before the release).
+        mine = [e for e in events.get(row["case_id"], [])
+                if e["at"] >= row["started_at"] and (row["ended_at"] is None or e["at"] <= row["ended_at"])]
+
+        def first(status: str) -> str | None:
+            return next((e["at"] for e in mine if e["to_status"] == status), None)
+
+        if row["ended_at"] is None:
+            result = "ACTIVE"
+        elif not mine:
+            result = "ENDED"
+        elif mine[-1]["to_status"] in _GIVEN_BACK:
+            result = "DECLINED" if mine[-1]["actor"] == me else "WITHDRAWN"
+        else:
+            result = _ASSIGNMENT_RESULT.get(mine[-1]["to_status"], "ENDED")
+        item = {
+            "assignment_id": row["assignment_id"],
+            "case_id": row["case_id"],
+            "case_code": row["case_code"],
+            "priority": row["priority"],
+            "area": row["area"],
+            "ward": row["ward"],
+            "offered_at": row["started_at"],
+            "accepted_at": first(accepted),
+            "on_scene_at": first(S.BIKE_ON_SCENE.value) if r["type"] == "BIKE" else None,
+            "picked_up_at": first(S.PATIENT_PICKED_UP.value),
+            "ended_at": row["ended_at"],
+            "result": result,
+            "completed": result in ("HANDED_OVER", "CLOSED_ON_SCENE"),
+            "outcome": row["outcome"] if result == "CLOSED_ON_SCENE" else None,
+        }
+        if with_emergency_type:
+            item["emergency_type"] = row["emergency_type"]
+        out.append(item)
+    return out
+
+
 # ---------------------------------------------------------------- users and the login log
 
 _USER_SELECT = (

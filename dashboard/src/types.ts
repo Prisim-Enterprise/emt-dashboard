@@ -352,6 +352,8 @@ export interface AlertItem {
   case_id: number | null;
   case_code: string | null;
   area: string | null;
+  /** For RESPONDER_SOS: the SOS id (POST /sos/{id}/resolve). */
+  stage: number;
   severity: AlertSeverity;
   message: string;
   roles: string[];

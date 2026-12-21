@@ -257,6 +257,10 @@ def run_script() -> Recording:
     call("feedback", "customer", "POST", f"/api/cases/{case_id}/feedback", {"rating": 5, "comment": "Fast and kind. Thank you."})
     call("responder_status", bike, "POST", f"/api/responders/{rid}/status", {"status": "OFFLINE"})
     call("responder_status_back", bike, "POST", f"/api/responders/{rid}/status", {"status": "AVAILABLE"})
+    rider_sos = call("sos_raise", bike, "POST", f"/api/responders/{rid}/sos", {"lat": 12.9275, "lng": 77.5862, "accuracy_m": 8, "note": "Crowd turning hostile"})
+    call("sos_history", bike, "GET", f"/api/responders/{rid}/sos")
+    call("sos_cancel", bike, "POST", f"/api/responders/{rid}/sos/{rider_sos['id']}/cancel")
+    call("assignments", bike, "GET", f"/api/responders/{rid}/assignments?limit=2")
     call("beds", hosp, "POST", f"/api/hospitals/{hospital_id}/beds", {"beds_available": 6})
     call("hospital_cases", hosp, "GET", "/api/cases")
     call("me_hospital", hosp, "GET", "/api/me")
@@ -370,7 +374,7 @@ def render(rec: Recording) -> str:
     x5 = _ep(rec, "GET", "/api/cases/{case_id}", "One case this install created, in the customer view. A case someone else created is `403`.", "customer_case")
     x6 = _ep(rec, "POST", "/api/cases/{case_id}/patient", "Add or change patient details on a case this install created, while it is open. Only the fields sent change. The reply is `OKJSON`: the app never gets the case record back.", "customer_patient")
     x7 = _ep(rec, "POST", "/api/cases/{case_id}/feedback", "Rate a case this install created, after it is closed. `rating` 1 to 5, optional `comment` (up to 1000 characters). Before closure: `400`.", "feedback")
-    x7a = _ep(rec, "POST", "/api/cases/{case_id}/caller-cancel", "The caller cancels their own SOS. Optional JSON body `{\"reason\": \"...\"}` (up to 200 characters): the reason the caller chose, shown to the dispatcher; an empty body or `{}` still works. Allowed until a responder has reached the patient; after that, or once the case is over, `409` with a `detail` to show. The reply is the customer view with `status: CANCELLED`. The dispatcher sees the cancellation at once, marked as done by the caller, and the request stays on the dispatch board under \"Cancelled by caller\".")
+    x7a = _ep(rec, "POST", "/api/cases/{case_id}/caller-cancel", "The caller cancels their own SOS. Optional JSON body `{\"reason\": \"...\", \"note\": \"...\"}` (each up to 200 characters), shown to the dispatcher; an empty body or `{}` still works. `reason` is a code the app offers (`noLongerNeeded`, `sentByMistake`, `goingMyself`, `helpFromOthers`, `takingTooLong`, `other`), shown as its label (\"Sent by mistake\"); any other text is shown as it is. `note` is the caller's own words (the app asks for them with `other`) and follows the label: \"Other reason: Found a taxi\". Allowed until a responder has reached the patient; after that, or once the case is over, `409` with a `detail` to show. The reply is the customer view with `status: CANCELLED`. The dispatcher sees the cancellation at once, marked as done by the caller, and the request stays on the dispatch board under \"Cancelled by caller\".")
     x7b = _ep(rec, "POST", "/api/cases/{case_id}/caller-location", "The caller's live position while they wait: `lat`, `lng` (inside Bengaluru) and optional `accuracy` in metres. Send it every 10 s or so after a move. Once a responder is on scene, or the case is over, the reply is `{\"ok\": true, \"ignored\": true}`: stop sending. The dispatcher's map shows it as the caller's position, separate from the SOS location.")
     x7c = _ep(rec, "POST", "/api/cases/{case_id}/photos", "A photo of the scene or injury: multipart field `photo`, JPG or PNG (checked by content), 5 MB, at most 3 per case (`409` after that), only while the case is open. Reply `201` with `photo_count`. The app can never read photos back; only staff with clinical view and the responder or hospital on the case can (`GET /api/cases/{case_id}/photos/{photo_id}`).")
     x8 = _ep(rec, "GET", "/api/me", "Who this token is: the install's account, its role and its permissions. Useful to check a stored token still works.", "me_customer")
@@ -399,12 +403,16 @@ def render(rec: Recording) -> str:
     x23 = _ep(rec, "POST", "/api/auth/refresh", "Swap a still-valid token for a fresh one, for example every few hours or at the start of each shift. After it expires, sign in again with the password.")
     x24 = _ep(rec, "GET", "/api/me", "Who this token is. For a responder `responder_id` is the vehicle you act for.", "me_responder")
     x25 = _ep(rec, "POST", "/api/me/password", "Change your own password (required after the first sign-in or an admin reset). Minimum 12 characters, different from the current one. A wrong current password counts towards the lockout.", "change_password_bad")
-    x26 = _ep(rec, "GET", "/api/meta", "Status and priority names and the lifecycle table.", "meta")
+    x26 = _ep(rec, "GET", "/api/meta", "Status and priority names and the lifecycle table. `control_room_phone` is the number the field apps show next to the SOS button (\"Call control room\"), or `null` when the server has none set.", "meta")
     x27 = _ep(rec, "POST", "/api/responders/{responder_id}/location", "Report this vehicle's position. Only your own `responder_id` is accepted. How often: see section 0.", "location")
     x28 = _ep(rec, "POST", "/api/responders/{responder_id}/status", "Go on shift (`AVAILABLE`) or off shift (`OFFLINE`). Only your own vehicle. A vehicle on a case cannot go offline.", "responder_status", "responder_status_back")
     x29 = _ep(rec, "GET", "/api/responders", "A responder device gets a list holding only its own record (position, status, current case).", "responders_list")
     x30 = _ep(rec, "GET", "/api/hospitals", "The hospitals, their beds and specialties (read only), for showing where a patient is going.", "hospitals_list")
     x30a = _ep(rec, "GET", "/api/announcements", "The current announcements the admin sent to your kind of app (a bike sees those for the biker app, an ambulance those for the ambulance app), newest first. Read it when the app opens. While the live feed is open a new one arrives as `{\"type\": \"announcement\", \"action\": \"new\", \"announcement\": {...}}`, and `\"action\": \"withdrawn\"` with only the `id` means: stop showing it.", "announcements")
+    x30b = _ep(rec, "GET", "/api/responders/{responder_id}/assignments", "This vehicle's mission history, newest first: one row per assignment (from the offer until the vehicle was released), with when it was accepted, reached the scene and ended, and how it ended (`result`: `ACTIVE`, `DECLINED`, `WITHDRAWN`, `CLOSED_ON_SCENE`, `HANDED_OVER`, `CANCELLED`, `ENDED`). No patient data. `limit` 1 to 200 (default 50); page back with `before_id`, the last row's `assignment_id`. Only your own vehicle.", "assignments")
+    x30c = _ep(rec, "POST", "/api/responders/{responder_id}/sos", "The rider or crew is in danger. The control room is alerted at once (a critical alert with the position). Send `lat` and `lng` together, or neither: without them the vehicle's last known position is used, so an SOS is never refused for its position. `accuracy_m` and `note` (up to 300 characters) are optional. A vehicle has one open SOS at a time: the first press answers `201`, pressing again only updates the position and answers `200`. `status` is `SENT`, then `ACKNOWLEDGED` once the control room has seen it, then `RESOLVED`. Only your own vehicle.", "sos_raise")
+    x30d = _ep(rec, "GET", "/api/responders/{responder_id}/sos", "This vehicle's SOS history, newest first (50 at most), each with its `status` and who acknowledged it.", "sos_history")
+    x30e = _ep(rec, "POST", "/api/responders/{responder_id}/sos/{sos_id}/cancel", "The crew is safe after all, or pressed it by mistake: closes the SOS and its alert. Another vehicle's SOS is `404`.", "sos_cancel")
     x31 = _ep(rec, "GET", "/api/cases", "The case you are on, as a list of zero or one. Use it after reconnecting.", "responder_cases")
     x32a = _ep(rec, "GET", "/api/cases/{case_id}/photos/{photo_id}", "A photo the caller added from the customer app (raw JPG or PNG). The case lists them in `caller_photos` (`id`, `mime_type`, `size_bytes`, `at`). Only while you are on the case.")
     x32 = _ep(rec, "GET", "/api/cases/{case_id}", "The full case you are on: caller and patient details, vitals, assessment, timeline, chat. Only while you are assigned to it; anything else is `403`.", "responder_case")
@@ -596,7 +604,7 @@ Tests: `backend/tests/test_customer_app.py`, `backend/tests/test_supabase_sign_i
 | Account | `DELETE /me` erases the install's profile, consent, records, inbox and devices, removes personal details from its bookings, unlinks the phone sign-in, and switches the install off (its token stops working). SOS cases stay. `GET`, `PUT` and `DELETE /me/consent`; every change is kept in a consent log |
 | Profile | `GET /me/patients`, `PUT /me/patients/{{id}}`, `DELETE /me/patients/{{id}}`; the same for `/me/emergency-contacts` (at most 5, 10-digit mobiles) and `/me/addresses`. Ids come from the phone; `PUT` is create-or-replace and `DELETE` succeeds if already gone |
 | Records | `GET /records`; `POST /records` (multipart `id, patientId, type, title, documentDate, notes, file`; create-or-return by id; JPG, PNG or PDF checked by content; 10 MB); `GET /records/{{id}}/file`; `PATCH /records/{{id}}` (sharing consent, logged, or an edit); `DELETE /records/{{id}}` |
-| Bookings | `GET /bookings/slots?option=&date=` (the day in IST; fixed windows, at least an hour ahead, a week at most), `POST /bookings` (price set by the server), `GET /bookings`, `PATCH /bookings/{{id}}` (reschedule), `POST /bookings/{{id}}/cancel` (no change within 2 hours of the start: `409`), `POST /bookings/{{id}}/payment/order`, `POST /bookings/{{id}}/payment/verify` |
+| Bookings | `GET /bookings/slots?option=&date=` (the day in IST; fixed windows, at least an hour ahead, a week at most), `POST /bookings` (price set by the server), `GET /bookings`, `PATCH /bookings/{{id}}` (reschedule), `POST /bookings/{{id}}/cancel` (no change within 2 hours of the start: `409`; optional body `{{ reason, note? }}`, each up to 200 characters: `reason` is one of `plansChanged`, `noLongerNeeded`, `bookedByMistake`, `wrongDetails`, `arrangedElsewhere`, `other`, and `note` is the customer's own words; staff see who cancelled and why on the Bookings page as `cancelledBy` (`customer` / `staff`) and `cancelReason`; the history keeps the reason without the customer's words, and erasing the account removes them), `POST /bookings/{{id}}/payment/order`, `POST /bookings/{{id}}/payment/verify` |
 | Inbox | `GET /notifications` (newest first; booking and payment events add entries), `POST /notifications/{{id}}/read`, `POST /notifications/read-all` |
 | Push | `POST /me/devices` (upsert), `DELETE /me/devices/{{token}}` |
 
@@ -637,6 +645,10 @@ must change that password (`POST /api/me/password`); until then every other call
 {x29}
 {x30}
 {x30a}
+{x30b}
+{x30c}
+{x30d}
+{x30e}
 {x31}
 {x32}
 {x32a}
@@ -661,7 +673,8 @@ Moves a field app may make (`backend/app/auth.py`, `FIELD_MOVES`):
 Connect to `wss://<host>/ws?token=<token>`. A responder device receives:
 
 * `case` messages **in full** (the whole case record, including caller, patient, vitals and timeline, because the rider treats the patient) for the case where `bike_id` or `ambulance_id` is its own vehicle;
-* `chat` messages for that case.
+* `chat` messages for that case;
+* `sos` messages for an SOS its own vehicle raised (`{{"type": "sos", "sos": {{...}}}}`, the same record as `POST /api/responders/{{responder_id}}/sos` returns), each time its `status` changes: the app shows at once that the control room has acknowledged or resolved it.
 
 Nothing else: no other cases, no responders, stats, alerts, hospital beds or configuration. The offer arrives as a `case` message with `status` `BIKE_ASSIGNED`:
 
@@ -703,6 +716,10 @@ same locations as section 0. The endpoints it may call are exactly the rider app
 | `GET /api/responders` | Its own record only |
 | `GET /api/hospitals` | Destination hospital, beds and specialties (read only) |
 | `GET /api/announcements` | The admin's current announcements for the ambulance app |
+| `GET /api/responders/{{responder_id}}/assignments` | Its mission history, newest first (no patient data) |
+| `POST /api/responders/{{responder_id}}/sos` | The crew is in danger: alerts the control room with the position |
+| `GET /api/responders/{{responder_id}}/sos` | Its SOS history and whether each was acknowledged |
+| `POST /api/responders/{{responder_id}}/sos/{{sos_id}}/cancel` | The crew is safe after all |
 | `GET /api/cases` | The case it is on |
 | `GET /api/cases/{{case_id}}` | The full case (patient, vitals, assessment, destination hospital) |
 | `GET /api/cases/{{case_id}}/photos/{{photo_id}}` | A photo the caller added from the app |

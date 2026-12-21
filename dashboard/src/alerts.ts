@@ -13,6 +13,7 @@ export const ALERT_LABEL: Record<string, string> = {
   HOSPITAL_NO_RESPONSE: "Hospital has not answered the pre-alert",
   DOCTOR_DECISION_NEEDED: "New case: call the caller and decide",
   DOCTOR_NO_RESPONSE: "Doctor did not respond: dispatch decides",
+  RESPONDER_SOS: "Rider / crew SOS: in danger",
 };
 
 const SEVERITY_RANK = { CRITICAL: 0, WARNING: 1, INFO: 2 } as const;

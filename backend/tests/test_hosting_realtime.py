@@ -292,3 +292,13 @@ def test_booking_and_patient_changes_reach_only_staff_who_may_read_them():
     for kind, permission in (("booking", "bookings.view"), ("patient", "patients.view")):
         topics = {t for t, _ in realtime.plan({"type": kind})}
         assert topics == {f"emt:staff:{r.value}" for r in STAFF if has_permission(r, permission)}
+
+
+def test_a_riders_sos_goes_to_alert_staff_and_to_that_vehicle_only():
+    message = {"type": "sos", "sos": {"id": 1, "responder_id": 7, "status": "ACKNOWLEDGED"}}
+    topics = {t for t, _ in realtime.plan(message)}
+    assert "emt:responder:7" in topics
+    assert not any(t.startswith("emt:responder:") and t != "emt:responder:7" for t in topics)
+    assert not any(t.startswith(("emt:hospital:", "emt:install:")) for t in topics)
+    staff = {t.removeprefix("emt:staff:") for t in topics if t.startswith("emt:staff:")}
+    assert staff == {r.value for r in STAFF if has_permission(r, "alerts.view")}

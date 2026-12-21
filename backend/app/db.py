@@ -331,6 +331,24 @@ CREATE TABLE IF NOT EXISTS responder_assignments (
 );
 CREATE INDEX IF NOT EXISTS ix_assign_responder ON responder_assignments(responder_id, started_at);
 CREATE INDEX IF NOT EXISTS ix_assign_case ON responder_assignments(case_id);
+-- A rider or crew in danger pressed SOS in their app. Open until dispatch resolves it or the crew cancels it.
+-- lat/lng: the phone's position, or the vehicle's last known one when the phone had none (accuracy_m NULL).
+CREATE TABLE IF NOT EXISTS responder_sos (
+    id INTEGER PRIMARY KEY,
+    responder_id INTEGER NOT NULL REFERENCES responders(id),
+    raised_by TEXT NOT NULL,
+    case_id INTEGER REFERENCES cases(id),
+    lat REAL NOT NULL,
+    lng REAL NOT NULL,
+    accuracy_m REAL,
+    note TEXT,
+    created_at TEXT NOT NULL,
+    alert_id INTEGER REFERENCES alerts(id),
+    resolved_at TEXT,
+    resolved_by TEXT,
+    resolution TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_responder_sos ON responder_sos(responder_id, id);
 -- A responder is on one case at a time, whatever the application does.
 CREATE UNIQUE INDEX IF NOT EXISTS ux_assign_open ON responder_assignments(responder_id) WHERE ended_at IS NULL;
 -- Spells when an area had fewer available bikes than the minimum, recorded by the escalation pass (so at its interval),
@@ -757,7 +775,7 @@ def lock_conn():
 
 # Bump when SCHEMA / AUTH_SCHEMA / migrate() change. A PostgreSQL database that already carries this version skips the DDL at
 # start-up (a serverless function cold-starts often, and 60 CREATE statements per start is wasted work and a race).
-SCHEMA_VERSION = "11"  # 11: bookings.cancel_reason, cancelled_by; 10: app_disconnects, app_connection_log; 9: cases.deleted_at (admin delete); 8: role_permission_overrides; 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case; 6: user_profiles, rented vehicles; 7: announcements
+SCHEMA_VERSION = "12"  # 12: responder_sos (a rider in danger); 11: bookings.cancel_reason, cancelled_by; 10: app_disconnects, app_connection_log; 9: cases.deleted_at (admin delete); 8: role_permission_overrides; 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case; 6: user_profiles, rented vehicles; 7: announcements
 _PG_LOCK = 7_243_001  # advisory-lock key that serialises schema creation between instances starting at the same time
 
 
@@ -826,7 +844,7 @@ _RESET_TABLES = (
     "booking_events", "bookings", "customer_items", "customer_consent", "customer_consent_log", "customer_records",
     "record_access_log", "patient_access_log", "customer_notifications", "customer_patient_photos", "file_deletions",
     "case_patient_photos", "case_photos", "customer_devices", "customer_accounts", "service_prices",
-    "install_sos", "app_installs", "app_config", "case_duplicate_links", "hospital_prealerts", "responder_assignments",
+    "responder_sos", "install_sos", "app_installs", "app_config", "case_duplicate_links", "hospital_prealerts", "responder_assignments",
     "coverage_gaps", "chat_reads", "case_messages", "case_vitals", "case_guidance", "case_body_marks", "treatment_updates", "alerts",
     "case_tried_responders", "case_events", "user_profiles", "app_disconnects", "app_connection_log", "announcements", "role_permission_overrides", "users", "responders", "cases", "doctors", "hospital_specialties", "hospitals",
     "specialties", "ambulance_partners", "wards", "areas", "divisions", "sla_rules", "priority_rules", "settings",
@@ -881,7 +899,7 @@ def reset_db() -> None:
     c.executescript(
         "DROP TABLE IF EXISTS file_deletions; DROP TABLE IF EXISTS patient_access_log; DROP TABLE IF EXISTS customer_items; DROP TABLE IF EXISTS customer_consent; DROP TABLE IF EXISTS customer_consent_log; DROP TABLE IF EXISTS customer_records; DROP TABLE IF EXISTS record_access_log; DROP TABLE IF EXISTS booking_events; DROP TABLE IF EXISTS bookings; DROP TABLE IF EXISTS customer_notifications; DROP TABLE IF EXISTS customer_devices; DROP TABLE IF EXISTS case_photos; DROP TABLE IF EXISTS case_patient_photos; DROP TABLE IF EXISTS customer_patient_photos; DROP TABLE IF EXISTS customer_accounts;"
         "DROP TABLE IF EXISTS service_prices;"
-        "DROP TABLE IF EXISTS install_sos; DROP TABLE IF EXISTS app_installs; DROP TABLE IF EXISTS app_config; DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS responder_assignments; DROP TABLE IF EXISTS coverage_gaps; DROP TABLE IF EXISTS chat_reads; DROP TABLE IF EXISTS case_messages; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS case_body_marks; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS user_profiles; DROP TABLE IF EXISTS app_disconnects; DROP TABLE IF EXISTS app_connection_log; DROP TABLE IF EXISTS announcements; DROP TABLE IF EXISTS role_permission_overrides; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
+        "DROP TABLE IF EXISTS responder_sos; DROP TABLE IF EXISTS install_sos; DROP TABLE IF EXISTS app_installs; DROP TABLE IF EXISTS app_config; DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS responder_assignments; DROP TABLE IF EXISTS coverage_gaps; DROP TABLE IF EXISTS chat_reads; DROP TABLE IF EXISTS case_messages; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS case_body_marks; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS user_profiles; DROP TABLE IF EXISTS app_disconnects; DROP TABLE IF EXISTS app_connection_log; DROP TABLE IF EXISTS announcements; DROP TABLE IF EXISTS role_permission_overrides; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
         "DROP TABLE IF EXISTS cases; DROP TABLE IF EXISTS doctors; DROP TABLE IF EXISTS hospital_specialties;"
         "DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS specialties; DROP TABLE IF EXISTS ambulance_partners;"
         "DROP TABLE IF EXISTS wards; DROP TABLE IF EXISTS areas; DROP TABLE IF EXISTS divisions;"
@@ -1046,6 +1064,7 @@ ALERT_DEFAULTS = {
     "SOS_RATE_EXCEEDED": ["DISPATCH"],  # one app install sent more SOS in an hour than the rule allows (placeholder)
     "DOCTOR_DECISION_NEEDED": ["DOCTOR"],  # a new case is waiting for the doctor's call and decision
     "DOCTOR_NO_RESPONSE": ["DISPATCH"],    # no decision in time: the case is now dispatch's to decide
+    "RESPONDER_SOS": ["DISPATCH", "OPERATIONS"],  # a rider or crew pressed SOS in their app: they are in danger
 }
 # Escalation placeholders: an alert nobody acknowledges within this many minutes is also sent to these roles.
 ESCALATE_AFTER_MIN = 2

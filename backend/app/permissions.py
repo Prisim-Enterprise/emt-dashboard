@@ -39,7 +39,10 @@ ALL = "*"  # ADMIN holds every permission
 #   cases.transition.own_hospital   ...only HANDED_OVER, only for cases going to the device's hospital
 #   ops.view              GET /areas, /responders (all), /stats
 #   hospitals.view        GET /hospitals
-#   responders.view_self  GET /responders returns just the device's own record
+#   responders.view_self  GET /responders returns just the device's own record; GET /responders/{id}/assignments (its own
+#                         mission history; staff with ops.view read any vehicle's)
+#   sos.raise             POST /responders/{id}/sos (and GET, and .../sos/{sos_id}/cancel): a responder device for its own vehicle
+#                         only. Staff resolve an SOS with alerts.ack (POST /sos/{id}/resolve) and list them with alerts.view (GET /sos).
 #   responders.manage     POST /responders/{id}/status for any responder
 #   responders.self       POST /responders/{id}/location and /status for the device's own responder only
 #   master.view           GET divisions, wards, specialties, doctors, partners, rules, alert settings, and
@@ -111,6 +114,7 @@ PERMISSIONS: dict[Role, frozenset[str]] = {
     Role.RESPONDER: frozenset({
         "cases.view_scoped", "cases.transition.assigned", "hospitals.view",
         "responders.view_self", "responders.self", "cases.clinical", "patient.edit", "vitals.record", "chat.scoped", "announcements.read",
+        "sos.raise",
     }),
     Role.HOSPITAL: frozenset({
         "cases.view_scoped", "cases.transition.own_hospital", "prealerts.respond", "hospitals.update_beds", "treatment.update", "chat.scoped",
