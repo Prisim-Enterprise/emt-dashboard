@@ -5,6 +5,7 @@ Docs: http://127.0.0.1:8000/docs   (use "Authorize" with the token from POST /ap
 """
 
 import asyncio
+import threading
 import hmac
 import logging
 import sqlite3
@@ -34,7 +35,8 @@ from .customer_api import router as customer_router
 from .customer_api import customer_chores, feedback_loop, file_delete_loop, send_new_notifications
 from .auth import User, current_user, current_user_any, require
 from .config import CORS_ORIGINS
-from .db import init_db, reset_db
+from .db import init_db, is_postgres, reset_db
+from . import pg
 from .pg import DeadlineExceeded, OutcomeUnknown, end_deadline, start_deadline, start_usage
 from .body import Finding, Region
 from .emergency import EMERGENCY_LABEL, EmergencyType
@@ -79,12 +81,51 @@ async def _unexpected_errors(request: Request, call_next):
         return await call_next(request)
     except Exception as e:  # noqa: BLE001  (the last line of defence)
         # The kind of error and the route template only: no ids, bodies, tokens or patient data reach the log.
-        log.exception("unexpected error kind=%s method=%s route=%s", type(e).__name__, request.method,
-                      getattr(request.scope.get("route"), "path", "unmatched"))
-        return JSONResponse(status_code=500, content={"detail": f"The server hit an unexpected error ({type(e).__name__}). Please try again."})
+        code = pg._sqlstate(e)  # a database error's five-character class code ("" for anything else); never its text
+        kind = type(e).__name__ + (f" {code}" if code else "")
+        log.exception("unexpected error kind=%s method=%s route=%s thread=%s", kind, request.method,
+                      getattr(request.scope.get("route"), "path", "unmatched"), threading.current_thread().name)
+        return JSONResponse(status_code=500, content={"detail": f"The server hit an unexpected error ({kind}). Please try again."})
+
+
+_request_turn = threading.Lock()
+REQUEST_TURN_WAIT_SEC = 20
+
+
+class OneRequestAtATime:
+    """Hosted only: one request at a time in this process.
+
+    The database layer keeps ONE connection and ONE transaction depth per process (db.conn, services._tx), which is only
+    right while requests do not overlap. A serverless host may hand the same process several requests at once, on other
+    threads: their statements then interleave on the one connection, and a read can fail or come back empty (seen as
+    database errors on pages that load several lists at once, and as sudden sign-outs). So each request waits for its turn.
+    The wait is polled, which is right whether the host runs requests on threads or as tasks on one loop. The turn covers
+    the whole request, background tasks included. The health check and CORS preflights touch no data and do not wait."""
+
+    def __init__(self, app, enabled=None):
+        self.app = app
+        self.enabled = is_postgres if enabled is None else enabled
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] == "OPTIONS" or scope["path"] == "/api/health" or not self.enabled():
+            return await self.app(scope, receive, send)
+        began = time.monotonic()
+        while not _request_turn.acquire(blocking=False):
+            if time.monotonic() - began > REQUEST_TURN_WAIT_SEC:
+                log.warning("request failed status=503 reason=waiting_for_turn method=%s waited_ms=%d", scope["method"], (time.monotonic() - began) * 1000)
+                return await JSONResponse(status_code=503, content={"detail": "The server is busy. Please try again."}, headers={"Retry-After": "2"})(scope, receive, send)
+            await asyncio.sleep(0.005)
+        waited = time.monotonic() - began
+        if waited > 0.05:  # evidence that requests do overlap here, and for how long they queue
+            log.info("request waited for its turn method=%s waited_ms=%d thread=%s", scope["method"], waited * 1000, threading.current_thread().name)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _request_turn.release()
 
 
 app.add_middleware(BaseHTTPMiddleware, dispatch=_unexpected_errors)  # added first, so it sits inside CORS
+app.add_middleware(OneRequestAtATime)  # outside the error catcher, inside CORS (a "busy" answer still carries the CORS headers)
 app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["*"], allow_headers=["*"], expose_headers=["X-Must-Change-Password"])
 
 
