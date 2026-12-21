@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { http } from "../api";
 import { href } from "../router";
 import { SERVICE, slotText, type Booking } from "./BookingsView";
@@ -6,6 +6,7 @@ import { SERVICE, slotText, type Booking } from "./BookingsView";
 /** How long before a booking starts the team is reminded, in minutes (placeholders until operations confirms them). */
 const LEADS = [15, 60];
 const STORE = "emt.bookingReminders";
+const ACK = "emt.bookingsAcknowledged";
 
 interface Pop { key: string; title: string; booking: Booking }
 
@@ -18,33 +19,48 @@ function remember(keys: string[]): void {
   try { sessionStorage.setItem(STORE, JSON.stringify(all)); } catch { /* storage full or blocked: the reminder may show again */ }
 }
 
+// Bookings whose "New booking" pop-up someone on this computer has already answered (ids only, no patient data). Kept after the
+// tab closes, so a booking that came in while the dashboard was closed still pops up the next time it is opened.
+function acknowledged(): Set<string> {
+  try { return new Set(JSON.parse(localStorage.getItem(ACK) ?? "[]") as string[]); } catch { return new Set(); }
+}
+function acknowledge(ids: string[]): void {
+  const all = [...acknowledged(), ...ids].slice(-500);
+  try { localStorage.setItem(ACK, JSON.stringify(all)); } catch { /* storage full or blocked: the pop-up may show again */ }
+}
+
 /**
  * Pop-up messages about customer bookings, on every screen, for staff who may see bookings:
- * one when a new booking comes in, and one 60 and 15 minutes before a booking starts. Each stays until dismissed.
- * The list comes from the server once and again whenever a booking changes (the live "booking" message); nothing is polled.
+ * one for every upcoming booking nobody here has answered yet (also one made while the dashboard was closed), and one 60 and
+ * 15 minutes before a booking starts. Each stays until dismissed. The list comes from the server when the dashboard opens,
+ * whenever a booking changes (the live "booking" message), when the live feed reconnects and when the tab is looked at again.
  */
 export function BookingReminders({ refresh, now }: { refresh: number; now: number }) {
   const [list, setList] = useState<Booking[]>([]);
   const [pops, setPops] = useState<Pop[]>([]);
-  const known = useRef<Set<string> | null>(null);
+  const [looked, setLooked] = useState(0);
+
+  useEffect(() => {  // a tab that was in the background or asleep reads the list again when it is looked at
+    const onShow = () => { if (document.visibilityState === "visible") setLooked((n) => n + 1); };
+    document.addEventListener("visibilitychange", onShow);
+    return () => document.removeEventListener("visibilitychange", onShow);
+  }, []);
 
   useEffect(() => {
     let live = true;
     http.get<Booking[]>("/bookings?scope=upcoming")
       .then((l) => {
         if (!live) return;
-        if (known.current) {
-          const fresh = l.filter((b) => !known.current!.has(b.id));
-          if (fresh.length) setPops((p) => [...p, ...fresh.map((b) => ({ key: `new:${b.id}`, title: "New booking", booking: b }))]);
-        }
-        known.current = new Set([...(known.current ?? []), ...l.map((b) => b.id)]);
+        const done = acknowledged();
+        const fresh = l.filter((b) => !done.has(b.id));
+        if (fresh.length) setPops((p) => [...p, ...fresh.filter((b) => !p.some((x) => x.key === `new:${b.id}`)).map((b) => ({ key: `new:${b.id}`, title: "New booking", booking: b }))]);
         setList(l);
         // A booking that was cancelled or moved no longer needs its pop-up.
         setPops((p) => p.filter((x) => l.some((b) => b.id === x.booking.id && b.slot.start === x.booking.slot.start)));
       })
       .catch(() => undefined);
     return () => { live = false; };
-  }, [refresh]);
+  }, [refresh, looked]);
 
   const tick = Math.floor(now / 15000);
   useEffect(() => {
@@ -70,7 +86,14 @@ export function BookingReminders({ refresh, now }: { refresh: number; now: numbe
   }, [tick, list]);
 
   if (!pops.length) return null;
-  const dismiss = (key: string) => setPops((p) => p.filter((x) => x.key !== key));
+  const dismiss = (key: string) => {
+    if (key.startsWith("new:")) acknowledge([key.slice(4)]);
+    setPops((p) => p.filter((x) => x.key !== key));
+  };
+  const dismissAll = () => {
+    acknowledge(pops.filter((x) => x.key.startsWith("new:")).map((x) => x.key.slice(4)));
+    setPops([]);
+  };
   return (
     <div className="booking-pops" role="alertdialog" aria-label="Booking reminders">
       {pops.slice(-4).map(({ key, title, booking: b }) => (
@@ -86,7 +109,12 @@ export function BookingReminders({ refresh, now }: { refresh: number; now: numbe
           </div>
         </div>
       ))}
-      {pops.length > 4 && <div className="small muted">{pops.length - 4} more waiting</div>}
+      {pops.length > 1 && (
+        <div className="booking-pop-more">
+          <span className="small muted">{pops.length > 4 ? `${pops.length - 4} more waiting` : ""}</span>
+          <button onClick={dismissAll}>OK to all ({pops.length})</button>
+        </div>
+      )}
     </div>
   );
 }
