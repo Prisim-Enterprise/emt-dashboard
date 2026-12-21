@@ -237,9 +237,16 @@ export function useRemote<T>(path: string | null, refresh: unknown = 0) {
   useEffect(() => {
     if (!path) return;
     let live = true;
-    http.get<T>(path)
+    // The server not answering at all (a cold start, a dropped connection) is tried once more before it is shown.
+    const load = (again: boolean) => http.get<T>(path)
       .then((d) => { if (live) { setData(d); setError(null); } })
-      .catch((e: Error) => { if (live) setError(e.message); });
+      .catch((e: Error) => {
+        if (!live) return;
+        const unreachable = e instanceof TypeError;
+        if (unreachable && again) window.setTimeout(() => live && load(false), 2000);
+        else setError(unreachable ? "Could not reach the server. Check the connection and press Refresh or reload the page." : e.message);
+      });
+    load(true);
     return () => { live = false; };
   }, [path, refresh, tick]);
   return { data, error, reload: useCallback(() => setTick((t) => t + 1), []) };
