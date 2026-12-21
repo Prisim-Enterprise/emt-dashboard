@@ -15,6 +15,7 @@ from typing import Literal
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
@@ -69,6 +70,21 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="EMT Central Dashboard API", version="0.2.0", lifespan=lifespan)
+
+
+async def _unexpected_errors(request: Request, call_next):
+    """An error nothing else handles becomes a JSON 500 here, inside the CORS layer. Left to the framework it is answered
+    outside that layer, without the cross-origin headers, and the dashboard can only show "Failed to fetch"."""
+    try:
+        return await call_next(request)
+    except Exception as e:  # noqa: BLE001  (the last line of defence)
+        # The kind of error and the route template only: no ids, bodies, tokens or patient data reach the log.
+        log.exception("unexpected error kind=%s method=%s route=%s", type(e).__name__, request.method,
+                      getattr(request.scope.get("route"), "path", "unmatched"))
+        return JSONResponse(status_code=500, content={"detail": f"The server hit an unexpected error ({type(e).__name__}). Please try again."})
+
+
+app.add_middleware(BaseHTTPMiddleware, dispatch=_unexpected_errors)  # added first, so it sits inside CORS
 app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_methods=["*"], allow_headers=["*"], expose_headers=["X-Must-Change-Password"])
 
 

@@ -474,6 +474,26 @@ class RolePermissionIn(BaseModel):
     granted: bool
 
 
+# ---------------------------------------------------------------- demo data
+
+class RemoveDemoIn(BaseModel):
+    confirm: str = Field(max_length=20)
+
+
+@router.get("/api/admin/demo-data")
+async def get_demo_data(_: User = Depends(require("demo.remove"))):
+    """How much demo data is still in the database (counts only)."""
+    return master.demo_data()
+
+
+@router.post("/api/admin/demo-data/remove")
+async def remove_demo_data(body: RemoveDemoIn, user: User = Depends(require("demo.remove"))):
+    """Delete the demo hospitals, vehicles and partner and every request so far. Admin only; cannot be undone."""
+    out = master.remove_demo_data(body.confirm, user.actor)
+    await hub.broadcast({"type": "reset"})  # every open dashboard loads its lists again
+    return out
+
+
 roles_manage = require("roles.manage")
 
 

@@ -105,8 +105,8 @@ def test_if_the_event_cannot_be_written_no_case_is_created(monkeypatch):
 
     c = fresh_client()
     monkeypatch.setattr(services, "_event", failing)
-    with pytest.raises(sqlite3.OperationalError):
-        c.post("/api/cases", json={**SOS, "emergency_type": "CHEST_PAIN"}, headers=H(c, "asha"))
+    r = c.post("/api/cases", json={**SOS, "emergency_type": "CHEST_PAIN"}, headers=H(c, "asha"))
+    assert r.status_code == 500 and "disk full" not in r.text  # an unexpected error is a plain 500, without its detail
     monkeypatch.setattr(services, "_event", real)
     assert conn().execute("SELECT COUNT(*) FROM cases").fetchone()[0] == 0          # rolled back: no case without its event
 

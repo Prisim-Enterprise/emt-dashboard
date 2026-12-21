@@ -182,6 +182,7 @@ ROWS = [
     Row("GET /admin/requests/deleted", "NEW", "GET", lambda x: "/api/admin/requests/deleted", None, {R.ADMIN}),
     Row("POST /cases/{id}/delete", "CLOSED", "POST", lambda x: f"/api/cases/{x['case']}/delete", {"reason": "Demo test request"}, {R.ADMIN}),
     Row("GET /admin/role-permissions", "NEW", "GET", lambda x: "/api/admin/role-permissions", None, {R.ADMIN}),
+    Row("GET /admin/demo-data", "NEW", "GET", lambda x: "/api/admin/demo-data", None, {R.ADMIN}),
     Row("PUT /admin/role-permissions/{role}", "NEW", "PUT", lambda x: "/api/admin/role-permissions/AUDITOR", {"permission": "bookings.view", "granted": True}, {R.ADMIN}),
     Row("POST /admin/role-permissions/{role}/reset", "NEW", "POST", lambda x: "/api/admin/role-permissions/AUDITOR/reset", None, {R.ADMIN}),
     Row("GET /admin/announcements", "NEW", "GET", lambda x: "/api/admin/announcements", None, {R.ADMIN}),

@@ -845,6 +845,92 @@ def delete_request(case_id: int, reason: str, actor: str) -> dict:
     return {"id": case_id, "code": row["code"], "deleted_at": at, "deleted_by": actor, "delete_reason": reason}
 
 
+# ---------------------------------------------------------------- removing the demo data a new database starts with
+
+# What the first start-up put in: hospitals and the partner are named "(demo)", vehicles carry a "Demo crew" or a
+# KA-00-DEMO registration. A record an admin has since renamed or re-crewed no longer matches and is kept.
+_DEMO_NAME = "name LIKE '%(demo)'"
+_DEMO_VEHICLE = "(crew_name LIKE 'Demo crew %' OR registration_no LIKE 'KA-00-DEMO-%')"
+DEMO_CONFIRM = "REMOVE"
+DEMO_REASON = "Demo data removed"
+
+
+def _demo_count(sql: str) -> int:
+    return _one(f"SELECT COUNT(*) AS n FROM {sql}")["n"]
+
+
+def _open_requests() -> list[dict]:
+    from .state_machine import TERMINAL
+    marks = ",".join("?" * len(TERMINAL))
+    return _all(f"SELECT id, code, status FROM cases WHERE deleted_at IS NULL AND status NOT IN ({marks}) ORDER BY id",
+                tuple(t.value for t in TERMINAL))
+
+
+def _cancellable(status: str) -> bool:
+    from .state_machine import TRANSITIONS, Status
+    return Status.CANCELLED in TRANSITIONS.get(Status(status), set())
+
+
+def demo_data() -> dict:
+    """What "Remove demo data" would remove right now, as counts. The areas stay: they are real localities and a request
+    cannot be placed without one. `blocking` lists open requests that are past the point where they can be cancelled
+    (a responder is with the patient): they have to be closed by hand first."""
+    open_now = _open_requests()
+    return {
+        "hospitals": _demo_count(f"hospitals WHERE {_DEMO_NAME}"),
+        "vehicles": _demo_count(f"responders WHERE {_DEMO_VEHICLE}"),
+        "partners": _demo_count(f"ambulance_partners WHERE {_DEMO_NAME}"),
+        "logins": _demo_count(f"users WHERE responder_id IN (SELECT id FROM responders WHERE {_DEMO_VEHICLE}) "
+                              f"OR hospital_id IN (SELECT id FROM hospitals WHERE {_DEMO_NAME})"),
+        "requests": _demo_count("cases WHERE deleted_at IS NULL"),
+        "open_requests": len(open_now),
+        "blocking": [r["code"] for r in open_now if not _cancellable(r["status"])],
+    }
+
+
+def remove_demo_data(confirm: str, actor: str) -> dict:
+    """Remove the demo hospitals, vehicles and partner and the logins made for them, and take every request raised so far
+    off every screen (they were test requests and refer to the demo vehicles and hospitals).
+
+    Requests are not erased: open ones are cancelled the normal way, then all are marked deleted exactly as "Delete request"
+    does, so their history and chat stay on record and the admin's list of deleted requests shows them. They are detached
+    from the demo vehicles and hospitals so those can go. Areas, rules, staff accounts, app installs, patient profiles and
+    bookings are not touched. One transaction with its config_audit row."""
+    from .services import transition
+    from .state_machine import Status
+
+    if confirm != DEMO_CONFIRM:
+        raise BadRequest(f"Type {DEMO_CONFIRM} to confirm")
+    with _tx():
+        before = demo_data()
+        if before["blocking"]:
+            raise BadRequest("Close these requests first, a responder is with the patient: " + ", ".join(before["blocking"][:20]))
+        for r in _open_requests():
+            transition(r["id"], Status.CANCELLED, actor, DEMO_REASON)
+        c, at = conn(), now_iso()
+        c.execute("UPDATE cases SET deleted_at = ?, deleted_by = ?, delete_reason = ? WHERE deleted_at IS NULL", (at, actor, DEMO_REASON))
+        c.execute("UPDATE alerts SET resolved_at = COALESCE(resolved_at, ?) WHERE case_id IS NOT NULL", (at,))
+        c.execute("UPDATE responders SET current_case_id = NULL, status = CASE WHEN status = 'BUSY' THEN 'AVAILABLE' ELSE status END "
+                  "WHERE current_case_id IS NOT NULL")
+        # What ties the (now deleted) requests to vehicles and hospitals.
+        for t in ("case_tried_responders", "responder_assignments", "hospital_prealerts", "treatment_updates"):
+            c.execute(f"DELETE FROM {t}")
+        c.execute("UPDATE cases SET bike_id = NULL, ambulance_id = NULL, hospital_id = NULL "
+                  "WHERE bike_id IS NOT NULL OR ambulance_id IS NOT NULL OR hospital_id IS NOT NULL")
+        demo_users = (f"SELECT id FROM users WHERE responder_id IN (SELECT id FROM responders WHERE {_DEMO_VEHICLE}) "
+                      f"OR hospital_id IN (SELECT id FROM hospitals WHERE {_DEMO_NAME})")
+        c.execute(f"DELETE FROM user_profiles WHERE user_id IN ({demo_users})")
+        c.execute(f"DELETE FROM users WHERE id IN ({demo_users})")
+        c.execute(f"DELETE FROM responders WHERE {_DEMO_VEHICLE}")
+        c.execute(f"DELETE FROM ambulance_partners WHERE {_DEMO_NAME} AND id NOT IN (SELECT partner_id FROM responders WHERE partner_id IS NOT NULL)")
+        c.execute(f"DELETE FROM hospital_specialties WHERE hospital_id IN (SELECT id FROM hospitals WHERE {_DEMO_NAME})")
+        c.execute(f"DELETE FROM doctors WHERE hospital_id IN (SELECT id FROM hospitals WHERE {_DEMO_NAME})")
+        c.execute(f"DELETE FROM hospitals WHERE {_DEMO_NAME}")
+        left = demo_data()
+        audit(actor, "demo_data", None, "remove", before, left)
+    return {"removed": before, "left": left}
+
+
 # ---------------------------------------------------------------- what each staff role may do
 
 def role_permissions() -> dict:

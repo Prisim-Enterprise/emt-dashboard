@@ -87,6 +87,7 @@ ALL = "*"  # ADMIN holds every permission
 #   cases.delete          GET /admin/requests, /admin/requests/deleted, POST /cases/{id}/delete: an admin removes a finished
 #                         request with a reason (admin only, never grantable)
 #   roles.manage          GET/PUT /admin/role-permissions: what each staff role may do (admin only, never grantable)
+#   demo.remove           GET /admin/demo-data, POST /admin/demo-data/remove: delete the demo data and test requests (admin only, never grantable)
 #   dev.reset             POST /dev/reset (also needs EMT_ENV=dev)
 PERMISSIONS: dict[Role, frozenset[str]] = {
     Role.ADMIN: frozenset({ALL}),
