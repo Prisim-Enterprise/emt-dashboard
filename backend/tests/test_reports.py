@@ -296,6 +296,7 @@ def test_outcomes_and_feedback_are_counted_and_low_ratings_link_to_the_case():
 
 def test_resource_use_busy_time_share_declines_timeouts_and_coverage_gaps():
     c = fresh_client()
+    assert c.put("/api/admin/rules/dispatch", json={"auto_reassign": False}, headers=H(c, "admin")).status_code == 200  # the dispatcher reassigns by hand here
     s = Script(c)
     r1 = s.call(T0 + minutes(3), "POST", "/api/cases", json=SOS)["id"]
     s.call(T0 + minutes(3), "POST", f"/api/cases/{r1}/triage", json={"priority": "NORMAL"})

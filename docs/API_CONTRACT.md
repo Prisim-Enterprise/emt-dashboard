@@ -915,7 +915,7 @@ Swap a still-valid token for a fresh one, for example every few hours or at the 
 ### 2.2 Order of calls through a case
 
 1. **Start of shift:** sign in, `GET /api/me` (note `responder_id`), open the live feed (2.5), `POST /api/responders/{responder_id}/status` `{"status": "AVAILABLE"}`, start sending locations.
-2. **Offered a case:** the live feed delivers a `case` message with `status` `BIKE_ASSIGNED` and `bike_id` equal to your `responder_id` (or poll `GET /api/cases`). You have the accept timeout (60 s by default, an admin setting) to answer; after that the dispatcher system takes the case back.
+2. **Offered a case:** the live feed delivers a `case` message with `status` `BIKE_ASSIGNED` and `bike_id` equal to your `responder_id` (or poll `GET /api/cases`). You have the accept timeout (60 s by default, an admin setting) to answer; after that the dispatcher system takes the case back. If you decline (move it to `TRIAGED`), the answer shows the case as `TRIAGED` with no bike: it has left you, and the system offers it to the next nearest bike.
 3. **Accept or decline:** accept with `POST /api/cases/{id}/transition` `{"to": "BIKE_EN_ROUTE"}`; decline with `{"to": "TRIAGED"}` and a `note`. A declined case goes back to dispatch and is offered to the next bike; you are not offered it again.
 4. **On scene:** `{"to": "BIKE_ON_SCENE"}`.
 5. **Assessment:** `POST .../vitals` (repeat as often as readings change), `POST .../patient`, `POST .../clinical` (assessment note and the specialty the patient needs), and `POST .../chat` to talk to dispatch, the doctor and the hospital.

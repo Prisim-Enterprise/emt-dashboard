@@ -365,8 +365,44 @@ def _tried(c, case_id):
     return {x["id"]: x["tried_reason"] for x in cands if x["already_tried"]}
 
 
+def test_a_bike_that_declines_hands_the_case_to_the_next_nearest_bike():
+    c = admin()
+    first = case_in_state(c, "BIKE_ASSIGNED")
+    cid, bike = first["id"], first["bike_id"]
+    r = c.post(f"/api/cases/{cid}/transition", json={"to": "TRIAGED", "note": "Vehicle fault"}, headers=H(c, first["bike_code"]))
+    assert r.status_code == 200 and r.json()["status"] == "TRIAGED" and r.json()["bike_id"] is None  # its own answer: the case has left it
+    after = case(c, cid)
+    assert after["status"] == "BIKE_ASSIGNED" and after["bike_id"] not in (None, bike)  # offered to someone else at once
+    assert after["events"][-1]["actor"] == "system:escalation" and "declined" in after["events"][-1]["note"]
+    assert _tried(c, cid) == {bike: "DECLINED"}
+    freed = next(x for x in c.get("/api/responders", headers=H(c, "asha")).json() if x["id"] == bike)
+    assert freed["status"] == "AVAILABLE" and freed["current_case_id"] is None
+    assert c.get(f"/api/cases/{cid}", headers=H(c, first["bike_code"])).status_code == 403  # no longer its case
+    second = c.post(f"/api/cases/{cid}/transition", json={"to": "TRIAGED"}, headers=H(c, after["bike_code"]))  # the next one declines too
+    assert second.status_code == 200
+    third = case(c, cid)
+    assert third["status"] == "BIKE_ASSIGNED" and third["bike_id"] not in (bike, after["bike_id"])
+
+
+def test_a_decline_waits_for_the_dispatcher_when_no_other_bike_is_free_or_the_setting_is_off():
+    c = admin()
+    first = case_in_state(c, "BIKE_ASSIGNED")
+    conn().execute("UPDATE responders SET status = 'OFFLINE' WHERE type = 'BIKE' AND id <> ?", (first["bike_id"],))  # direct DB: nobody else is on duty
+    r = c.post(f"/api/cases/{first['id']}/transition", json={"to": "TRIAGED"}, headers=H(c, first["bike_code"]))
+    assert r.status_code == 200
+    left = case(c, first["id"])
+    assert left["status"] == "TRIAGED" and left["bike_id"] is None and left["needs_dispatcher"]
+
+    c = admin()
+    set_dispatch(c, auto_reassign=False)
+    first = case_in_state(c, "BIKE_ASSIGNED")
+    c.post(f"/api/cases/{first['id']}/transition", json={"to": "TRIAGED"}, headers=H(c, first["bike_code"]))
+    assert case(c, first["id"])["status"] == "TRIAGED"
+
+
 def test_a_bike_that_declines_is_recorded_as_declined_and_never_auto_picked_again():
     c = admin()
+    set_dispatch(c, auto_reassign=False)  # the dispatcher assigns by hand in this test
     first = case_in_state(c, "BIKE_ASSIGNED")
     cid, bike = first["id"], first["bike_id"]
     r = c.post(f"/api/cases/{cid}/transition", json={"to": "TRIAGED", "note": "Vehicle fault"}, headers=H(c, first["bike_code"]))
