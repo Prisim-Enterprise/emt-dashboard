@@ -495,9 +495,10 @@ async def create_vehicle_login(responder_id: int, body: VehicleLoginIn | None = 
 
 
 @router.post("/api/admin/users/{user_id}/reset-password")
-async def reset_password(user_id: int, user: User = Depends(users_manage)):
-    """Sets a generated password (shown once). A person must change it at the next sign-in; a vehicle login keeps it."""
-    password = secrets.token_urlsafe(12)
+async def reset_password(user_id: int, body: VehicleLoginIn | None = None, user: User = Depends(users_manage)):
+    """Sets the password the admin chose or, when none is sent, a generated one (shown once). A person must change it
+    at the next sign-in; a vehicle login keeps it."""
+    password = (body.password if body else None) or secrets.token_urlsafe(12)
     pw_hash = await asyncio.to_thread(hash_password, password)
     updated = master.reset_user_password(user_id, pw_hash, user.actor)
     return {"user": updated, "temporary_password": password}

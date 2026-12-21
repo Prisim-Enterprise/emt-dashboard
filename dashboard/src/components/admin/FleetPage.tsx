@@ -3,7 +3,7 @@ import { http } from "../../api";
 import { can } from "../../auth";
 import type { AdminUser, Area, Me, Partner, Responder } from "../../types";
 import { ActiveToggle, Field, FormModal, Modal, StatusPill, Toolbar, Warnings, matches, useRemote, useSubmit } from "./ui";
-import { TempPassword } from "./UsersPage";
+import { ResetPasswordDialog, TempPassword } from "./UsersPage";
 
 type Tab = "vehicles" | "partners";
 
@@ -57,6 +57,7 @@ function Vehicles({ rows, areas, partners, logins, refresh, onChanged, onWarning
   const [secret, setSecret] = useState<{ username: string; password: string } | null>(null);
   const mSub = useSubmit(["password"]);
   const [chosen, setChosen] = useState("");
+  const [resetting, setResetting] = useState<AdminUser | null>(null);
   const tooShort = chosen.length > 0 && chosen.length < 12;
   const makeLogin = async () => {
     if (!making) return;
@@ -106,7 +107,7 @@ function Vehicles({ rows, areas, partners, logins, refresh, onChanged, onWarning
               </td>
               <td className="small">{r.status.toLowerCase()}{r.case_code ? ` · ${r.case_code}` : ""}</td>
               <td><StatusPill active={r.active} /></td>
-              {logins && <td className="small"><AppLogin login={loginOf(r.id)} loading={!users.data} vehicleActive={!!r.active} onCreate={() => setMaking(r)} /></td>}
+              {logins && <td className="small"><AppLogin login={loginOf(r.id)} loading={!users.data} vehicleActive={!!r.active} onCreate={() => setMaking(r)} onReset={setResetting} /></td>}
               <td className="row-actions">
                 <button onClick={() => setEditing(r)}>Edit</button>
                 <ActiveToggle base="/admin/responders" row={r} noun={r.type === "BIKE" ? "bike" : "ambulance"} onDone={onChanged} onWarnings={onWarnings} />
@@ -135,6 +136,7 @@ function Vehicles({ rows, areas, partners, logins, refresh, onChanged, onWarning
           </div>
         </Modal>
       )}
+      {resetting && <ResetPasswordDialog target={resetting} onClose={() => setResetting(null)} onDone={(x) => { setSecret(x); setResetting(null); users.reload(); }} />}
       {secret && <TempPassword username={secret.username} password={secret.password} vehicle onClose={() => setSecret(null)} />}
       {editing && (
         <VehicleForm existing={editing === "new" ? null : editing} areas={areas} partners={partners}
@@ -144,9 +146,9 @@ function Vehicles({ rows, areas, partners, logins, refresh, onChanged, onWarning
   );
 }
 
-function AppLogin({ login, loading, vehicleActive, onCreate }: { login: AdminUser | undefined; loading: boolean; vehicleActive: boolean; onCreate: () => void }) {
+function AppLogin({ login, loading, vehicleActive, onCreate, onReset }: { login: AdminUser | undefined; loading: boolean; vehicleActive: boolean; onCreate: () => void; onReset: (u: AdminUser) => void }) {
   if (loading) return <span className="muted">…</span>;
-  if (login) return login.active ? <span>{login.username}</span> : <span className="warn">{login.username} (blocked)</span>;
+  if (login) return <>{login.active ? <span>{login.username}</span> : <span className="warn">{login.username} (blocked)</span>} <button onClick={() => onReset(login)}>Reset password</button></>;
   if (!vehicleActive) return <span className="muted">None</span>;
   return <button onClick={onCreate}>Create login</button>;
 }

@@ -105,3 +105,18 @@ def test_admin_may_choose_the_password_of_a_vehicle_login():
     assert r.json()["temporary_password"] == chosen and r.json()["user"]["must_change_password"] is False
     assert c.post("/api/auth/login", json={"username": "B-NEW-7", "password": chosen}, headers={"Authorization": ""}).status_code == 200
     assert chosen not in str([dict(x) for x in conn().execute("SELECT * FROM config_audit").fetchall()])  # never in the change log
+
+
+def test_admin_may_choose_the_password_when_resetting_any_account():
+    c = fresh_client("admin")
+    users = {u["username"]: u["id"] for u in c.get("/api/admin/users").json()}
+    chosen = "demo-reset-password-1"
+    assert c.post(f"/api/admin/users/{users['B-JAY-1']}/reset-password", json={"password": "short"}).status_code == 422
+    bike = c.post(f"/api/admin/users/{users['B-JAY-1']}/reset-password", json={"password": chosen}).json()
+    assert bike["temporary_password"] == chosen and bike["user"]["must_change_password"] is False
+    assert c.post("/api/auth/login", json={"username": "B-JAY-1", "password": chosen}, headers={"Authorization": ""}).status_code == 200
+    person = c.post(f"/api/admin/users/{users['asha']}/reset-password", json={"password": chosen}).json()
+    assert person["temporary_password"] == chosen and person["user"]["must_change_password"] is True
+    signed = c.post("/api/auth/login", json={"username": "asha", "password": chosen}, headers={"Authorization": ""})
+    assert signed.status_code == 200 and signed.json()["must_change_password"] is True
+    assert chosen not in str([dict(x) for x in conn().execute("SELECT * FROM config_audit").fetchall()])  # never in the change log
