@@ -247,7 +247,24 @@ def _locked(user: dict, ip: str | None) -> HTTPException:
     )
 
 
+def _address_throttled(username: str, ip: str | None) -> HTTPException | None:
+    """Too many failed sign-ins from one address: refuse before any password is checked, so one address can neither guess
+    across many accounts nor keep locking them. Counted in the shared log; a refused attempt is not counted."""
+    now = datetime.now(timezone.utc)
+    window = timedelta(minutes=config.LOGIN_WINDOW_MIN)
+    recent = svc.recent_failed_logins(ip, (now - window).isoformat(timespec="milliseconds"))
+    if len(recent) < config.LOGIN_FAILS_PER_IP:
+        return None
+    svc.record_auth_event(username, None, False, "LOGIN_THROTTLED", ip)
+    blocking = datetime.fromisoformat(recent[len(recent) - config.LOGIN_FAILS_PER_IP].replace("Z", "+00:00"))
+    wait = max(1, int((blocking + window - now).total_seconds()) + 1)
+    return HTTPException(429, "Too many failed sign-ins from this network. Try again in a few minutes.", headers={"Retry-After": str(wait)})
+
+
 async def login(username: str, password: str, ip: str | None) -> dict:
+    throttled = _address_throttled(username, ip)
+    if throttled:
+        raise throttled
     user = svc.find_user(username)
     if user and svc.lock_seconds_left(user):
         svc.record_auth_event(username, user["id"], False, "LOCKED", ip)

@@ -752,7 +752,7 @@ must change that password (`POST /api/me/password`); until then every other call
 
 #### `POST /api/auth/login`
 
-Sign in. The token lasts 12 hours. After 5 wrong passwords in a row the account is locked for 5 minutes (`429` with `Retry-After`). A deactivated account gets the same `401` as a wrong password.
+Sign in. The token lasts 12 hours. After 5 wrong passwords in a row the account is locked for 5 minutes (`429` with `Retry-After`). After 30 failed sign-ins from one address within 10 minutes that address waits (`429` with `Retry-After`). A deactivated account gets the same `401` as a wrong password.
 
 **Request**
 ```http

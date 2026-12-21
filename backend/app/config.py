@@ -150,6 +150,8 @@ MAX_SOS_PER_HOUR_PER_INSTALL = 5
 INSTALL_TOKEN_TTL_HOURS = 24 * 180   # a registered install keeps its token about six months; POST /api/auth/refresh renews it
 REGISTRATION_FAILS_PER_IP = 10       # wrong registration keys from one address within the window, then 429
 REGISTRATION_WINDOW_MIN = 10
+LOGIN_FAILS_PER_IP = 30              # failed sign-ins from one address within the window, then 429 (a control room shares one address)
+LOGIN_WINDOW_MIN = 10
 
 # scrypt cost. Stored inside each hash, so raising it later keeps old passwords working.
 # N=2**14, r=8 uses 16 MiB and about 50 ms per hash. Tests lower N to keep database resets fast.
