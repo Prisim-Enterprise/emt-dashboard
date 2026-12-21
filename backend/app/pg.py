@@ -280,14 +280,32 @@ class PgConnection:
         self._in_tx = self._lost_tx = False
 
     def _run(self, sql: str, args) -> tuple[list[Row], int]:
+        """One statement. A statement with parameters that is not already inside a transaction gets one of its own:
+        pg8000 sends such a statement in three steps (parse, describe, bind and execute), and outside a transaction the
+        transaction pooler may give each step a different server connection, which then answers "prepared statement
+        does not exist" (26000). Inside BEGIN ... COMMIT the pooler keeps one server connection for all of it."""
         cur = self._c.cursor()
+        pinned = bool(args) and not self._in_tx
         try:
-            cur.execute(sql, [_param(a) for a in args])
-            rows: list[Row] = []
-            if cur.description:
-                names = tuple(d[0] for d in cur.description)
-                rows = [Row(names, tuple(_number(v) for v in r)) for r in cur.fetchall()]
-            return rows, cur.rowcount
+            if pinned:
+                cur.execute("BEGIN")
+            try:
+                cur.execute(sql, [_param(a) for a in args])
+                rows: list[Row] = []
+                if cur.description:
+                    names = tuple(d[0] for d in cur.description)
+                    rows = [Row(names, tuple(_number(v) for v in r)) for r in cur.fetchall()]
+                rowcount = cur.rowcount
+            except BaseException:
+                if pinned:
+                    try:
+                        cur.execute("ROLLBACK")
+                    except Exception:  # the connection is gone, and the server has rolled back with it
+                        pass
+                raise
+            if pinned:
+                cur.execute("COMMIT")
+            return rows, rowcount
         finally:
             cur.close()
 

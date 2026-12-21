@@ -209,3 +209,45 @@ def test_a_drop_in_the_middle_of_a_request_saves_nothing_and_the_next_request_is
     monkeypatch.setattr(svc, "create_case", original)
     assert len(c.get("/api/cases").json()) == before  # nothing was committed, and nothing was replayed
     assert c.post("/api/cases", json=SOS).status_code == 201
+
+
+# ---------------------------------------------------------------- the transaction pooler and statements with parameters
+
+def test_a_statement_with_parameters_outside_a_transaction_gets_its_own(server):
+    """Otherwise the pooler may give pg8000's three steps to different server connections: SQLSTATE 26000."""
+    c = connection()
+    c.execute("SELECT * FROM users WHERE id = ?", (1,))
+    assert server.log == [(1, "BEGIN"), (1, "SELECT"), (1, "COMMIT")] and not c.in_transaction
+    server.log.clear()
+    c.execute("SELECT 1")  # no parameters: one simple round trip, nothing to keep together
+    assert server.log == [(1, "SELECT")]
+
+
+def test_inside_a_transaction_nothing_is_added(server):
+    c = connection()
+    c.execute("BEGIN")
+    c.execute("UPDATE cases SET priority = ? WHERE id = ?", ("HIGH", 1))
+    c.execute("COMMIT")
+    assert server.log == [(1, "BEGIN"), (1, "UPDATE"), (1, "COMMIT")]
+
+
+def test_a_failed_statement_with_parameters_rolls_its_own_transaction_back(server):
+    c = connection()
+    refused = pg8000.exceptions.DatabaseError({"S": "ERROR", "C": "22P02", "M": "invalid input"})
+
+    real = FakeCursor.execute
+
+    def execute(self, sql, args=()):
+        if sql.startswith("SELECT"):
+            raise refused
+        return real(self, sql, args)
+
+    FakeCursor.execute = execute
+    try:
+        with pytest.raises(pg8000.exceptions.DatabaseError):
+            c.execute("SELECT * FROM users WHERE id = ?", ("x",))
+    finally:
+        FakeCursor.execute = real
+    assert server.log == [(1, "BEGIN"), (1, "ROLLBACK")] and not c.in_transaction
+    c.execute("SELECT * FROM users WHERE id = ?", (1,))  # the connection is clean for the next statement
+    assert server.log[2:] == [(1, "BEGIN"), (1, "SELECT"), (1, "COMMIT")]
