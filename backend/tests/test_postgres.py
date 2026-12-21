@@ -141,3 +141,25 @@ def test_a_reset_restores_seed_times_as_of_now_not_as_of_the_first_reset():
     db.conn().execute(f'UPDATE "{config.PG_SCHEMA}_tpl".hospitals SET beds_updated_at = ?', ("2000-01-01T00:00:00.000+00:00",))
     hospitals = fresh_client().get("/api/hospitals").json()
     assert hospitals and all(h["bed_age_min"] < 5 for h in hospitals)
+
+
+def test_no_query_asks_for_a_negative_number_of_rows(monkeypatch):
+    """SQLite reads LIMIT -1 as "no limit"; PostgreSQL refuses it (2201W). Found on the hosted dashboard, 21 Dec 2026:
+    the open-case list did this, and it runs after every admin change."""
+    from app import services as svc
+    from helpers import SOS, fresh_client
+
+    c = fresh_client()
+    assert c.post("/api/cases", json=SOS).status_code == 201
+    real, seen = svc._all, []
+
+    def recording(sql, args=()):
+        seen.append((sql, tuple(args)))
+        return real(sql, args)
+
+    monkeypatch.setattr(svc, "_all", recording)
+    for scope in ("active", "history", "all"):
+        c.get(f"/api/cases?scope={scope}")
+    assert len(svc.list_cases("active")) == 1 and svc.stats()
+    limited = [(sql, args) for sql, args in seen if sql.rstrip().endswith("LIMIT ?")]
+    assert limited and all(isinstance(args[-1], int) and args[-1] >= 0 for _, args in limited)

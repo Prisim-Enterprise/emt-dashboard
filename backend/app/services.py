@@ -286,7 +286,11 @@ def list_cases(scope: str = "active", limit: int = 200, hospital_id: int | None 
         where.append("c.hospital_id = ?")
         args.append(hospital_id)
     clause = f" WHERE {' AND '.join(where)}" if where else ""
-    rows = _all(_CASE_SELECT + clause + " ORDER BY c.created_at DESC LIMIT ?", (*args, -1 if scope == "active" else limit))
+    # Open cases are never cut off. No "LIMIT -1" for that: SQLite reads it as "no limit", PostgreSQL refuses it (2201W).
+    if scope == "active":
+        rows = _all(_CASE_SELECT + clause + " ORDER BY c.created_at DESC", tuple(args))
+    else:
+        rows = _all(_CASE_SELECT + clause + " ORDER BY c.created_at DESC LIMIT ?", (*args, limit))
     if not rows:
         return []
     ids = [r["id"] for r in rows]
