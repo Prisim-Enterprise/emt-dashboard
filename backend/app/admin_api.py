@@ -479,11 +479,16 @@ async def activate_user(user_id: int, user: User = Depends(users_manage)):
     return master.set_user_active(user_id, True, user.id, user.actor)
 
 
+class VehicleLoginIn(BaseModel):
+    password: str | None = Field(default=None, min_length=config.MIN_PASSWORD_LEN, max_length=256)  # omit to generate one
+
+
 @router.post("/api/admin/responders/{responder_id}/login", status_code=201)
-async def create_vehicle_login(responder_id: int, user: User = Depends(users_manage)):
-    """Creates the app login of a bike or ambulance: username = its code, a generated password shown once in
-    `temporary_password`. The dashboard team hands both to the crew; apps cannot sign up by themselves."""
-    password = secrets.token_urlsafe(12)
+async def create_vehicle_login(responder_id: int, body: VehicleLoginIn | None = None, user: User = Depends(users_manage)):
+    """Creates the app login of a bike or ambulance: username = its code, and the password the admin chose or, when none
+    is sent, a generated one. It is shown once in `temporary_password`. The dashboard team hands both to the crew; apps
+    cannot sign up by themselves."""
+    password = (body.password if body else None) or secrets.token_urlsafe(12)
     pw_hash = await asyncio.to_thread(hash_password, password)
     created = master.create_vehicle_login(responder_id, pw_hash, user.actor)
     return {"user": created, "temporary_password": password}

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { http } from "../../api";
 import { can } from "../../auth";
 import type { AdminUser, Area, Me, Partner, Responder } from "../../types";
-import { ActiveToggle, ConfirmDialog, Field, FormModal, StatusPill, Toolbar, Warnings, matches, useRemote, useSubmit } from "./ui";
+import { ActiveToggle, Field, FormModal, Modal, StatusPill, Toolbar, Warnings, matches, useRemote, useSubmit } from "./ui";
 import { TempPassword } from "./UsersPage";
 
 type Tab = "vehicles" | "partners";
@@ -55,11 +55,13 @@ function Vehicles({ rows, areas, partners, logins, refresh, onChanged, onWarning
   const loginOf = (id: number) => (users.data ?? []).find((u) => u.role === "RESPONDER" && u.responder_id === id);
   const [making, setMaking] = useState<Responder | null>(null);
   const [secret, setSecret] = useState<{ username: string; password: string } | null>(null);
-  const mSub = useSubmit();
+  const mSub = useSubmit(["password"]);
+  const [chosen, setChosen] = useState("");
+  const tooShort = chosen.length > 0 && chosen.length < 12;
   const makeLogin = async () => {
     if (!making) return;
-    const r = await mSub.run(() => http.post<{ user: AdminUser; temporary_password: string }>(`/admin/responders/${making.id}/login`));
-    if (r) { setSecret({ username: r.user.username, password: r.temporary_password }); setMaking(null); users.reload(); }
+    const r = await mSub.run(() => http.post<{ user: AdminUser; temporary_password: string }>(`/admin/responders/${making.id}/login`, chosen ? { password: chosen } : {}));
+    if (r) { setSecret({ username: r.user.username, password: r.temporary_password }); setMaking(null); setChosen(""); users.reload(); }
   };
   const [search, setSearch] = useState("");
   const [inactive, setInactive] = useState(false);
@@ -119,11 +121,19 @@ function Vehicles({ rows, areas, partners, logins, refresh, onChanged, onWarning
         {logins && " Bike and ambulance apps cannot sign up: create each vehicle's login here and give the username and password to its crew. Reset or block a login on the Users page."}
       </p>
       {making && (
-        <ConfirmDialog
-          title="Create app login" confirmLabel="Create login" busy={mSub.busy} error={mSub.error ?? Object.values(mSub.fields)[0] ?? null}
-          onConfirm={makeLogin} onCancel={() => setMaking(null)}
-          message={<>Create the {making.type === "BIKE" ? "bike" : "ambulance"} app login for <b>{making.code}</b>? Its username is <b>{making.code}</b>; you get a password to give the crew. It is shown only once.</>}
-        />
+        <Modal title="Create app login" onClose={() => { setMaking(null); setChosen(""); }}>
+          <div className="form" data-testid="vehicle-login-form">
+            <div>Create the {making.type === "BIKE" ? "bike" : "ambulance"} app login for <b>{making.code}</b>? Its username is <b>{making.code}</b>. Give the username and password to the crew.</div>
+            <Field label="Password" error={mSub.fields.password ?? (tooShort ? "At least 12 characters" : undefined)} hint="Type the password for this login, or leave empty to have one generated. It is shown once after you create the login.">
+              <input type="text" value={chosen} maxLength={256} autoComplete="off" onChange={(e) => setChosen(e.target.value)} />
+            </Field>
+            {mSub.error && <div className="login-msg error" role="alert">{mSub.error}</div>}
+            <div className="actions">
+              <button onClick={() => { setMaking(null); setChosen(""); }}>Cancel</button>
+              <button className="primary" disabled={mSub.busy || tooShort} onClick={makeLogin}>{mSub.busy ? "Working…" : "Create login"}</button>
+            </div>
+          </div>
+        </Modal>
       )}
       {secret && <TempPassword username={secret.username} password={secret.password} vehicle onClose={() => setSecret(null)} />}
       {editing && (

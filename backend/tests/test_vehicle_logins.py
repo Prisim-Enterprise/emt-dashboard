@@ -2,6 +2,7 @@
 
 import json
 
+from app.db import conn
 from helpers import H, fresh_client, responder_ids
 
 
@@ -92,3 +93,15 @@ def test_only_user_admins_can_make_vehicle_logins():
     vid = new_vehicle(c, "B-PERM-1")
     for who in ("asha", "vikram", "dr.rao", "auditor", "B-JAY-1"):
         assert c.post(f"/api/admin/responders/{vid}/login", headers=H(c, who)).status_code == 403
+
+
+def test_admin_may_choose_the_password_of_a_vehicle_login():
+    c = fresh_client("admin")
+    vid = new_vehicle(c, "B-NEW-7")
+    assert c.post(f"/api/admin/responders/{vid}/login", json={"password": "too-short"}).status_code == 422
+    chosen = "demo-chosen-password-1"
+    r = c.post(f"/api/admin/responders/{vid}/login", json={"password": chosen})
+    assert r.status_code == 201, r.text
+    assert r.json()["temporary_password"] == chosen and r.json()["user"]["must_change_password"] is False
+    assert c.post("/api/auth/login", json={"username": "B-NEW-7", "password": chosen}, headers={"Authorization": ""}).status_code == 200
+    assert chosen not in str([dict(x) for x in conn().execute("SELECT * FROM config_audit").fetchall()])  # never in the change log
