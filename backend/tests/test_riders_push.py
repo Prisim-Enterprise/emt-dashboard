@@ -260,6 +260,7 @@ def test_one_push_per_offer_without_case_details(c, firebase):
     assert "SECRET" not in json.dumps(m) and "Jayanagar" not in json.dumps(m)
 
     # Declined, then offered to the same bike again: that is a new offer.
+    assert c.put("/api/admin/rules/dispatch", json={"auto_reassign": False}, headers=H(c, "admin")).status_code == 200  # the dispatcher reassigns by hand here
     c.post(f"/api/cases/{case_id}/transition", json={"to": "TRIAGED"}, headers=H(c, "B-JAY-1"))
     c.post(f"/api/cases/{case_id}/assign-bike", json={"responder_id": responder_ids(c)["B-JAY-1"]})
     settle()

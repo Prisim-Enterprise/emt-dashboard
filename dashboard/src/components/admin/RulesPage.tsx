@@ -168,7 +168,7 @@ function DispatchForm({ value, onSaved }: { value: Rules["dispatch"]; onSaved: (
       </div>
       <label className="toggle inline">
         <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
-        Reassign automatically when a responder does not accept in time (the next nearest one that has not been tried)
+        Reassign automatically when a responder does not accept in time, or a bike declines (the next nearest one that has not been tried)
       </label>
       <FormErrors submit={s} hidden={hidden} />
       <div className="row-actions"><button className="primary" disabled={!dirty || s.busy} onClick={save}>Save</button>{saved && <span className="good small">Saved</span>}</div>

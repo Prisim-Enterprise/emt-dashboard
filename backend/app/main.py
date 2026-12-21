@@ -1038,7 +1038,24 @@ async def transition(
         before = svc.get_case(case_id, include_events=False)
         auth.authorize_transition(user, before, body.to)
         after = svc.transition(case_id, body.to, user.actor, body.note, body.outcome, body.outcome_note)
+        handed_on = _next_bike_after_decline(user, before, after)
+    if handed_on:
+        await push_case_and_released(before, handed_on)  # dashboards, the customer and the next bike see the new offer
+        return after  # the bike that declined gets its own answer: the case has left it
     return await push_case_and_released(before, after)
+
+
+def _next_bike_after_decline(user: User, before: dict, after: dict) -> dict | None:
+    """A bike that declines an offer hands the case to the next nearest bike that has not been tried, exactly as an
+    unanswered offer does (same admin setting, Dispatch rules). None: nothing was reassigned, so the case waits for
+    the dispatcher as before (setting off, or no bike left)."""
+    declined = user.actor.startswith("bike:") and before["status"] == Status.BIKE_ASSIGNED.value and after["status"] == Status.TRIAGED.value
+    if not declined or svc.dispatch_setting("auto_reassign", 1) < 1:
+        return None
+    try:
+        return svc.assign_bike(after["id"], None, escalation.ACTOR, "Automatically reassigned after the bike declined")
+    except (svc.Unavailable, svc.BadRequest):
+        return None
 
 
 # ---------------------------------------------------------------- alerts
