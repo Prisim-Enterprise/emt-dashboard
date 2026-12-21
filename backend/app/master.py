@@ -1081,7 +1081,7 @@ def set_registration_key(key_hash: str, actor: str) -> dict:
 DISCONNECT_REASON_MIN = 5
 _APPS_SELECT = (
     "SELECT u.id, u.username, u.display_name, u.role, u.active, u.last_login_at, u.responder_id, r.code AS vehicle, r.type AS vehicle_type, "
-    "r.crew_name, r.last_seen AS vehicle_seen_at, r.status AS vehicle_status, r.current_case_id, i.created_at AS registered_at, "
+    "r.crew_name, r.contact_phone, r.last_seen AS vehicle_seen_at, r.status AS vehicle_status, r.current_case_id, i.created_at AS registered_at, "
     "i.last_seen_at AS install_seen_at, i.blocked_at, i.blocked_by, d.at AS disconnected_at, d.actor AS disconnected_by, d.reason AS disconnect_reason "
     "FROM users u LEFT JOIN responders r ON r.id = u.responder_id LEFT JOIN app_installs i ON i.user_id = u.id "
     "LEFT JOIN app_disconnects d ON d.user_id = u.id WHERE (u.role = 'USER_APP' OR u.role = 'RESPONDER')"
@@ -1115,7 +1115,63 @@ def connected_apps() -> dict:
     log of disconnects and connects, newest first."""
     rows = _all(_APPS_SELECT + " ORDER BY u.role, u.username")
     log = _all("SELECT id, at, actor, user_id, app, name, action, reason FROM app_connection_log ORDER BY id DESC LIMIT 500")
-    return {"apps": [_app_out(r) for r in rows], "log": log}
+    owners = _install_owners()
+    phones = {r["install_id"]: r["phone"] for r in _all("SELECT install_id, phone FROM customer_accounts")}
+    crew = {r["user_id"]: r["phone"] for r in _all("SELECT user_id, phone FROM user_profiles")}
+    out = []
+    for r in rows:
+        a = _app_out(r)
+        if a["app"] == "USER":
+            a["owner_name"], a["phone"] = owners.get(r["id"]), phones.get(r["id"])
+        else:
+            a["owner_name"], a["phone"] = r["crew_name"] or r["display_name"], crew.get(r["id"]) or r["contact_phone"]
+        out.append(a)
+    return {"apps": out, "log": log}
+
+
+def _install_owners(install_id: int | None = None) -> dict[int, str]:
+    """The name each customer-app install goes by: the family profile marked "self", otherwise the first one saved.
+    Only the name is read from the profile; nothing clinical."""
+    where, args = ("AND install_id = ?", (install_id,)) if install_id is not None else ("", ())
+    best: dict[int, tuple[int, str]] = {}
+    for r in _all(f"SELECT install_id, data FROM customer_items WHERE kind = 'patient' {where} ORDER BY created_at, id", args):
+        p = customer._profile(r["data"])
+        if not p.get("name"):
+            continue
+        rank = 0 if (p.get("relation") or "").lower() == "self" else 1
+        if r["install_id"] not in best or rank < best[r["install_id"]][0]:
+            best[r["install_id"]] = (rank, p["name"])
+    return {k: v[1] for k, v in best.items()}
+
+
+def connected_app_details(user_id: int) -> dict:
+    """Who has this app: for a customer-app install the verified phone number, the account holder's name, the phone it runs on
+    and how much it has been used; for a crew login the person's details and the vehicle. No clinical data."""
+    row = _app_row(user_id)
+    out = _app_out(row)
+    if out["app"] == "USER":
+        account = _one("SELECT phone, created_at, last_login_at FROM customer_accounts WHERE install_id = ?", (user_id,)) or {}
+        install = _one("SELECT sos_count FROM app_installs WHERE user_id = ?", (user_id,)) or {}
+        count = lambda sql: _one(sql, (user_id,))["n"]  # noqa: E731
+        out["user"] = {
+            "owner_name": _install_owners(user_id).get(user_id),
+            "phone": account.get("phone"),
+            "phone_verified_at": account.get("created_at"), "last_phone_sign_in_at": account.get("last_login_at"),
+            "devices": _all("SELECT platform, app_env, updated_at FROM customer_devices WHERE install_id = ? ORDER BY updated_at DESC", (user_id,)),
+            "sos_sent": install.get("sos_count") or 0,
+            "bookings": count("SELECT COUNT(*) AS n FROM bookings WHERE install_id = ?"),
+            "family_profiles": count("SELECT COUNT(*) AS n FROM customer_items WHERE install_id = ? AND kind = 'patient'"),
+            "emergency_contacts": count("SELECT COUNT(*) AS n FROM customer_items WHERE install_id = ? AND kind = 'contact'"),
+            "saved_addresses": count("SELECT COUNT(*) AS n FROM customer_items WHERE install_id = ? AND kind = 'address'"),
+        }
+    else:
+        p = get_user_profile(user_id)
+        out["crew"] = {
+            "display_name": row["display_name"], "crew_name": row["crew_name"],
+            "vehicle": p["vehicle"], "vehicle_phone": row["contact_phone"], "vehicle_status": row["vehicle_status"],
+            "profile": p["profile"],
+        }
+    return out
 
 
 def _connection_logged(actor: str, row: dict, action: str, reason: str | None, before: dict, after: dict) -> None:

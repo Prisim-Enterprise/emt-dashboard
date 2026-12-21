@@ -184,6 +184,7 @@ ROWS = [
     Row("GET /admin/role-permissions", "NEW", "GET", lambda x: "/api/admin/role-permissions", None, {R.ADMIN}),
     Row("GET /admin/demo-data", "NEW", "GET", lambda x: "/api/admin/demo-data", None, {R.ADMIN}),
     Row("GET /admin/connected-apps", "NEW", "GET", lambda x: "/api/admin/connected-apps", None, {R.ADMIN}),
+    Row("GET /admin/connected-apps/{id}", "NEW", "GET", lambda x: f"/api/admin/connected-apps/{x['install']}", None, {R.ADMIN}),
     Row("POST /admin/connected-apps/{id}/disconnect", "NEW", "POST", lambda x: f"/api/admin/connected-apps/{x['install']}/disconnect", {"reason": "matrix test reason"}, {R.ADMIN}),
     Row("PUT /admin/role-permissions/{role}", "NEW", "PUT", lambda x: "/api/admin/role-permissions/AUDITOR", {"permission": "bookings.view", "granted": True}, {R.ADMIN}),
     Row("POST /admin/role-permissions/{role}/reset", "NEW", "POST", lambda x: "/api/admin/role-permissions/AUDITOR/reset", None, {R.ADMIN}),
