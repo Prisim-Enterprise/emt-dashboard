@@ -122,6 +122,36 @@ def test_staff_cancel_of_an_online_payment_starts_the_refund_and_ignores_the_two
         assert c.post(f"/api/bookings/{b['id']}/assign", json={"name": "X"}).status_code == 409
 
 
+def test_staff_see_why_the_customer_cancelled_and_who_cancelled():
+    c = fresh_client()
+    h = install(c)
+    with clock_override(NOW):
+        coded, other, silent, by_staff = (book(c, h, slot_index=i) for i in range(4))
+        assert c.post(f"{P}/bookings/{coded['id']}/cancel", json={"reason": "wrongDetails"}, headers=h).status_code == 200
+        r = c.post(f"{P}/bookings/{other['id']}/cancel", json={"reason": "other", "note": "  Relatives   are visiting "}, headers=h)
+        assert r.status_code == 200 and "cancelReason" not in r.json()  # the customer's own view is unchanged
+        assert c.post(f"{P}/bookings/{silent['id']}/cancel", headers=h).status_code == 200  # an older app sends no body
+        assert c.post(f"/api/bookings/{by_staff['id']}/cancel", json={"reason": "Nurse unwell"}).status_code == 200
+
+        rows = {b["id"]: b for b in c.get("/api/bookings", params={"scope": "current"}).json()}
+        assert (rows[coded["id"]]["cancelledBy"], rows[coded["id"]]["cancelReason"]) == ("customer", "Wrong date, time or address")
+        assert (rows[other["id"]]["cancelledBy"], rows[other["id"]]["cancelReason"]) == ("customer", "Other reason: Relatives are visiting")
+        assert (rows[silent["id"]]["cancelledBy"], rows[silent["id"]]["cancelReason"]) == ("customer", None)
+        assert (rows[by_staff["id"]]["cancelledBy"], rows[by_staff["id"]]["cancelReason"]) == ("staff", "Nurse unwell")
+
+        # The history keeps the reason, never the customer's own words; their inbox does not repeat their reason back.
+        events = c.get(f"/api/bookings/{other['id']}").json()["events"]
+        assert [(e["action"], e["note"]) for e in events][-1] == ("CANCELLED", "Other reason")
+        assert all("Relatives" not in n["body"] for n in c.get(f"{P}/notifications", headers=h).json()["data"])
+        assert c.post(f"{P}/bookings/{coded['id']}/cancel", json={"note": "x" * 201}, headers=h).status_code == 422
+
+        # Erasing the account removes the customer's words; a reason staff wrote stays.
+        assert c.delete(f"{P}/me", headers=h).status_code == 200
+        rows = {b["id"]: b for b in c.get("/api/bookings", params={"scope": "current"}).json()}
+        assert rows[other["id"]]["cancelReason"] is None and rows[coded["id"]]["cancelReason"] is None
+        assert rows[by_staff["id"]]["cancelReason"] == "Nurse unwell"
+
+
 def test_only_dispatch_operations_and_admin_handle_bookings():
     c = fresh_client()
     h = install(c)

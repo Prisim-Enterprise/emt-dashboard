@@ -82,6 +82,21 @@ def test_a_request_the_caller_cancelled_stays_on_the_board_with_the_reason():
     assert own.status_code == 200 and all("cancel_reason" not in r for r in own.json()) and plain not in {r["id"] for r in own.json()}
 
 
+def test_a_reason_code_from_the_app_is_shown_as_words_with_the_callers_note():
+    c = fresh_client()
+    h = install(c)
+    coded = app_sos(c, h)
+    assert c.post(f"/api/cases/{coded}/caller-cancel", json={"reason": "sentByMistake"}, headers=h).status_code == 200
+    assert staff_case(c, coded)["cancel_reason"] == "Sent by mistake"
+    h2 = install(c)
+    other = app_sos(c, h2)
+    assert c.post(f"/api/cases/{other}/caller-cancel", json={"reason": "other", "note": " Found   a taxi "}, headers=h2).status_code == 200
+    assert staff_case(c, other)["cancel_reason"] == "Other reason: Found a taxi"
+    h3 = install(c)
+    long_note = app_sos(c, h3)
+    assert c.post(f"/api/cases/{long_note}/caller-cancel", json={"reason": "other", "note": "x" * 201}, headers=h3).status_code == 422
+
+
 def test_a_long_cancel_reason_is_refused():
     c = fresh_client()
     h = install(c)

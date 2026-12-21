@@ -301,9 +301,15 @@ async def reschedule_booking(booking_id: str, body: RescheduleIn, user: User = D
     return out
 
 
+class BookingCancelIn(BaseModel):
+    reason: str | None = Field(default=None, max_length=200)  # a code from customer.BOOKING_CANCEL_REASONS
+    note: str | None = Field(default=None, max_length=200)  # the customer's own words (the app asks for them with "other")
+
+
 @router.post(f"{P}/bookings/{{booking_id}}/cancel")
-async def cancel_booking(booking_id: str, user: User = Depends(install)):
-    out = cus.cancel_booking(user.id, booking_id, user.actor)
+async def cancel_booking(booking_id: str, body: BookingCancelIn | None = None, user: User = Depends(install)):
+    """The customer cancels their booking. Optional body: the reason they chose and their own words; staff see both."""
+    out = cus.cancel_booking(user.id, booking_id, user.actor, body.reason if body else None, body.note if body else None)
     await booking_changed(booking_id)
     return out
 

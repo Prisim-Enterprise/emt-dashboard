@@ -552,7 +552,9 @@ CREATE TABLE IF NOT EXISTS bookings (
     payment TEXT,
     order_id TEXT,
     created_at TEXT NOT NULL,
-    cancelled_at TEXT
+    cancelled_at TEXT,
+    cancel_reason TEXT,  -- what staff read: the reason chosen, with the customer's own words (erased with the account)
+    cancelled_by TEXT    -- the actor who cancelled: the customer's app account or a staff login
 );
 CREATE INDEX IF NOT EXISTS ix_bookings_install ON bookings(install_id);
 -- Everything that happened to a booking and who did it (customer app or staff).
@@ -736,7 +738,7 @@ def lock_conn():
 
 # Bump when SCHEMA / AUTH_SCHEMA / migrate() change. A PostgreSQL database that already carries this version skips the DDL at
 # start-up (a serverless function cold-starts often, and 60 CREATE statements per start is wasted work and a race).
-SCHEMA_VERSION = "9"  # 9: cases.deleted_at (admin delete); 8: role_permission_overrides; 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case; 6: user_profiles, rented vehicles; 7: announcements
+SCHEMA_VERSION = "10"  # 10: bookings.cancel_reason, cancelled_by; 9: cases.deleted_at (admin delete); 8: role_permission_overrides; 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case; 6: user_profiles, rented vehicles; 7: announcements
 _PG_LOCK = 7_243_001  # advisory-lock key that serialises schema creation between instances starting at the same time
 
 
@@ -962,6 +964,9 @@ def _migrate(c: sqlite3.Connection) -> None:
         # Bookings: the customer's number (for the visit), who was assigned and how to reach them.
         if _columns(c, "bookings"):  # the table comes with the customer schema; an older database may not have it yet
             for col in ("contact_phone", "assigned_phone"):
+                _add_column(c, "bookings", col, "TEXT")
+            # Why a booking was cancelled and by whom, for the Bookings page.
+            for col in ("cancel_reason", "cancelled_by"):
                 _add_column(c, "bookings", col, "TEXT")
             # The customer's rating after the visit, and when their inbox asked for it.
             for col, decl in (("feedback_rating", "INTEGER CHECK (feedback_rating BETWEEN 1 AND 5)"), ("feedback_comment", "TEXT"),
