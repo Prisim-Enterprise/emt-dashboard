@@ -1102,8 +1102,9 @@ def acknowledge_alert(alert_id: int, actor: str) -> tuple[dict, bool]:
 # ---------------------------------------------------------------- users and the login log
 
 _USER_SELECT = (
-    "SELECT u.*, r.code AS responder_code, r.type AS responder_type, i.blocked_at AS install_blocked_at FROM users u "
-    "LEFT JOIN responders r ON r.id = u.responder_id LEFT JOIN app_installs i ON i.user_id = u.id"
+    "SELECT u.*, r.code AS responder_code, r.type AS responder_type, i.blocked_at AS install_blocked_at, d.at AS disconnected_at FROM users u "
+    "LEFT JOIN responders r ON r.id = u.responder_id LEFT JOIN app_installs i ON i.user_id = u.id "
+    "LEFT JOIN app_disconnects d ON d.user_id = u.id"
 )
 
 
@@ -1193,6 +1194,23 @@ def recent_wrong_registration_keys(ip: str | None, since: str) -> list[str]:
         "SELECT at FROM auth_events WHERE ip = ? AND at > ? AND username = 'app-register' AND success = 0 "
         "AND reason IN (?, ?) ORDER BY at",
         (ip or "?", max(since, marker or ""), *_WRONG_KEY_REASONS),
+    ).fetchall()
+    return [r["at"] for r in rows]
+
+
+_FAILED_LOGIN_REASONS = ("UNKNOWN_USER", "BAD_PASSWORD", "BAD_PASSWORD_ACCOUNT_LOCKED")  # a throttled attempt is NOT counted
+
+
+def recent_failed_logins(ip: str | None, since: str) -> list[str]:
+    """Times (oldest first) of the failed sign-ins from this address since `since`, after the latest throttle reset.
+    Read from the auth log, so every instance of the API shares one limit. No address: nothing to count."""
+    if not ip:
+        return []
+    c = conn()
+    marker = c.execute("SELECT MAX(at) AS at FROM auth_events WHERE ip = ?", (_THROTTLE_RESET_IP,)).fetchone()["at"]
+    rows = c.execute(
+        "SELECT at FROM auth_events WHERE ip = ? AND at > ? AND success = 0 AND reason IN (?, ?, ?) ORDER BY at",
+        (ip, max(since, marker or ""), *_FAILED_LOGIN_REASONS),
     ).fetchall()
     return [r["at"] for r in rows]
 

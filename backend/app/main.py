@@ -71,7 +71,13 @@ async def lifespan(_: FastAPI):
             task.cancel()
 
 
-app = FastAPI(title="EMT Central Dashboard API", version="0.2.0", lifespan=lifespan)
+def docs_settings() -> dict:
+    """The interactive API pages (/docs, /redoc, /openapi.json) exist in dev only: hosted, they would hand anyone on the internet
+    the full list of endpoints without signing in."""
+    return {} if config.is_dev() else {"docs_url": None, "redoc_url": None, "openapi_url": None}
+
+
+app = FastAPI(title="EMT Central Dashboard API", version="0.2.0", lifespan=lifespan, **docs_settings())
 
 
 async def _unexpected_errors(request: Request, call_next):

@@ -395,7 +395,7 @@ def render(rec: Recording) -> str:
     x19 = _example(rec, "err_422_customer", "422: a position outside Bengaluru")
     x20 = _example(rec, "err_429_register", "429: too many wrong registration keys")
     x21 = _block(_msg(rec, "customer", "case", need="bike"))
-    x22 = _ep(rec, "POST", "/api/auth/login", "Sign in. The token lasts 12 hours. After 5 wrong passwords in a row the account is locked for 5 minutes (`429` with `Retry-After`). A deactivated account gets the same `401` as a wrong password.", "login")
+    x22 = _ep(rec, "POST", "/api/auth/login", "Sign in. The token lasts 12 hours. After 5 wrong passwords in a row the account is locked for 5 minutes (`429` with `Retry-After`). After 30 failed sign-ins from one address within 10 minutes that address waits (`429` with `Retry-After`). A deactivated account gets the same `401` as a wrong password.", "login")
     x23 = _ep(rec, "POST", "/api/auth/refresh", "Swap a still-valid token for a fresh one, for example every few hours or at the start of each shift. After it expires, sign in again with the password.")
     x24 = _ep(rec, "GET", "/api/me", "Who this token is. For a responder `responder_id` is the vehicle you act for.", "me_responder")
     x25 = _ep(rec, "POST", "/api/me/password", "Change your own password (required after the first sign-in or an admin reset). Minimum 12 characters, different from the current one. A wrong current password counts towards the lockout.", "change_password_bad")
@@ -476,7 +476,7 @@ uses the same API.
 |---|---|
 | `400` | The request is understood but refused by a rule (feedback before the case is closed, a vitals reading with no measurement, a wrong current password). The `detail` says why. Do not retry unchanged. |
 | `401` | No token, a bad token, or an expired one. Refresh it (`POST /api/auth/refresh`) while it is still valid; once it has expired, sign in again (customer app: register again). |
-| `403` | You are signed in but may not do this: a case that is not yours, a move your role may not make, or (customer app) a blocked install. Do not retry. |
+| `403` | You are signed in but may not do this: a case that is not yours, a move your role may not make, or (customer app) a blocked install. Any field app also gets `403` with `This app has been disconnected by the control room` after an admin disconnects it (sign-in included); show that message and stop calling until the control room connects it again. Do not retry. |
 | `404` | The case, responder or hospital does not exist. |
 | `409` | The case's lifecycle does not allow that move from its current status. Read the case and decide again. |
 | `422` | The body failed validation (a missing or out-of-range field). Fix the request. |
