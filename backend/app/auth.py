@@ -44,7 +44,8 @@ class User:
     hospital_id: int | None
     actor: str  # what the audit trail records, e.g. "dispatcher:asha" or "bike:B-JAY-1"
     must_change_password: bool = False  # set by an admin reset: only /me and /me/password work until it is changed
-    blocked: bool = False  # a customer-app install an admin has blocked: every call is refused with 403
+    blocked: bool = False  # a customer-app install an admin has blocked, or any field app an admin has disconnected: every call is refused with 403
+    disconnected: bool = False  # the admin disconnected this app (Admin > Connected apps); decides the wording of the 403
     rider_id: int | None = None  # the person, when they signed in for the bike with a phone code
     rider_name: str | None = None
 
@@ -76,7 +77,8 @@ def _to_user(row: dict, rider: dict | None = None) -> User:
         row["id"], row["username"], row["display_name"], role, row["responder_id"], row["hospital_id"], actor,
         # The bike's password is not the rider's: a pending change of it does not hold up somebody who signed in with a code.
         must_change_password=bool(row["must_change_password"]) and rider is None,
-        blocked=row.get("install_blocked_at") is not None,
+        blocked=row.get("install_blocked_at") is not None or row.get("disconnected_at") is not None,
+        disconnected=row.get("disconnected_at") is not None,
         rider_id=rider["id"] if rider else None, rider_name=rider["name"] if rider else None,
     )
 
@@ -118,6 +120,7 @@ def _why_refused(token: str) -> str:
 
 
 BLOCKED = "This app install has been blocked"
+DISCONNECTED = "This app has been disconnected by the control room"
 
 
 async def current_user_any(creds: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> User:
@@ -126,7 +129,7 @@ async def current_user_any(creds: HTTPAuthorizationCredentials | None = Depends(
     if not found:
         raise _unauthorized("Not authenticated" if creds is None else _why_refused(creds.credentials))
     if found[0].blocked:
-        raise HTTPException(403, BLOCKED)
+        raise HTTPException(403, DISCONNECTED if found[0].disconnected else BLOCKED)
     if found[0].role == Role.USER_APP:
         svc.touch_install(found[0].id)
     return found[0]
@@ -309,6 +312,10 @@ async def login(username: str, password: str, ip: str | None) -> dict:
     if not user["active"]:
         svc.record_auth_event(username, user["id"], False, "INACTIVE", ip)
         raise _unauthorized(INVALID)  # same message as a wrong password: don't reveal the account state
+
+    if user.get("disconnected_at"):  # the password was right, so saying why gives nothing away
+        svc.record_auth_event(username, user["id"], False, "APP_DISCONNECTED", ip)
+        raise HTTPException(403, DISCONNECTED)
 
     svc.register_login_success(user["id"])
     svc.record_auth_event(username, user["id"], True, "OK", ip)

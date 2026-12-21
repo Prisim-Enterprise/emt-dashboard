@@ -867,6 +867,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .booking-pop { background: #fff; border: 1px solid var(--line-2); border-left: 6px solid var(--high); border-radius: 18px; padding: 12px 14px; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.18); display: flex; flex-direction: column; gap: 3px; }
 .booking-pop.new { border-left-color: var(--normal, #2f6fd0); }
 .booking-pop-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.booking-pop-more { display: flex; align-items: center; justify-content: space-between; gap: 8px; background: #fff; border: 1px solid var(--line-2); border-radius: 14px; padding: 6px 10px; box-shadow: 0 14px 40px rgba(0, 0, 0, 0.18); }
 .booking-pop .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 6px; }
 .booking-pop a.button { padding: 6px 12px; border-radius: 12px; background: var(--ink, #171c18); color: #fff; text-decoration: none; font-size: 13px; }
 @media (max-width: 900px) { .cal-cell { min-height: 84px; } .cal-item { font-size: 11px; padding: 2px 4px; } }

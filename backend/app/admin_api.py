@@ -554,6 +554,41 @@ async def remove_demo_data(body: RemoveDemoIn, user: User = Depends(require("dem
     return out
 
 
+apps_connect = require("apps.connect")
+
+
+class DisconnectIn(BaseModel):
+    reason: str = Field(min_length=1, max_length=300)
+
+
+@router.get("/api/admin/connected-apps")
+async def connected_apps(_: User = Depends(apps_connect)):
+    """Every field app account with its connection state, and the log of disconnects and connects. Admin only."""
+    return master.connected_apps()
+
+
+@router.get("/api/admin/connected-apps/{user_id}")
+async def connected_app_details(user_id: int, _: User = Depends(apps_connect)):
+    """Who has this app installed: the account holder or crew member, their phone and how the app has been used. Admin only."""
+    return master.connected_app_details(user_id)
+
+
+@router.post("/api/admin/connected-apps/{user_id}/disconnect")
+async def disconnect_app(user_id: int, body: DisconnectIn, user: User = Depends(apps_connect)):
+    """Disconnect one app, with a reason: every call from it is refused until an admin connects it again. Admin only."""
+    row, offline = master.disconnect_app(user_id, body.reason, user.actor)
+    await hub.drop_user(user_id, WS_CLOSE_FORBIDDEN)  # its live feed ends now
+    if offline:
+        await hub.broadcast({"type": "responder", "responder": master.get_responder(offline)})
+    return row
+
+
+@router.post("/api/admin/connected-apps/{user_id}/connect")
+async def connect_app(user_id: int, user: User = Depends(apps_connect)):
+    """Connect a disconnected app again. Admin only."""
+    return master.connect_app(user_id, user.actor)
+
+
 roles_manage = require("roles.manage")
 
 
