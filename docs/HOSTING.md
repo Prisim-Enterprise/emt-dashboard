@@ -30,6 +30,10 @@ API project (Vercel, **Production** scope only; see "Previews" in section 6):
 | `EMT_ESCALATION_SECRET` | **yes** | Shared secret of `POST /api/internal/escalate`. 32+ random characters |
 | `EMT_CORS_ORIGINS` | no | The dashboard's own `https://` address (comma-separated for more than one). The API refuses to start with a wildcard, an `http://` origin or none |
 | `EMT_ESCALATION_INTERVAL_SEC` | no | `0`: no in-process loop (a serverless function cannot run one; the cron job does it) |
+| `EMT_FIREBASE_PROJECT_ID` | no | Firebase project whose phone sign-ins the rider and ambulance crew apps may use (`POST /api/auth/firebase`), for example `emt-customer-app`. Empty: that sign-in answers 503 |
+| `EMT_FCM_CREDENTIALS_JSON` | **yes** | The Firebase service-account key that sends push messages to the field apps, as text: paste the whole JSON file as the value. Use this on Vercel, which has no disk for `EMT_FCM_CREDENTIALS` (a file path, for a server with one). Empty = no push |
+| `EMT_FCM_CREDENTIALS` | **yes** | **Path of a file**: the Firebase service-account key that sends push messages to the field apps. See section 11: it needs a server with a disk |
+| `EMT_MSG91_AUTH_KEY`, `EMT_MSG91_TEMPLATE_ID` | **yes** (the key) | Only if this server itself sends the riders' sign-in codes by SMS (`/api/auth/otp/*`). Not needed when the apps sign in through Firebase |
 
 Dashboard project (Vercel, build-time; none is a secret):
 
@@ -178,3 +182,32 @@ The first production deploy waits for the owner's go. Order:
   neither reproduced when run alone. Every 503 now writes a `request failed` line with its reason and its connect and SQL times (section 5): check the Vercel logs for them.
 * **"May or may not have been saved".** The case screen reloads the case after a lost COMMIT; the close-case, new-call and chat dialogs show the server's message but do not reload.
 * **SOS alert timing.** An SOS runs an escalation pass at once; if the scheduled pass holds the lock at that moment, it is skipped and the alert can be up to 5 s later.
+
+## 11. Riders, ambulance crew and the field apps (merged 18 and 21 December 2026; not yet run hosted)
+
+The rider and ambulance work (riders and crew, phone sign-in, shifts and the vehicle check, the ambulance board, push messages, responder SOS, `POST /api/auth/firebase`)
+was written against SQLite and an always-running API, and was merged with the hosted version on 18 December 2026. Its tables are part of the one schema in `db.py`
+(`SCHEMA_VERSION` 5), its SQL uses `ON CONFLICT`, and an SOS reaches the vehicle's own Realtime channel. **It has been tested on SQLite only: the suite has not been run on
+PostgreSQL since the merge, and nothing of it has run on Vercel.** Run section 7's PostgreSQL suite before the first deploy.
+
+Added on 21 December 2026 (`SCHEMA_VERSION` 11): attendance with a photo and position (`attendance.py`; photos go through `files.py` into the private
+bucket, under `attendance/`), person details (ID proof, driving licence), weekly pay and bonus (`pay.py`), and a vehicle's mission history
+(`GET /api/responders/{id}/assignments`). The first start after the deploy creates the new tables and columns (`migrate()`).
+
+What works the same hosted: sign-in, shifts, the vehicle check, SOS, the admin screens, and every rule and audit entry (they are ordinary requests).
+
+What does **not** fit a serverless function as it is, and needs either an always-running server for the API or more work:
+
+* **Push messages** (`push.py`) work on a function since 21 December 2026: the key can be given as text (`EMT_FCM_CREDENTIALS_JSON`), a function
+  sends the message before it answers (`config.SERVERLESS`, set by Vercel's `VERCEL` variable), and "already told this vehicle" is written on the
+  assignment (`responder_assignments.pushed_at`), so several instances never send twice. Sending adds the time of one call to Google to the request
+  that offers the case. **Not yet seen on a real phone from Vercel.**
+* **Sign-in limits.** The limits on sign-in codes per number and per address, and on refused Firebase sign-ins per address, are counted in memory (`auth.py`), so each
+  instance counts on its own. The code itself (5 tries, 5 minutes) is in the database and is safe. Firebase applies its own SMS limits.
+* **The SMS with a sign-in code** (`/api/auth/otp/request` with MSG91) is sent before the answer on a function, for the same reason. The answer for a
+  registered number then takes longer than for an unknown one; the limits per number and per address still apply. Not used when the apps sign in through Firebase.
+* **The field apps' live feed.** The ambulance crew app connects to the API's own WebSocket (`/ws`) and also reads the server every 5 seconds. A function has no WebSocket,
+  so the app would rely on the 5-second reads alone until it learns to use the Realtime channels (`GET /api/realtime/token`).
+* **Ending a moved or deactivated rider's feed at once** (`hub.drop_rider`) acts on the local hub only; hosted, the channel closes when its token expires (at most 5 minutes), as in section 4.
+  Every request is refused at once either way.
+* **Google's signing keys** for Firebase sign-in are cached in memory for an hour; a cold function fetches them again (one extra request to Google).

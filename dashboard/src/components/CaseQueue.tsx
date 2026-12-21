@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { liveSla } from "../flow";
 import { PRIORITY_RANK, STATUS_LABEL, since } from "../format";
-import type { AlertItem, Area, Case } from "../types";
+import type { AlertItem, Area, Case, Responder } from "../types";
+import { AmbulanceBoard, ambulanceStep } from "./AmbulanceBoard";
 
 interface Props {
   cases: Case[];
@@ -19,9 +20,12 @@ interface Props {
   guidanceDesk?: boolean;
   /** Unread chat messages per case id. */
   unreadByCase?: Map<number, number>;
+  /** For the Ambulances tab; empty for roles that do not see the fleet, which hides the tab. */
+  ambulances?: Responder[];
 }
 
-export function CaseQueue({ cases, cancelled = [], areas, selectedId, onSelect, now, actionable, alertsByCase, guidanceDesk, unreadByCase }: Props) {
+export function CaseQueue({ cases, cancelled = [], areas, selectedId, onSelect, now, actionable, alertsByCase, guidanceDesk, unreadByCase, ambulances = [] }: Props) {
+  const [tab, setTab] = useState<"cases" | "ambulances">("cases");
   const [onlyAction, setOnlyAction] = useState(false);
   const needsGuidance = (c: Case) => !!guidanceDesk && !(c.guidance_count ?? c.guidance?.length);
   const needsAction = (c: Case) => (actionable && c.needs_dispatcher) || needsGuidance(c);
@@ -37,10 +41,29 @@ export function CaseQueue({ cases, cancelled = [], areas, selectedId, onSelect, 
   const gaps = areas.filter((a) => a.coverage_gap);
   const gone = [...cancelled].sort((a, b) => (b.closed_at ?? b.updated_at).localeCompare(a.closed_at ?? a.updated_at));
 
+  const onRequest = ambulances.filter((r) => r.current_case_id != null).length;
+  const tabs = ambulances.length > 0 && (
+    <div className="tabs queue-tabs">
+      <button className={`tab ${tab === "cases" ? "on" : ""}`} aria-pressed={tab === "cases"} onClick={() => setTab("cases")}>Cases ({cases.length})</button>
+      <button className={`tab ${tab === "ambulances" ? "on" : ""}`} aria-pressed={tab === "ambulances"} onClick={() => setTab("ambulances")}>
+        Ambulances ({onRequest}/{ambulances.length} busy)
+      </button>
+    </div>
+  );
+
+  if (tabs && tab === "ambulances") {
+    return (
+      <aside className="queue">
+        <div className="queue-head">{tabs}</div>
+        <AmbulanceBoard ambulances={ambulances} cases={new Map(cases.map((c) => [c.id, c]))} selectedId={selectedId} onSelect={onSelect} />
+      </aside>
+    );
+  }
+
   return (
     <aside className="queue">
       <div className="queue-head">
-        <h2>Active cases ({cases.length})</h2>
+        {tabs || <h2>Active cases ({cases.length})</h2>}
         {(actionable || guidanceDesk) && (
           <label className="toggle">
             <input type="checkbox" checked={onlyAction} onChange={(e) => setOnlyAction(e.target.checked)} />
@@ -85,6 +108,7 @@ export function CaseQueue({ cases, cancelled = [], areas, selectedId, onSelect, 
                   {c.area} · {c.source === "CALL" ? "Phone" : "App"}
                 </span>
               </div>
+              {c.ambulance_code && <div className="small unit-line">🚑 <b>{c.ambulance_code}</b> {ambulanceStep(c)}</div>}
               {breached && <div className="sla-flag">SLA breached</div>}
             </button>
           );

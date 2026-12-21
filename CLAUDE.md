@@ -15,6 +15,7 @@ ambulance and hospital apps. What to build next: [docs/ROADMAP.md](docs/ROADMAP.
 - Dashboard type check + build: `npm --prefix dashboard run build`
 - Reset dev DB (admin token needed, dev only): see the snippet in README.md, "Run it"
 - Hosted (Supabase + Vercel), tests on PostgreSQL, first admin on the hosted database: [docs/HOSTING.md](docs/HOSTING.md). Postgres tests run only with `EMT_TEST_DATABASE_URL` + `EMT_ALLOW_TEST_ON_THIS_DB=yes` (never set the opt-in once real data exists)
+- Riders, ambulance crew, push messages, responder SOS and Firebase sign-in were merged with the hosted version on 18 Dec 2026 (branch `feature/ambulance-crew`). They are tested on SQLite only and have never run hosted: [docs/HOSTING.md](docs/HOSTING.md) section 11 lists what does not fit a serverless function yet (push, in-memory sign-in limits, the field apps' WebSocket). Run the PostgreSQL suite before the first deploy.
 
 ## Windows Application Control on the dev PC (important)
 

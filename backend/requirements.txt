@@ -5,6 +5,6 @@ httpx>=0.27
 # Storage is stdlib sqlite3 locally and pg8000 (pure Python) on Supabase Postgres: see app/db.py and app/pg.py.
 pg8000>=1.31
 PyJWT>=2.8        # password-login tokens (HS256) and the Realtime tokens (ES256)
-cryptography>=42  # ES256 signing of Realtime tokens only (compiled; loads on this PC, and Vercel installs a wheel)
+cryptography>=44  # ES256 signing of Realtime tokens, and RS256 to sign in to Firebase for push messages (compiled; loads on this PC, and Vercel installs a wheel)
 python-multipart>=0.0.9   # pure Python; file uploads for the customer app (medical records)
-ecdsa>=0.19   # pure Python; checks the customer app\'s Supabase sign-in tokens
+ecdsa>=0.19   # pure Python; checks the customer app's Supabase sign-in tokens

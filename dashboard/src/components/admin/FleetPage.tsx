@@ -1,11 +1,13 @@
 import { useState } from "react";
 import { http } from "../../api";
-import type { Area, Partner, Responder } from "../../types";
-import { ActiveToggle, Field, FormModal, StatusPill, Toolbar, Warnings, matches, useRemote, useSubmit } from "./ui";
+import { can } from "../../auth";
+import type { AdminUser, Area, Me, Partner, Responder } from "../../types";
+import { ActiveToggle, Field, FormModal, Modal, StatusPill, Toolbar, Warnings, matches, useRemote, useSubmit } from "./ui";
+import { TempPassword } from "./UsersPage";
 
 type Tab = "vehicles" | "partners";
 
-export function FleetPage({ refresh }: { refresh: number }) {
+export function FleetPage({ me, refresh }: { me: Me; refresh: number }) {
   const [tab, setTab] = useState<Tab>("vehicles");
   const fleet = useRemote<Responder[]>("/responders?include_inactive=true", refresh);
   const areas = useRemote<Area[]>("/areas?include_inactive=true", refresh);
@@ -25,7 +27,8 @@ export function FleetPage({ refresh }: { refresh: number }) {
       <Warnings list={warnings} onDismiss={() => setWarnings([])} />
       {err && <div className="login-msg error">{err}</div>}
       {tab === "vehicles" && (
-        <Vehicles rows={fleet.data ?? []} areas={areas.data ?? []} partners={partners.data ?? []} onChanged={reloadAll} onWarnings={setWarnings} />
+        <Vehicles rows={fleet.data ?? []} areas={areas.data ?? []} partners={partners.data ?? []} logins={can(me, "users.manage")} refresh={refresh}
+          onChanged={reloadAll} onWarnings={setWarnings} />
       )}
       {tab === "partners" && <Partners rows={partners.data ?? []} fleet={fleet.data ?? []} onChanged={reloadAll} onWarnings={setWarnings} />}
     </div>
@@ -44,9 +47,22 @@ function RentEnds({ day }: { day: string }) {
   return <span className={`pill ${days < 0 ? "expired" : "warnpill"}`}>{days < 0 ? "Rental ended" : days === 0 ? "Ends today" : `Ends in ${days} day${days === 1 ? "" : "s"}`}</span>;
 }
 
-function Vehicles({ rows, areas, partners, onChanged, onWarnings }: {
-  rows: Responder[]; areas: Area[]; partners: Partner[]; onChanged: () => void; onWarnings: (w: string[]) => void;
+function Vehicles({ rows, areas, partners, logins, refresh, onChanged, onWarnings }: {
+  rows: Responder[]; areas: Area[]; partners: Partner[]; logins: boolean; refresh: number; onChanged: () => void; onWarnings: (w: string[]) => void;
 }) {
+  // Apps cannot sign up: the dashboard team makes each vehicle's login here and gives it to the crew.
+  const users = useRemote<AdminUser[]>(logins ? "/admin/users" : null, refresh);
+  const loginOf = (id: number) => (users.data ?? []).find((u) => u.role === "RESPONDER" && u.responder_id === id);
+  const [making, setMaking] = useState<Responder | null>(null);
+  const [secret, setSecret] = useState<{ username: string; password: string } | null>(null);
+  const mSub = useSubmit(["password"]);
+  const [chosen, setChosen] = useState("");
+  const tooShort = chosen.length > 0 && chosen.length < 12;
+  const makeLogin = async () => {
+    if (!making) return;
+    const r = await mSub.run(() => http.post<{ user: AdminUser; temporary_password: string }>(`/admin/responders/${making.id}/login`, chosen ? { password: chosen } : {}));
+    if (r) { setSecret({ username: r.user.username, password: r.temporary_password }); setMaking(null); setChosen(""); users.reload(); }
+  };
   const [search, setSearch] = useState("");
   const [inactive, setInactive] = useState(false);
   const [type, setType] = useState("");
@@ -75,7 +91,7 @@ function Vehicles({ rows, areas, partners, onChanged, onWarnings }: {
         <button className="primary" onClick={() => setEditing("new")}>+ New vehicle</button>
       </Toolbar>
       <table className="table">
-        <thead><tr><th>Code</th><th>Type</th><th>Area</th><th>Registration</th><th>Level</th><th>Class</th><th>Now</th><th>Status</th><th /></tr></thead>
+        <thead><tr><th>Code</th><th>Type</th><th>Area</th><th>Registration</th><th>Level</th><th>Class</th><th>Now</th><th>Status</th>{logins && <th>App login</th>}<th /></tr></thead>
         <tbody>
           {shown.map((r) => (
             <tr key={r.id} className={r.active ? "" : "inactive"}>
@@ -90,22 +106,49 @@ function Vehicles({ rows, areas, partners, onChanged, onWarnings }: {
               </td>
               <td className="small">{r.status.toLowerCase()}{r.case_code ? ` · ${r.case_code}` : ""}</td>
               <td><StatusPill active={r.active} /></td>
+              {logins && <td className="small"><AppLogin login={loginOf(r.id)} loading={!users.data} vehicleActive={!!r.active} onCreate={() => setMaking(r)} /></td>}
               <td className="row-actions">
                 <button onClick={() => setEditing(r)}>Edit</button>
                 <ActiveToggle base="/admin/responders" row={r} noun={r.type === "BIKE" ? "bike" : "ambulance"} onDone={onChanged} onWarnings={onWarnings} />
               </td>
             </tr>
           ))}
-          {!shown.length && <tr><td colSpan={9} className="muted">Nothing to show.</td></tr>}
+          {!shown.length && <tr><td colSpan={logins ? 10 : 9} className="muted">Nothing to show.</td></tr>}
         </tbody>
       </table>
-      <p className="muted small">A new vehicle starts OFFLINE until its crew's app sets it available. A busy vehicle cannot be deactivated.</p>
+      <p className="muted small">
+        A new vehicle starts OFFLINE until its crew's app sets it available. A busy vehicle cannot be deactivated.
+        {logins && " Bike and ambulance apps cannot sign up: create each vehicle's login here and give the username and password to its crew. Reset or block a login on the Users page."}
+      </p>
+      {making && (
+        <Modal title="Create app login" onClose={() => { setMaking(null); setChosen(""); }}>
+          <div className="form" data-testid="vehicle-login-form">
+            <div>Create the {making.type === "BIKE" ? "bike" : "ambulance"} app login for <b>{making.code}</b>? Its username is <b>{making.code}</b>. Give the username and password to the crew.</div>
+            <Field label="Password" error={mSub.fields.password ?? (tooShort ? "At least 12 characters" : undefined)} hint="Type the password for this login, or leave empty to have one generated. It is shown once after you create the login.">
+              <input type="text" value={chosen} maxLength={256} autoComplete="off" onChange={(e) => setChosen(e.target.value)} />
+            </Field>
+            {mSub.error && <div className="login-msg error" role="alert">{mSub.error}</div>}
+            <div className="actions">
+              <button onClick={() => { setMaking(null); setChosen(""); }}>Cancel</button>
+              <button className="primary" disabled={mSub.busy || tooShort} onClick={makeLogin}>{mSub.busy ? "Working…" : "Create login"}</button>
+            </div>
+          </div>
+        </Modal>
+      )}
+      {secret && <TempPassword username={secret.username} password={secret.password} vehicle onClose={() => setSecret(null)} />}
       {editing && (
         <VehicleForm existing={editing === "new" ? null : editing} areas={areas} partners={partners}
           onClose={() => setEditing(null)} onSaved={(w) => { setEditing(null); onWarnings(w); onChanged(); }} />
       )}
     </>
   );
+}
+
+function AppLogin({ login, loading, vehicleActive, onCreate }: { login: AdminUser | undefined; loading: boolean; vehicleActive: boolean; onCreate: () => void }) {
+  if (loading) return <span className="muted">…</span>;
+  if (login) return login.active ? <span>{login.username}</span> : <span className="warn">{login.username} (blocked)</span>;
+  if (!vehicleActive) return <span className="muted">None</span>;
+  return <button onClick={onCreate}>Create login</button>;
 }
 
 function VehicleForm({ existing, areas, partners, onClose, onSaved }: {

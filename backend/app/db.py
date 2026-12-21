@@ -327,7 +327,8 @@ CREATE TABLE IF NOT EXISTS responder_assignments (
     responder_id INTEGER NOT NULL REFERENCES responders(id),
     case_id INTEGER NOT NULL REFERENCES cases(id),
     started_at TEXT NOT NULL,
-    ended_at TEXT
+    ended_at TEXT,
+    pushed_at TEXT  -- when the push message for this offer was handed to Firebase (push.py); NULL: not sent
 );
 CREATE INDEX IF NOT EXISTS ix_assign_responder ON responder_assignments(responder_id, started_at);
 CREATE INDEX IF NOT EXISTS ix_assign_case ON responder_assignments(case_id);
@@ -482,6 +483,118 @@ CREATE TABLE IF NOT EXISTS install_sos (
     attached INTEGER NOT NULL DEFAULT 0 CHECK (attached IN (0, 1))
 );
 CREATE INDEX IF NOT EXISTS ix_install_sos ON install_sos(install_id, at);
+-- The people who ride the bikes. A rider signs in with a code sent to the phone and then acts for the bike named here;
+-- several riders may share a bike (shifts). phone is +<country><number>.
+CREATE TABLE IF NOT EXISTS riders (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    phone TEXT NOT NULL UNIQUE,
+    responder_id INTEGER NOT NULL REFERENCES responders(id),
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    last_login_at TEXT,
+    crew_role TEXT NOT NULL DEFAULT 'RIDER' CHECK (crew_role IN ('RIDER', 'DRIVER', 'PARAMEDIC')),  -- RIDER: on a bike; the others: on an ambulance
+    -- Entered by the dashboard team before the person can work (crew.missing_details). Aadhaar: the last 4 digits only.
+    id_type TEXT, id_number TEXT, licence_no TEXT, licence_expiry TEXT
+);
+-- A person's working day: check-in and check-out, each with a photo (a file in UPLOAD_DIR/attendance) and a position.
+-- day: the India-time date of the check-in. distance_km: from the centre of the vehicle's area at that moment.
+CREATE TABLE IF NOT EXISTS attendance (
+    id INTEGER PRIMARY KEY,
+    rider_id INTEGER NOT NULL REFERENCES riders(id),
+    responder_id INTEGER NOT NULL REFERENCES responders(id),
+    crew_role TEXT NOT NULL CHECK (crew_role IN ('RIDER', 'DRIVER', 'PARAMEDIC')),  -- their role that day: pay depends on it
+    day TEXT NOT NULL,
+    in_at TEXT NOT NULL,
+    in_lat REAL, in_lng REAL, in_accuracy_m REAL, in_distance_km REAL,
+    in_photo TEXT NOT NULL, in_mime TEXT NOT NULL,
+    out_at TEXT,
+    out_lat REAL, out_lng REAL, out_accuracy_m REAL, out_distance_km REAL,
+    out_photo TEXT, out_mime TEXT,
+    missed_check_out INTEGER NOT NULL DEFAULT 0 CHECK (missed_check_out IN (0, 1)),
+    review TEXT CHECK (review IN ('APPROVED', 'REJECTED')),
+    review_note TEXT, reviewed_by TEXT, reviewed_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_attendance_open ON attendance(rider_id) WHERE out_at IS NULL AND missed_check_out = 0;
+CREATE INDEX IF NOT EXISTS ix_attendance_day ON attendance(day);
+-- What one day present is worth per role, from from_day (an India-time date) until the next rate starts.
+CREATE TABLE IF NOT EXISTS pay_rates (
+    crew_role TEXT NOT NULL CHECK (crew_role IN ('RIDER', 'DRIVER', 'PARAMEDIC')),
+    from_day TEXT NOT NULL,
+    rate_inr INTEGER NOT NULL CHECK (rate_inr > 0),
+    set_by TEXT NOT NULL,
+    set_at TEXT NOT NULL,
+    PRIMARY KEY (crew_role, from_day)
+);
+-- The weekly bonus for a good average rating, from the week starting from_week (a Monday). 0 = no bonus from then on.
+CREATE TABLE IF NOT EXISTS pay_bonuses (
+    from_week TEXT PRIMARY KEY,
+    bonus_inr INTEGER NOT NULL CHECK (bonus_inr >= 0),
+    set_by TEXT NOT NULL,
+    set_at TEXT NOT NULL
+);
+-- The one sign-in code a rider may use now (only a keyed hash of it).
+CREATE TABLE IF NOT EXISTS rider_codes (
+    rider_id INTEGER PRIMARY KEY REFERENCES riders(id),
+    code_hash TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    tries INTEGER NOT NULL DEFAULT 0
+);
+-- Phones (token: the app's Firebase Installation ID) that get a push message when their vehicle is offered a case.
+-- rider_id is NULL after a password sign-in.
+CREATE TABLE IF NOT EXISTS push_tokens (
+    token TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    rider_id INTEGER REFERENCES riders(id),
+    updated_at TEXT NOT NULL
+);
+-- A rider or crew in danger pressed SOS in their app. Open until dispatch resolves it or the crew cancels it.
+-- lat/lng: the phone's position, or the vehicle's last known one when the phone had none (accuracy_m NULL).
+CREATE TABLE IF NOT EXISTS responder_sos (
+    id INTEGER PRIMARY KEY,
+    responder_id INTEGER NOT NULL REFERENCES responders(id),
+    rider_id INTEGER REFERENCES riders(id),
+    raised_by TEXT NOT NULL,
+    case_id INTEGER REFERENCES cases(id),
+    lat REAL NOT NULL,
+    lng REAL NOT NULL,
+    accuracy_m REAL,
+    note TEXT,
+    created_at TEXT NOT NULL,
+    alert_id INTEGER REFERENCES alerts(id),
+    resolved_at TEXT,
+    resolved_by TEXT,
+    resolution TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_responder_sos ON responder_sos(responder_id, id);
+-- An ambulance crew member's time on duty in one ambulance, from Start shift in the app to End shift.
+-- A person has at most one open shift; the driver and the paramedic of one ambulance each have their own.
+CREATE TABLE IF NOT EXISTS crew_shifts (
+    id INTEGER PRIMARY KEY,
+    rider_id INTEGER NOT NULL REFERENCES riders(id),
+    responder_id INTEGER NOT NULL REFERENCES responders(id),
+    started_at TEXT NOT NULL,
+    odometer_start_km INTEGER,
+    ended_at TEXT,
+    odometer_end_km INTEGER,
+    ended_by TEXT,
+    end_reason TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_crew_shifts_open ON crew_shifts(rider_id) WHERE ended_at IS NULL;
+CREATE INDEX IF NOT EXISTS ix_crew_shifts_vehicle ON crew_shifts(responder_id, id);
+-- The vehicle check a crew member did during a shift. items: JSON list of the answers as sent (key, status, value, note);
+-- readiness is computed by the server (crew.readiness), problems: JSON list of the item keys that are not right.
+CREATE TABLE IF NOT EXISTS vehicle_checklists (
+    id INTEGER PRIMARY KEY,
+    shift_id INTEGER NOT NULL REFERENCES crew_shifts(id),
+    responder_id INTEGER NOT NULL REFERENCES responders(id),
+    rider_id INTEGER NOT NULL REFERENCES riders(id),
+    template_version INTEGER NOT NULL,
+    items TEXT NOT NULL,
+    readiness TEXT NOT NULL CHECK (readiness IN ('READY', 'READY_WITH_WARNINGS', 'NOT_READY')),
+    problems TEXT NOT NULL,
+    submitted_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_vehicle_checklists_shift ON vehicle_checklists(shift_id, id);
 -- Small key/value store for app settings that are not numbers (the registration key, stored as a hash only).
 CREATE TABLE IF NOT EXISTS app_config (
     key TEXT PRIMARY KEY,
@@ -755,7 +868,7 @@ def lock_conn():
 
 # Bump when SCHEMA / AUTH_SCHEMA / migrate() change. A PostgreSQL database that already carries this version skips the DDL at
 # start-up (a serverless function cold-starts often, and 60 CREATE statements per start is wasted work and a race).
-SCHEMA_VERSION = "10"  # 10: app_disconnects, app_connection_log; 9: cases.deleted_at (admin delete); 8: role_permission_overrides; 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case; 6: user_profiles, rented vehicles; 7: announcements
+SCHEMA_VERSION = "12"  # 12: app_disconnects, app_connection_log (10 on main before the rider work was merged); 11: attendance, pay rates and bonus, person details, responder_assignments.pushed_at; 10: riders and crew, push, responder SOS, shifts; 9: cases.deleted_at (admin delete); 8: role_permission_overrides; 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case; 6: user_profiles, rented vehicles; 7: announcements
 _PG_LOCK = 7_243_001  # advisory-lock key that serialises schema creation between instances starting at the same time
 
 
@@ -879,7 +992,7 @@ def reset_db() -> None:
     c.executescript(
         "DROP TABLE IF EXISTS file_deletions; DROP TABLE IF EXISTS patient_access_log; DROP TABLE IF EXISTS customer_items; DROP TABLE IF EXISTS customer_consent; DROP TABLE IF EXISTS customer_consent_log; DROP TABLE IF EXISTS customer_records; DROP TABLE IF EXISTS record_access_log; DROP TABLE IF EXISTS booking_events; DROP TABLE IF EXISTS bookings; DROP TABLE IF EXISTS customer_notifications; DROP TABLE IF EXISTS customer_devices; DROP TABLE IF EXISTS case_photos; DROP TABLE IF EXISTS case_patient_photos; DROP TABLE IF EXISTS customer_patient_photos; DROP TABLE IF EXISTS customer_accounts;"
         "DROP TABLE IF EXISTS service_prices;"
-        "DROP TABLE IF EXISTS install_sos; DROP TABLE IF EXISTS app_installs; DROP TABLE IF EXISTS app_config; DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS responder_assignments; DROP TABLE IF EXISTS coverage_gaps; DROP TABLE IF EXISTS chat_reads; DROP TABLE IF EXISTS case_messages; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS case_body_marks; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS user_profiles; DROP TABLE IF EXISTS app_disconnects; DROP TABLE IF EXISTS app_connection_log; DROP TABLE IF EXISTS announcements; DROP TABLE IF EXISTS role_permission_overrides; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
+        "DROP TABLE IF EXISTS pay_bonuses; DROP TABLE IF EXISTS pay_rates; DROP TABLE IF EXISTS attendance; DROP TABLE IF EXISTS vehicle_checklists; DROP TABLE IF EXISTS crew_shifts; DROP TABLE IF EXISTS responder_sos; DROP TABLE IF EXISTS push_tokens; DROP TABLE IF EXISTS rider_codes; DROP TABLE IF EXISTS riders; DROP TABLE IF EXISTS install_sos; DROP TABLE IF EXISTS app_installs; DROP TABLE IF EXISTS app_config; DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS responder_assignments; DROP TABLE IF EXISTS coverage_gaps; DROP TABLE IF EXISTS chat_reads; DROP TABLE IF EXISTS case_messages; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS case_body_marks; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS user_profiles; DROP TABLE IF EXISTS app_disconnects; DROP TABLE IF EXISTS app_connection_log; DROP TABLE IF EXISTS announcements; DROP TABLE IF EXISTS role_permission_overrides; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
         "DROP TABLE IF EXISTS cases; DROP TABLE IF EXISTS doctors; DROP TABLE IF EXISTS hospital_specialties;"
         "DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS specialties; DROP TABLE IF EXISTS ambulance_partners;"
         "DROP TABLE IF EXISTS wards; DROP TABLE IF EXISTS areas; DROP TABLE IF EXISTS divisions;"
@@ -1022,6 +1135,14 @@ def _migrate(c: sqlite3.Connection) -> None:
         _add_column(c, "users", "password_changed_at", "TEXT")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_responders_registration ON responders(registration_no) WHERE registration_no IS NOT NULL")
         c.execute("CREATE INDEX IF NOT EXISTS ix_wards_area ON wards(area_id)")
+        # Ambulance crew sign in like bike riders, with a role saying what they are.
+        _add_column(c, "riders", "crew_role", "TEXT NOT NULL DEFAULT 'RIDER' CHECK (crew_role IN ('RIDER', 'DRIVER', 'PARAMEDIC'))")
+        for column in ("id_type", "id_number", "licence_no", "licence_expiry"):
+            _add_column(c, "riders", column, "TEXT")
+        _add_column(c, "responder_assignments", "pushed_at", "TEXT")
+        if "crew_role" not in _columns(c, "attendance"):
+            _add_column(c, "attendance", "crew_role", "TEXT CHECK (crew_role IN ('RIDER', 'DRIVER', 'PARAMEDIC'))")
+            c.execute("UPDATE attendance SET crew_role = (SELECT d.crew_role FROM riders d WHERE d.id = attendance.rider_id)")
         c.execute("COMMIT")
     except BaseException:
         c.execute("ROLLBACK")
@@ -1033,6 +1154,7 @@ ALERT_DEFAULTS = {
     "NEW_CRITICAL_SOS": ["DISPATCH", "OPERATIONS"],
     "ACCEPT_TIMEOUT": ["DISPATCH"],
     "NO_RESPONDER_AVAILABLE": ["DISPATCH", "OPERATIONS"],
+    "AMBULANCE_NEEDED": ["DISPATCH"],  # the bike on scene reported a patient who needs a hospital (placeholder)
     "SLA_ASSIGN_BREACH": ["DISPATCH", "OPERATIONS"],
     "SLA_ON_SCENE_BREACH": ["DISPATCH", "OPERATIONS"],
     "POSSIBLE_DUPLICATE": ["DISPATCH"],
@@ -1041,6 +1163,7 @@ ALERT_DEFAULTS = {
     "SOS_RATE_EXCEEDED": ["DISPATCH"],  # one app install sent more SOS in an hour than the rule allows (placeholder)
     "DOCTOR_DECISION_NEEDED": ["DOCTOR"],  # a new case is waiting for the doctor's call and decision
     "DOCTOR_NO_RESPONSE": ["DISPATCH"],    # no decision in time: the case is now dispatch's to decide
+    "RESPONDER_SOS": ["DISPATCH", "OPERATIONS"],  # a rider or crew pressed SOS in their app: they are in danger
 }
 # Escalation placeholders: an alert nobody acknowledges within this many minutes is also sent to these roles.
 ESCALATE_AFTER_MIN = 2

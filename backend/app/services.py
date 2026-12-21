@@ -1,5 +1,6 @@
 """Business operations behind every API call. Each change to a case goes through _move()."""
 
+import hmac
 import json
 import logging
 import re
@@ -11,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 import time
 
 from . import config, permissions
+from . import crew as crew_rules
 from .db import conn, is_postgres, lock_conn, now_iso, parse_iso
 from .emergency import AUTO_ACTOR, EMERGENCY_LABEL
 from .geo import eta_minutes, haversine_km, point_in_boundary
@@ -269,6 +271,8 @@ def get_case(case_id: int, include_events: bool = True) -> dict:
 
 
 def list_cases(scope: str = "active", limit: int = 200, hospital_id: int | None = None) -> list[dict]:
+    """Newest first. `limit` applies to the history only: every open case is always listed, or an emergency that is still
+    running would drop off the dispatchers' screen once enough newer ones arrive."""
     where: list[str] = ["c.deleted_at IS NULL"]
     args: list = []
     if scope == "active":
@@ -282,7 +286,7 @@ def list_cases(scope: str = "active", limit: int = 200, hospital_id: int | None 
         where.append("c.hospital_id = ?")
         args.append(hospital_id)
     clause = f" WHERE {' AND '.join(where)}" if where else ""
-    rows = _all(_CASE_SELECT + clause + " ORDER BY c.created_at DESC LIMIT ?", (*args, limit))
+    rows = _all(_CASE_SELECT + clause + " ORDER BY c.created_at DESC LIMIT ?", (*args, -1 if scope == "active" else limit))
     if not rows:
         return []
     ids = [r["id"] for r in rows]
@@ -1099,6 +1103,175 @@ def acknowledge_alert(alert_id: int, actor: str) -> tuple[dict, bool]:
         return get_alert(alert_id), True
 
 
+# ---------------------------------------------------------------- responder SOS (the rider or crew is in danger)
+
+_SOS_SELECT = (
+    "SELECT s.*, r.code AS responder_code, r.type AS responder_type, ri.name AS rider_name, c.code AS case_code, "
+    "al.acknowledged_at, al.acknowledged_by, al.escalation_level FROM responder_sos s "
+    "JOIN responders r ON r.id = s.responder_id LEFT JOIN riders ri ON ri.id = s.rider_id "
+    "LEFT JOIN cases c ON c.id = s.case_id LEFT JOIN alerts al ON al.id = s.alert_id"
+)
+
+
+def _sos(row: dict) -> dict:
+    row["open"] = row["resolved_at"] is None
+    row["status"] = "RESOLVED" if row["resolved_at"] else "ACKNOWLEDGED" if row["acknowledged_at"] else "SENT"
+    return row
+
+
+def get_sos(sos_id: int) -> dict:
+    row = _one(_SOS_SELECT + " WHERE s.id = ?", (sos_id,))
+    if not row:
+        raise NotFound(f"SOS {sos_id} not found")
+    return _sos(row)
+
+
+# How a vehicle's part in a case ended, by the status the case moved to when the vehicle was released
+# (RELEASES_BIKE / RELEASES_AMBULANCE). TRIAGED and AMBULANCE_REQUESTED are DECLINED or WITHDRAWN, decided by who moved it.
+_ASSIGNMENT_RESULT = {
+    S.PATIENT_PICKED_UP.value: "HANDED_OVER",
+    S.HANDED_OVER.value: "HANDED_OVER",
+    S.CLOSED_NO_TRANSPORT.value: "CLOSED_ON_SCENE",
+    S.CANCELLED.value: "CANCELLED",
+    S.DUPLICATE.value: "CANCELLED",
+}
+_GIVEN_BACK = {S.TRIAGED.value, S.AMBULANCE_REQUESTED.value}
+
+
+def responder_assignments(responder_id: int, limit: int = 50, before_id: int | None = None,
+                          with_emergency_type: bool = False) -> list[dict]:
+    """A vehicle's missions, newest first: one row per assignment (offer until release), with when it was accepted,
+    reached the scene and ended, and how it ended. No patient data; `emergency_type` only when asked for (clinical view).
+    `before_id` pages back: pass the last row's `assignment_id`."""
+    r = get_responder(responder_id)
+    me = f"{'bike' if r['type'] == 'BIKE' else 'ambulance'}:{r['code']}"
+    rows = _all(
+        "SELECT ra.id AS assignment_id, ra.case_id, c.code AS case_code, c.priority, c.emergency_type, c.outcome, "
+        "a.name AS area, w.name AS ward, ra.started_at, ra.ended_at FROM responder_assignments ra "
+        "JOIN cases c ON c.id = ra.case_id LEFT JOIN areas a ON a.id = c.area_id LEFT JOIN wards w ON w.id = c.ward_id "
+        "WHERE ra.responder_id = ?" + (" AND ra.id < ?" if before_id is not None else "") + " ORDER BY ra.id DESC LIMIT ?",
+        (responder_id, *([before_id] if before_id is not None else []), limit),
+    )
+    events: dict[int, list[dict]] = {}
+    ids = sorted({row["case_id"] for row in rows})
+    if ids:
+        for e in _all(f"SELECT case_id, at, from_status, to_status, actor FROM case_events WHERE case_id IN ({','.join('?' * len(ids))}) "
+                      "ORDER BY at, id", tuple(ids)):
+            if e["from_status"] != e["to_status"]:  # a note on the case (priority rules, a hospital pre-alert), not a step
+                events.setdefault(e["case_id"], []).append(e)
+    accepted = S.BIKE_EN_ROUTE.value if r["type"] == "BIKE" else S.AMBULANCE_EN_ROUTE.value
+    offered = S.BIKE_ASSIGNED.value if r["type"] == "BIKE" else S.AMBULANCE_ASSIGNED.value
+    releases = {s.value for s in (RELEASES_BIKE if r["type"] == "BIKE" else RELEASES_AMBULANCE)}
+    out = []
+    for row in rows:
+        # The events of this assignment: after its offer, until the event that released the vehicle. Taken by their
+        # order, not by the clock: an offer, its release and the next offer can carry the same millisecond.
+        of_case = events.get(row["case_id"], [])
+        start = max((i for i, e in enumerate(of_case) if e["to_status"] == offered and e["at"] <= row["started_at"]), default=None)
+        mine = []
+        for e in of_case[start + 1:] if start is not None else []:
+            mine.append(e)
+            if e["to_status"] in releases:
+                break
+        if start is None:  # the vehicle joined without an offer of its own (an ambulance sent while the case was moving on)
+            mine = [e for e in of_case if e["at"] >= row["started_at"] and (row["ended_at"] is None or e["at"] <= row["ended_at"])]
+
+        def first(status: str) -> str | None:
+            return next((e["at"] for e in mine if e["to_status"] == status), None)
+
+        if row["ended_at"] is None:
+            result = "ACTIVE"
+        elif not mine:
+            result = "ENDED"
+        elif mine[-1]["to_status"] in _GIVEN_BACK:
+            result = "DECLINED" if mine[-1]["actor"] == me else "WITHDRAWN"
+        else:
+            result = _ASSIGNMENT_RESULT.get(mine[-1]["to_status"], "ENDED")
+        item = {
+            "assignment_id": row["assignment_id"],
+            "case_id": row["case_id"],
+            "case_code": row["case_code"],
+            "priority": row["priority"],
+            "area": row["area"],
+            "ward": row["ward"],
+            "offered_at": row["started_at"],
+            "accepted_at": first(accepted),
+            "on_scene_at": first(S.BIKE_ON_SCENE.value) if r["type"] == "BIKE" else None,
+            "picked_up_at": first(S.PATIENT_PICKED_UP.value),
+            "ended_at": row["ended_at"],
+            "result": result,
+            "completed": result in ("HANDED_OVER", "CLOSED_ON_SCENE"),
+            "outcome": row["outcome"] if result == "CLOSED_ON_SCENE" else None,
+        }
+        if with_emergency_type:
+            item["emergency_type"] = row["emergency_type"]
+        out.append(item)
+    return out
+
+
+def list_sos(responder_id: int | None = None, open_only: bool = False, limit: int = 100) -> list[dict]:
+    where, args = [], []
+    if responder_id is not None:
+        where.append("s.responder_id = ?")
+        args.append(responder_id)
+    if open_only:
+        where.append("s.resolved_at IS NULL")
+    sql = _SOS_SELECT + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY s.id DESC LIMIT ?"
+    return [_sos(r) for r in _all(sql, (*args, limit))]
+
+
+def sos_is_open(sos_id: int) -> bool:
+    return _one("SELECT id FROM responder_sos WHERE id = ? AND resolved_at IS NULL", (sos_id,)) is not None
+
+
+def raise_sos(responder_id: int, rider_id: int | None, actor: str, lat: float | None, lng: float | None,
+              accuracy_m: float | None, note: str | None) -> tuple[dict, dict | None]:
+    """Record an SOS and alert dispatch. Returns (sos, alert). A vehicle has one open SOS at a time: pressing again
+    only updates its position and returns it with alert None. Never refused for a missing position: the vehicle's
+    last known one is used instead."""
+    r = get_responder(responder_id)
+    with _tx():
+        open_ = _one("SELECT id FROM responder_sos WHERE responder_id = ? AND resolved_at IS NULL ORDER BY id DESC LIMIT 1", (responder_id,))
+        if open_:
+            if lat is not None and lng is not None:
+                conn().execute("UPDATE responder_sos SET lat = ?, lng = ?, accuracy_m = ? WHERE id = ?", (lat, lng, accuracy_m, open_["id"]))
+            return get_sos(open_["id"]), None
+        phone_fix = lat is not None and lng is not None
+        if not phone_fix:
+            lat, lng, accuracy_m = r["lat"], r["lng"], None
+        at = now_iso()
+        cur = conn().execute(
+            "INSERT INTO responder_sos (responder_id, rider_id, raised_by, case_id, lat, lng, accuracy_m, note, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (responder_id, rider_id, actor, r["current_case_id"], lat, lng, accuracy_m, note, at),
+        )
+        sos_id = cur.lastrowid
+        rider = _one("SELECT name FROM riders WHERE id = ?", (rider_id,)) if rider_id else None
+        who = r["code"] + (f" ({rider['name']})" if rider else "")
+        where = f"{lat:.5f}, {lng:.5f}" + ("" if phone_fix else " (last known position)")
+        text = f"SOS from {who}" + (f" on {r['case_code']}" if r["case_code"] else "") + f" at {where}" + (f". {note}" if note else "")
+        setting = alert_setting("RESPONDER_SOS")
+        roles = setting["roles"] if setting and setting["roles"] else ["DISPATCH", "OPERATIONS"]  # never silenced
+        alert = create_alert("RESPONDER_SOS", r["current_case_id"], sos_id, "CRITICAL", text, roles, at)
+        conn().execute("UPDATE responder_sos SET alert_id = ? WHERE id = ?", (alert["id"], sos_id))
+    return get_sos(sos_id), alert
+
+
+def resolve_sos(sos_id: int, actor: str, resolution: str) -> tuple[dict, dict | None]:
+    """Close an SOS and its alert. Returns (sos, resolved alert); closing one already closed changes nothing."""
+    s = get_sos(sos_id)
+    if not s["open"]:
+        return s, None
+    with _tx():
+        at = now_iso()
+        conn().execute(
+            "UPDATE responder_sos SET resolved_at = ?, resolved_by = ?, resolution = ? WHERE id = ? AND resolved_at IS NULL",
+            (at, actor, resolution, sos_id),
+        )
+        alert = resolve_alert(s["alert_id"], at) if s["alert_id"] else None
+    return get_sos(sos_id), alert
+
+
 # ---------------------------------------------------------------- users and the login log
 
 _USER_SELECT = (
@@ -1246,10 +1419,114 @@ def lock_seconds_left(user: dict) -> int:
     return max(0, int((parse_iso(user["locked_until"]) - datetime.now(timezone.utc)).total_seconds()) + 1)
 
 
+# ---------------------------------------------------------------- riders: sign-in by phone code
+
+def normalize_phone(text: str) -> str:
+    """+<country><number>. A ten-digit number, with or without a leading 0 or 91, is taken as an Indian mobile."""
+    digits = re.sub(r"[ ()\-]", "", text.strip())
+    if re.fullmatch(r"(0|91)?[6-9][0-9]{9}", digits):
+        return "+91" + digits[-10:]
+    if re.fullmatch(r"\+91[6-9][0-9]{9}|\+(?!91)[1-9][0-9]{7,14}", digits):
+        return digits
+    raise BadRequest("Enter a valid mobile phone number, for example 98765 43210")
+
+
+_IST = timezone(timedelta(hours=5, minutes=30))
+_RIDER_SELECT = (
+    "SELECT d.*, r.code AS responder_code, "
+    "(SELECT MIN(u.id) FROM users u WHERE u.responder_id = d.responder_id AND u.active = 1) AS user_id "
+    "FROM riders d JOIN responders r ON r.id = d.responder_id"
+)
+
+
+def get_rider(rider_id: int) -> dict | None:
+    """`user_id` is the bike's own account, the one a rider acts as (None: the bike has no active account)."""
+    rider = _one(_RIDER_SELECT + " WHERE d.id = ?", (rider_id,))
+    if rider:
+        rider["missing_details"] = crew_rules.missing_details(rider, datetime.now(_IST).date().isoformat())
+    return rider
+
+
+def check_details_complete(rider: dict) -> None:
+    """Nobody works before the dashboard team has their ID proof and (for those who drive) a valid licence."""
+    if rider["missing_details"]:
+        raise Conflict("DETAILS_MISSING", "You cannot go online yet. Ask the dashboard team to update: " + ", ".join(rider["missing_details"]) + ".")
+
+
+def find_rider(phone: str) -> dict | None:
+    return _one(_RIDER_SELECT + " WHERE d.phone = ?", (phone,))
+
+
+def set_rider_code(rider_id: int, code_hash: str, ttl_sec: int) -> None:
+    """Replaces any earlier code."""
+    until = (datetime.now(timezone.utc) + timedelta(seconds=ttl_sec)).isoformat(timespec="milliseconds")
+    conn().execute(
+        "INSERT INTO rider_codes (rider_id, code_hash, expires_at, tries) VALUES (?, ?, ?, 0) "
+        "ON CONFLICT(rider_id) DO UPDATE SET code_hash = excluded.code_hash, expires_at = excluded.expires_at, tries = 0",
+        (rider_id, code_hash, until),
+    )
+
+
+def use_rider_code(rider_id: int, code_hash: str) -> bool:
+    """One try at the rider's code. It works once, until it expires, and for a limited number of tries."""
+    with _tx():  # hosted, several instances check codes at once: the check and the use must be one step
+        row = _one("SELECT * FROM rider_codes WHERE rider_id = ?", (rider_id,))
+        if not row or row["tries"] >= config.OTP_MAX_TRIES or parse_iso(row["expires_at"]) <= datetime.now(timezone.utc):
+            return False
+        if not hmac.compare_digest(row["code_hash"], code_hash):
+            conn().execute("UPDATE rider_codes SET tries = tries + 1 WHERE rider_id = ?", (rider_id,))
+            return False
+        conn().execute("DELETE FROM rider_codes WHERE rider_id = ?", (rider_id,))
+        conn().execute("UPDATE riders SET last_login_at = ? WHERE id = ?", (now_iso(), rider_id))
+        return True
+
+
+# ---------------------------------------------------------------- push: which phones to tell about an offer
+
+def save_push_token(token: str, user_id: int, rider_id: int | None) -> None:
+    """A phone belongs to whoever signed in on it last."""
+    conn().execute(
+        "INSERT INTO push_tokens (token, user_id, rider_id, updated_at) VALUES (?, ?, ?, ?) "
+        "ON CONFLICT(token) DO UPDATE SET user_id = excluded.user_id, rider_id = excluded.rider_id, updated_at = excluded.updated_at",
+        (token, user_id, rider_id, now_iso()),
+    )
+
+
+def remove_push_token(token: str, user_id: int | None = None) -> None:
+    conn().execute("DELETE FROM push_tokens WHERE token = ? AND user_id = COALESCE(?, user_id)", (token, user_id))
+
+
+def push_tokens(responder_id: int) -> list[str]:
+    """Not the phones of riders who were deactivated or moved to another bike since they signed in."""
+    return [r["token"] for r in _all(
+        "SELECT p.token FROM push_tokens p JOIN users u ON u.id = p.user_id LEFT JOIN riders d ON d.id = p.rider_id "
+        "WHERE u.responder_id = ? AND u.active = 1 AND (p.rider_id IS NULL OR (d.active = 1 AND d.responder_id = u.responder_id))",
+        (responder_id,),
+    )]
+
+
+def claim_push(assignment_id: int) -> bool:
+    """True once per assignment, whoever asks first: that caller sends the push message for the offer."""
+    done = conn().execute("UPDATE responder_assignments SET pushed_at = ? WHERE id = ? AND pushed_at IS NULL", (now_iso(), assignment_id))
+    return done.rowcount == 1
+
+
+def open_offer(case: dict) -> dict | None:
+    """The assignment waiting for an answer on this case: {responder_id, assignment_id, started_at}, or None."""
+    field = {S.BIKE_ASSIGNED.value: "bike_id", S.AMBULANCE_ASSIGNED.value: "ambulance_id"}.get(case["status"])
+    if not field:
+        return None
+    return _one(
+        "SELECT id AS assignment_id, responder_id, started_at FROM responder_assignments "
+        "WHERE case_id = ? AND responder_id = ? AND ended_at IS NULL ORDER BY id DESC",
+        (case["id"], case[field]),
+    )
+
+
 # ---------------------------------------------------------------- stats
 
 def stats() -> dict:
-    active = list_cases("active", limit=1000)
+    active = list_cases("active")
     today = datetime.now(timezone.utc).date().isoformat()
     closed_today = _all("SELECT * FROM cases WHERE closed_at >= ? AND deleted_at IS NULL", (today,))
     closed_ids = [c["id"] for c in closed_today]
@@ -1836,3 +2113,165 @@ def chat_unread(reader_actor: str) -> dict[int, int]:
         (reader_actor, reader_actor),
     )
     return {r["case_id"]: r["n"] for r in rows}
+
+
+# ---------------------------------------------------------------- ambulance crew: shifts and the vehicle check
+
+class Conflict(RuntimeError):
+    """The request is valid but the record is not in a state that allows it. `code` tells the app which case it is."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def crew_member(rider_id: int | None, responder_id: int | None) -> dict:
+    """The signed-in ambulance crew member, or Conflict: a password sign-in for the vehicle is not a person,
+    and a bike rider is not crew."""
+    rider = get_rider(rider_id) if rider_id else None
+    if not rider or rider["crew_role"] not in crew_rules.CREW_ROLES:
+        raise Conflict("NOT_CREW", "Sign in with your phone number as ambulance crew to go on duty")
+    if not rider["active"] or rider["responder_id"] != responder_id:
+        raise Conflict("NOT_CREW", "You are no longer on this ambulance. Sign in again.")
+    return rider
+
+
+_SHIFT_SELECT = (
+    "SELECT s.*, d.name AS crew_name, d.crew_role, r.code AS responder_code FROM crew_shifts s "
+    "JOIN riders d ON d.id = s.rider_id JOIN responders r ON r.id = s.responder_id"
+)
+
+
+def _shift_out(s: dict) -> dict:
+    check = _one(
+        "SELECT id, readiness, problems, submitted_at, template_version FROM vehicle_checklists WHERE shift_id = ? ORDER BY id DESC LIMIT 1",
+        (s["id"],),
+    )
+    if check:
+        check["problems"] = json.loads(check["problems"])
+    return {**s, "open": s["ended_at"] is None, "checklist": check}
+
+
+def get_shift(shift_id: int) -> dict:
+    s = _one(_SHIFT_SELECT + " WHERE s.id = ?", (shift_id,))
+    if not s:
+        raise NotFound(f"Shift {shift_id} not found")
+    return _shift_out(s)
+
+
+def open_shift(rider_id: int) -> dict | None:
+    s = _one(_SHIFT_SELECT + " WHERE s.rider_id = ? AND s.ended_at IS NULL", (rider_id,))
+    return _shift_out(s) if s else None
+
+
+def list_shifts(responder_id: int | None = None, open_only: bool = False, limit: int = 200) -> list[dict]:
+    where = [w for w in ("s.responder_id = ?" if responder_id else "", "s.ended_at IS NULL" if open_only else "") if w]
+    sql = _SHIFT_SELECT + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY s.id DESC LIMIT ?"
+    return [_shift_out(s) for s in _all(sql, ((responder_id,) if responder_id else ()) + (limit,))]
+
+
+def _close_shift(shift_id: int, actor: str, reason: str, odometer_km: int | None = None) -> None:
+    conn().execute(
+        "UPDATE crew_shifts SET ended_at = ?, ended_by = ?, end_reason = ?, odometer_end_km = ? WHERE id = ? AND ended_at IS NULL",
+        (now_iso(), actor, reason, odometer_km, shift_id),
+    )
+
+
+def start_shift(rider: dict, actor: str, odometer_km: int | None) -> tuple[dict, bool]:
+    """Opens this person's shift on their ambulance. Pressing Start again returns the open shift (False: nothing new)."""
+    with _tx():
+        current = _one("SELECT * FROM crew_shifts WHERE rider_id = ? AND ended_at IS NULL", (rider["id"],))
+        if current and current["responder_id"] == rider["responder_id"]:
+            return get_shift(current["id"]), False
+        if current:  # moved to another ambulance since: that shift is over
+            _close_shift(current["id"], actor, "MOVED_TO_OTHER_VEHICLE")
+        cur = conn().execute(
+            "INSERT INTO crew_shifts (rider_id, responder_id, started_at, odometer_start_km) VALUES (?, ?, ?, ?)",
+            (rider["id"], rider["responder_id"], now_iso(), odometer_km),
+        )
+    return get_shift(cur.lastrowid), True
+
+
+def end_shift(rider: dict, actor: str, odometer_km: int | None) -> tuple[dict, dict | None]:
+    """Closes this person's shift. When nobody of the crew is left on duty, the ambulance goes OFFLINE (it cannot
+    take a case nobody will drive). Refused while the ambulance is on a case. Returns the shift and the responder
+    when its status changed."""
+    with _tx():
+        current = _one("SELECT * FROM crew_shifts WHERE rider_id = ? AND ended_at IS NULL", (rider["id"],))
+        if not current:
+            raise Conflict("SHIFT_CLOSED", "You are not on duty")
+        r = get_responder(current["responder_id"])
+        if r["status"] == "BUSY":
+            raise Conflict("ON_TRIP", f"{r['code']} is on case {r['case_code']}. Finish the trip first.")
+        _close_shift(current["id"], actor, "ENDED_BY_CREW", odometer_km)
+        others = _one("SELECT COUNT(*) AS n FROM crew_shifts WHERE responder_id = ? AND ended_at IS NULL", (r["id"],))["n"]
+        changed = None
+        if not others and r["status"] != "OFFLINE":
+            conn().execute("UPDATE responders SET status = 'OFFLINE' WHERE id = ?", (r["id"],))
+            changed = get_responder(r["id"])
+    return get_shift(current["id"]), changed
+
+
+def close_shifts_not_held(rider: dict, actor: str) -> list[dict]:
+    """After an admin deactivated a crew member or moved them to another vehicle, their open shift ends."""
+    current = _one("SELECT * FROM crew_shifts WHERE rider_id = ? AND ended_at IS NULL", (rider["id"],))
+    if not current or (rider["active"] and rider["responder_id"] == current["responder_id"]):
+        return []
+    _close_shift(current["id"], actor, "DEACTIVATED" if not rider["active"] else "MOVED_TO_OTHER_VEHICLE")
+    return [get_shift(current["id"])]
+
+
+def checklist_template(responder_id: int) -> dict:
+    return crew_rules.template(get_responder(responder_id)["ambulance_level"])
+
+
+def submit_checklist(rider: dict, shift_id: int, template_version: int, items: list[dict]) -> dict:
+    """Stores the crew's vehicle check and computes whether the ambulance is ready. A NOT_READY check while the
+    ambulance is AVAILABLE takes it off the board (OFFLINE): it must not be sent on a case."""
+    with _tx():
+        shift = _one("SELECT * FROM crew_shifts WHERE id = ?", (shift_id,))
+        if not shift or shift["rider_id"] != rider["id"] or shift["ended_at"] or shift["responder_id"] != rider["responder_id"]:
+            raise Conflict("SHIFT_CLOSED", "This shift is over. Start a new one.")
+        tpl = checklist_template(shift["responder_id"])
+        if template_version != tpl["version"]:
+            raise Conflict("VERSION_CONFLICT", "The checklist has changed. Load it again.")
+        known = {i["key"] for i in tpl["items"]}
+        answers = {i["key"]: i for i in items if i["key"] in known}
+        missing = crew_rules.missing(tpl, answers)
+        if missing:
+            raise BadRequest("Answer every required item: " + ", ".join(missing))
+        readiness, problems = crew_rules.readiness(tpl, answers)
+        cur = conn().execute(
+            "INSERT INTO vehicle_checklists (shift_id, responder_id, rider_id, template_version, items, readiness, problems, submitted_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (shift_id, shift["responder_id"], rider["id"], template_version, json.dumps(list(answers.values())), readiness,
+             json.dumps(problems), now_iso()),
+        )
+        changed = None
+        if readiness == crew_rules.NOT_READY:
+            r = get_responder(shift["responder_id"])
+            if r["status"] == "AVAILABLE":
+                conn().execute("UPDATE responders SET status = 'OFFLINE' WHERE id = ?", (r["id"],))
+                changed = get_responder(r["id"])
+    out = get_checklist(cur.lastrowid)
+    return {**out, "responder": changed}
+
+
+def get_checklist(checklist_id: int) -> dict:
+    row = _one("SELECT * FROM vehicle_checklists WHERE id = ?", (checklist_id,))
+    if not row:
+        raise NotFound(f"Checklist {checklist_id} not found")
+    return {**row, "items": json.loads(row["items"]), "problems": json.loads(row["problems"])}
+
+
+def check_crew_may_go_available(rider: dict) -> None:
+    """A crew member signed in by phone puts the ambulance on the board only during their shift and after a vehicle
+    check that passed. (Password sign-ins for the vehicle, such as the simulator, are not people and are not held.)"""
+    shift = open_shift(rider["id"])
+    if not shift or shift["responder_id"] != rider["responder_id"]:
+        raise Conflict("SHIFT_CLOSED", "Start your shift first")
+    check = shift["checklist"]
+    if not check:
+        raise Conflict("CHECKLIST_INCOMPLETE", "Do the vehicle check first")
+    if check["readiness"] == crew_rules.NOT_READY:
+        raise Conflict("VEHICLE_NOT_READY", "The vehicle check did not pass: " + ", ".join(check["problems"]))

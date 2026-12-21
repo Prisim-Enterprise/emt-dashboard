@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from . import config, pg
+from . import push
 from . import services as svc
 from .db import clock_override, parse_iso
 from .realtime import hub
@@ -30,11 +31,13 @@ ACTOR = "system:escalation"
 SEVERITY = {
     "NEW_CRITICAL_SOS": "CRITICAL",
     "NO_RESPONDER_AVAILABLE": "CRITICAL",
+    "AMBULANCE_NEEDED": "CRITICAL",
     "ACCEPT_TIMEOUT": "WARNING",
     "POSSIBLE_DUPLICATE": "WARNING",
     "HOSPITAL_DECLINED": "CRITICAL",
     "HOSPITAL_NO_RESPONSE": "WARNING",
     "SOS_RATE_EXCEEDED": "WARNING",
+    "RESPONDER_SOS": "CRITICAL",
     "SLA_ASSIGN_BREACH": "WARNING",
     "SLA_ON_SCENE_BREACH": "WARNING",
     "DOCTOR_DECISION_NEEDED": "CRITICAL",
@@ -106,7 +109,7 @@ def _available_responders() -> dict[str, set[int]]:
 def _expire_unaccepted(now: datetime, changes: Changes, guard) -> None:
     timeout = timedelta(seconds=svc.dispatch_setting("accept_timeout_sec", config.ACCEPT_TIMEOUT_SEC))
     waiting = [
-        c for c in svc.list_cases("active", limit=1000)
+        c for c in svc.list_cases("active")
         if c["status"] in (S.BIKE_ASSIGNED.value, S.AMBULANCE_ASSIGNED.value)
     ]
     for c in waiting:
@@ -177,6 +180,9 @@ def _raise_alerts(now: datetime, cases: dict[int, dict], available: dict, change
         _doctor_step(now, c, changes)
         if c["priority"] == "CRITICAL" and c["status"] in (S.NEW.value, S.TRIAGED.value):
             _alert("NEW_CRITICAL_SOS", c, 0, f"Critical SOS {c['code']} in {c['area']}: {c['description'] or 'no description'}", now, changes)
+        if c["status"] == S.AMBULANCE_REQUESTED.value and c["bike_id"]:  # the bike reported that the patient needs a hospital
+            _alert("AMBULANCE_NEEDED", c, len(svc.tried_responders(c["id"])),  # again if an ambulance declined or timed out
+                   f"{c['bike_code']} needs an ambulance for {c['code']} in {c['area']}", now, changes)
         if _nobody_free(c, available):
             tried = len(svc.tried_responders(c["id"]))
             extra = f" ({tried} already tried)" if tried else ""
@@ -226,6 +232,8 @@ def _hospital_alerts(now: datetime, c: dict, changes: Changes) -> None:
 
 def _still_true(alert: dict, case: dict | None, available: dict) -> bool:
     """Is the condition behind an open alert still true? A closed or missing case clears everything."""
+    if alert["alert_type"] == "RESPONDER_SOS":  # a person in danger: open until resolved, whatever the case does
+        return svc.sos_is_open(alert["stage"])
     if case is None or not case["is_active"]:
         return False
     kind, status = alert["alert_type"], Status(case["status"])
@@ -237,6 +245,8 @@ def _still_true(alert: dict, case: dict | None, available: dict) -> bool:
         return status == S.NEW
     if kind == "ACCEPT_TIMEOUT":
         return status not in _ACCEPTED
+    if kind == "AMBULANCE_NEEDED":
+        return status == S.AMBULANCE_REQUESTED
     if kind == "NO_RESPONDER_AVAILABLE":
         return _nobody_free(case, available)
     if kind == "POSSIBLE_DUPLICATE":
@@ -284,6 +294,7 @@ async def publish(changes: Changes) -> None:
     for case_id in changes.cases:
         case = svc.get_case(case_id)
         await hub.broadcast({"type": "case", "case": case}, on_case=svc.responders_on_case(case))
+        push.offer(case)
     for rid in changes.responders:
         await hub.broadcast({"type": "responder", "responder": svc.get_responder(rid)})
     if changes.cases or changes.responders:

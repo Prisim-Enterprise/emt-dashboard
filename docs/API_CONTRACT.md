@@ -117,7 +117,7 @@ Content-Type: application/json
   "install_id": 52,
   "access_token": "<jwt>",
   "token_type": "bearer",
-  "expires_at": "2027-06-09T11:03:47.784+00:00"
+  "expires_at": "2027-06-19T10:33:00.097+00:00"
 }
 ```
 
@@ -136,7 +136,7 @@ Authorization: Bearer <token>
 {
   "access_token": "<jwt>",
   "token_type": "bearer",
-  "expires_at": "2027-06-09T11:03:47.815+00:00"
+  "expires_at": "2027-06-19T10:33:00.109+00:00"
 }
 ```
 
@@ -180,10 +180,10 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261217-0001",
+  "code": "EMT-261221-0001",
   "status": "NEW",
   "priority": "HIGH",
-  "created_at": "2026-12-11T11:03:47.823+00:00",
+  "created_at": "2026-12-21T10:33:00.125+00:00",
   "bike": null,
   "ambulance": null,
   "attached": false
@@ -207,10 +207,10 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261217-0001",
+  "code": "EMT-261221-0001",
   "status": "NEW",
   "priority": "HIGH",
-  "created_at": "2026-12-11T11:03:47.823+00:00",
+  "created_at": "2026-12-21T10:33:00.125+00:00",
   "bike": null,
   "ambulance": null,
   "attached": true,
@@ -233,10 +233,10 @@ Authorization: Bearer <token>
 [
   {
     "id": 1,
-    "code": "EMT-261217-0001",
+    "code": "EMT-261221-0001",
     "status": "BIKE_ON_SCENE",
     "priority": "HIGH",
-    "created_at": "2026-12-11T11:03:47.823+00:00",
+    "created_at": "2026-12-21T10:33:00.125+00:00",
     "bike": {
       "code": "B-JAY-2",
       "eta_min": null,
@@ -249,6 +249,21 @@ Authorization: Bearer <token>
     "ambulance": null
   }
 ]
+```
+
+
+#### `GET /api/announcements`
+
+The current announcements the admin sent to the customer app, newest first. The same announcements also arrive in the inbox (`GET /api/app/v1/notifications`, type `general`), so an app that shows the inbox needs nothing more.
+
+**Request**
+```http
+GET /api/announcements
+Authorization: Bearer <token>
+```
+**Response** `200`
+```json
+[]
 ```
 
 
@@ -265,10 +280,10 @@ Authorization: Bearer <token>
 ```json
 {
   "id": 1,
-  "code": "EMT-261217-0001",
+  "code": "EMT-261221-0001",
   "status": "BIKE_ON_SCENE",
   "priority": "HIGH",
-  "created_at": "2026-12-11T11:03:47.823+00:00",
+  "created_at": "2026-12-21T10:33:00.125+00:00",
   "bike": {
     "code": "B-JAY-2",
     "eta_min": null,
@@ -325,7 +340,7 @@ Content-Type: application/json
 {
   "ok": true,
   "rating": 5,
-  "feedback_at": "2026-12-11T11:03:48.682+00:00"
+  "feedback_at": "2026-12-21T10:33:00.534+00:00"
 }
 ```
 
@@ -358,17 +373,17 @@ Authorization: Bearer <token>
 ```json
 {
   "id": 52,
-  "username": "install-7d228fca",
+  "username": "install-bca214eb",
   "display_name": "App install",
   "role": "USER_APP",
   "responder_id": null,
   "hospital_id": null,
-  "actor": "user-app:install-7d228fca",
+  "actor": "user-app:install-bca214eb",
   "must_change_password": false,
   "permissions": [
+    "announcements.read",
     "cases.caller",
-    "cases.create",
-    "... 4 more"
+    "... 5 more"
   ]
 }
 ```
@@ -460,7 +475,8 @@ Authorization: Bearer <token>
     "HANDED_OVER": [
       "CLOSED"
     ]
-  }
+  },
+  "control_room_phone": null
 }
 ```
 
@@ -478,21 +494,6 @@ GET /api/health
 {
   "ok": true
 }
-```
-
-
-#### `GET /api/announcements`
-
-The current announcements the admin sent to the customer app, newest first. The same announcements also arrive in the inbox (`GET /api/app/v1/notifications`, type `general`), so an app that shows the inbox needs nothing more.
-
-**Request**
-```http
-GET /api/announcements
-Authorization: Bearer <token>
-```
-**Response** `200`
-```json
-[]
 ```
 
 
@@ -555,7 +556,6 @@ Authorization: Bearer <token>
   "detail": "This sign-in is not valid on the server"
 }
 ```
-The `detail` of a `401` says which it was: `Not authenticated` (no token sent), `Your sign-in has expired`, `This sign-in is not valid on the server` (not signed by this server, or damaged) or `This account is no longer active`. Treat every `401` the same way (sign in again); the wording is for showing to the person.
 
 *403: a case this install did not create*
 
@@ -665,10 +665,10 @@ A `case` message when a bike has been assigned:
   "type": "case",
   "case": {
     "id": 1,
-    "code": "EMT-261217-0001",
+    "code": "EMT-261221-0001",
     "status": "BIKE_ASSIGNED",
     "priority": "HIGH",
-    "created_at": "2026-12-11T11:03:47.823+00:00",
+    "created_at": "2026-12-21T10:33:00.125+00:00",
     "bike": {
       "code": "B-JAY-3",
       "eta_min": 1.9,
@@ -730,7 +730,7 @@ Tests: `backend/tests/test_customer_app.py`, `backend/tests/test_supabase_sign_i
 | Records | `GET /records`; `POST /records` (multipart `id, patientId, type, title, documentDate, notes, file`; create-or-return by id; JPG, PNG or PDF checked by content; 10 MB); `GET /records/{id}/file`; `PATCH /records/{id}` (sharing consent, logged, or an edit); `DELETE /records/{id}` |
 | Services | `GET /services`: `{ data: [{ option, category, priceInr, priceUnit: "visit\|day", durationMinutes, active, updatedAt }] }`, every service in display order, paused ones too (`active: false`, the app hides them). Staff change prices and pause services on the Bookings page (`GET /api/services`, `PUT /api/services/{option}` `{ priceInr?, active? }`, permission `services.manage`: Admin and Operations; audited) |
 | Bookings | `GET /bookings/slots?option=&date=` (the day in IST; fixed windows, at least an hour ahead, a week at most; empty for a paused service), `POST /bookings` (price copied from the current catalog; `expectedPriceInr`, if sent, must match it or `409`; a paused service: `409`; later price changes never touch a booking), `GET /bookings`, `PATCH /bookings/{id}` (reschedule), `POST /bookings/{id}/cancel` (no change within 2 hours of the start: `409`), `POST /bookings/{id}/payment/order`, `POST /bookings/{id}/payment/verify`, `POST /bookings/{id}/feedback` `{ rating: 1-5, comment? }` (once, after the visit is over; otherwise `409`; returns the booking). A booking carries `feedback: { rating, comment, at }` or `null`; staff see it on the Bookings page |
-| Inbox | `GET /notifications` (newest first; booking, payment and SOS events add entries). SOS entries (`type: "sos"`): received, responder on the way, responder arrived, ambulance on the way, on the way to hospital, reached the hospital, completed, cancelled, joined with another report; never clinical detail or the hospital's name; `route` is `/tracking/{case id}` while open and `/cases/{case id}` once over. An assignment the crew has not accepted yet adds none. When a visit ends, "How was our service?" asks for a rating, once (not for funeral services), `POST /notifications/{id}/read`, `POST /notifications/read-all`. Each new entry is also sent at once on the install's live feed (`/ws`) as `{ "type": "notification", "notification": { id, type, createdAt, title, body, route, read, announcement } }`, the same shape as the list. Nothing is replayed: load the list after every (re)connect. `announcement: true` marks an announcement from the control room: the app shows it as a pop-up until the user taps OK, then marks it read |
+| Inbox | `GET /notifications` (newest first; booking, payment and SOS events add entries). SOS entries (`type: "sos"`): received, responder on the way, responder arrived, ambulance on the way, on the way to hospital, reached the hospital, completed, cancelled, joined with another report; never clinical detail or the hospital's name; `route` is `/tracking/{case id}` while open and `/cases/{case id}` once over. An assignment the crew has not accepted yet adds none. When a visit ends, "How was our service?" asks for a rating, once (not for funeral services), `POST /notifications/{id}/read`, `POST /notifications/read-all`. Each new entry is also sent at once on the install's live feed (`/ws`) as `{ "type": "notification", "notification": { id, type, createdAt, title, body, route, read } }`, the same shape as the list. Nothing is replayed: load the list after every (re)connect |
 | Push | `POST /me/devices` (upsert), `DELETE /me/devices/{token}` |
 
 **Doctors' side (dashboard).** `GET /api/patients?q=&case_id=&page=`, `GET /api/patients/{install}/{patient}`, `.../photo` and `GET /api/patients/{install}/records/{id}/file` need `patients.view` (doctors and admins). They show customers whose consent version is 2 or later, and only documents whose `sharedWithDoctorsAt` is set; anything else is `404`. Every profile or document opened is in the audit log (`PATIENT_ACCESS`). Files answer `503` while the file storage is unreachable: try again later.
@@ -747,8 +747,10 @@ ambulance app's endpoints and what differs. A responder account is bound to **on
 
 ### 2.1 Signing in and refreshing the token
 
-The dashboard admin creates one account per vehicle (the username is the vehicle code, for example `B-JAY-2`) with a temporary password. The first sign-in
-must change that password (`POST /api/me/password`); until then every other call returns `403` with the header `X-Must-Change-Password: 1`.
+Apps cannot sign up. The dashboard team creates one login per vehicle on **Admin > Fleet > Create login** (the username is the vehicle code, for example
+`B-JAY-2`) and gives the username and password to the crew. A vehicle login keeps that password, also after an admin resets it (the old one stops
+working at once). Only a person's account is forced to change a temporary password: then every other call returns `403` with the header
+`X-Must-Change-Password: 1` until `POST /api/me/password` succeeds; an app should still handle that answer.
 
 #### `POST /api/auth/login`
 
@@ -769,7 +771,7 @@ Content-Type: application/json
 {
   "access_token": "<jwt>",
   "token_type": "bearer",
-  "expires_at": "2026-12-11T23:03:48.810+00:00",
+  "expires_at": "2026-12-21T22:33:00.583+00:00",
   "must_change_password": false,
   "user": {
     "id": 8,
@@ -781,9 +783,124 @@ Content-Type: application/json
     "actor": "bike:B-JAY-2",
     "must_change_password": false,
     "permissions": [
-      "cases.clinical",
-      "cases.transition.assigned",
-      "... 7 more"
+      "announcements.read",
+      "attendance.self",
+      "... 12 more"
+    ]
+  }
+}
+```
+
+
+A **rider** can sign in with their phone number instead, once the admin has added them on **Admin > Riders** and put them on a bike:
+
+#### `POST /api/auth/otp/request`
+
+Ask for a rider's one-time code by SMS. The answer is the same for a number that is not registered. A code lasts 5 minutes and 5 wrong tries; a new one replaces it. At most one per 30 seconds and 5 per hour for one number (`429` with `Retry-After`). `400`: not a mobile number. `503`: no SMS service is set up, so use the bike code and password. `dev_code` exists only on a development server without SMS.
+
+**Request**
+```http
+POST /api/auth/otp/request
+Content-Type: application/json
+
+{
+  "phone": "90000 00001"
+}
+```
+**Response** `200`
+```json
+{
+  "ok": true,
+  "expires_in_sec": 300,
+  "resend_after_sec": 30,
+  "dev_code": "300807"
+}
+```
+
+
+#### `POST /api/auth/otp/verify`
+
+Sign in with that code. The answer has the same shape as `login`: the rider acts as their bike (`actor`, `responder_id`), and `user.rider` says who it is. Ambulance crew sign in the same way and act as their ambulance (section 3.4). `401`: wrong or expired code. The token stops working (`401`) as soon as an admin deactivates the rider or moves them to another vehicle.
+
+**Request**
+```http
+POST /api/auth/otp/verify
+Content-Type: application/json
+
+{
+  "phone": "90000 00001",
+  "code": "300807"
+}
+```
+**Response** `200`
+```json
+{
+  "access_token": "<jwt>",
+  "token_type": "bearer",
+  "expires_at": "2026-12-21T22:33:00.601+00:00",
+  "must_change_password": false,
+  "user": {
+    "id": 8,
+    "username": "B-JAY-2",
+    "display_name": "B-JAY-2 device (demo)",
+    "role": "RESPONDER",
+    "responder_id": 2,
+    "hospital_id": null,
+    "actor": "bike:B-JAY-2",
+    "must_change_password": false,
+    "rider": {
+      "id": 1,
+      "name": "Demo Rider"
+    },
+    "permissions": [
+      "announcements.read",
+      "attendance.self",
+      "... 12 more"
+    ]
+  }
+}
+```
+
+
+Or with a **Firebase phone sign-in**, where Firebase sends the SMS instead of this server:
+
+#### `POST /api/auth/firebase`
+
+Sign in with a Firebase phone sign-in. The app signs in by phone through Firebase Authentication (Firebase sends the SMS and checks the code), asks Firebase for the ID token (`getIdToken`) and sends it here. The answer has the same shape as `otp/verify`. The server checks that the token was signed by Google for EMT's Firebase project, is unexpired, comes from a phone sign-in, and that the code was entered at most 30 days ago; the phone number is read from the token, never from the request. While the dashboard token (12 hours) can still be refreshed, use `POST /api/auth/refresh`; after that, send a fresh ID token here again, so the crew gets a new SMS about once in 30 days. `401`: the token is not acceptable or the sign-in is older than 30 days: sign out of Firebase and ask for a new code. `403`: the number is not an active rider or crew member with a vehicle login. `429` with `Retry-After`: 20 refused sign-ins from one address in 10 minutes. `503`: the server has no Firebase project set (`EMT_FIREBASE_PROJECT_ID`).
+
+**Request**
+```http
+POST /api/auth/firebase
+Content-Type: application/json
+
+{
+  "id_token": "<the Firebase ID token>"
+}
+```
+**Response** `200`
+```json
+{
+  "access_token": "<jwt>",
+  "token_type": "bearer",
+  "expires_at": "2026-12-21T22:33:01.026+00:00",
+  "must_change_password": false,
+  "user": {
+    "id": 8,
+    "username": "B-JAY-2",
+    "display_name": "B-JAY-2 device (demo)",
+    "role": "RESPONDER",
+    "responder_id": 2,
+    "hospital_id": null,
+    "actor": "bike:B-JAY-2",
+    "must_change_password": false,
+    "rider": {
+      "id": 1,
+      "name": "Demo Rider"
+    },
+    "permissions": [
+      "announcements.read",
+      "attendance.self",
+      "... 12 more"
     ]
   }
 }
@@ -807,6 +924,9 @@ Swap a still-valid token for a fresh one, for example every few hours or at the 
 
 ### 2.3 Endpoints the rider app may call
 
+Not for bike riders: `GET /api/crew/me`, `POST /api/crew/shift/start`, `POST /api/crew/shift/end`, `GET /api/crew/checklist/template` and
+`POST /api/crew/checklist` are for ambulance crew (section 3.4). A bike rider calling them gets `409` with `code` `NOT_CREW`.
+
 #### `GET /api/me`
 
 Who this token is. For a responder `responder_id` is the vehicle you act for.
@@ -828,9 +948,9 @@ Authorization: Bearer <token>
   "actor": "bike:B-JAY-3",
   "must_change_password": false,
   "permissions": [
-    "cases.clinical",
-    "cases.transition.assigned",
-    "... 7 more"
+    "announcements.read",
+    "attendance.self",
+    "... 12 more"
   ]
 }
 ```
@@ -855,6 +975,371 @@ Content-Type: application/json
 ```json
 {
   "detail": "The current password is wrong"
+}
+```
+
+
+#### `POST /api/me/push-token`
+
+Ask for a push message on this phone when your vehicle is offered a case, so a closed app can be woken. `token` is the Firebase Installation ID of the app (`onRegistered`), not the older registration token. Call it after each sign-in and whenever Firebase changes it. The message says only that there is an emergency and its priority (`data`: `type` `offer`, `case_id`); read the case from the API. Android channel `emergency_push`, sound `offer_alarm`, tag `offer`. `enabled` is `false` while the server has no Firebase project.
+
+**Request**
+```http
+POST /api/me/push-token
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "token": "<the Firebase Installation ID>"
+}
+```
+**Response** `200`
+```json
+{
+  "ok": true,
+  "enabled": false
+}
+```
+
+
+#### `POST /api/me/push-token/remove`
+
+No more push messages to this phone. Call it before signing out.
+
+**Request**
+```http
+POST /api/me/push-token/remove
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "token": "<the Firebase Installation ID>"
+}
+```
+**Response** `200`
+```json
+{
+  "ok": true
+}
+```
+
+
+#### `POST /api/responders/{responder_id}/sos`
+
+The rider or crew is in danger. Dispatch gets a critical `RESPONDER_SOS` alert at once, with the vehicle, the rider, the case it is on and the position. Send `lat`/`lng` (and `accuracy_m`) when the phone has a fix; leave both out when it has none and the vehicle's last known position is used: an SOS is never refused for its position. `note` is optional (300 characters). One open SOS per vehicle: pressing again answers `200` with the same SOS and only updates its position. `status` is `SENT`, then `ACKNOWLEDGED` (the control room has seen it: `acknowledged_by`, `acknowledged_at`), then `RESOLVED` (`resolved_by`, `resolution`). EMT's own vehicles only: a partner ambulance (`operator` `PARTNER`) gets `403` and nothing is recorded; its crew calls the control room. Each change also arrives on the live feed as an `sos` message (section 2.5). `GET /api/meta` gives `control_room_phone` (or `null`) for a "Call control room" button.
+
+**Request**
+```http
+POST /api/responders/2/sos
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "lat": 12.9352,
+  "lng": 77.6245,
+  "accuracy_m": 9,
+  "note": "Crowd turning hostile"
+}
+```
+**Response** `201`
+```json
+{
+  "id": 1,
+  "responder_id": 2,
+  "rider_id": null,
+  "raised_by": "bike:B-JAY-2",
+  "case_id": null,
+  "lat": 12.9352,
+  "lng": 77.6245,
+  "accuracy_m": 9.0,
+  "note": "Crowd turning hostile",
+  "created_at": "2026-12-21T10:33:01.096+00:00",
+  "alert_id": 1,
+  "resolved_at": null,
+  "resolved_by": null,
+  "resolution": null,
+  "responder_code": "B-JAY-2",
+  "responder_type": "BIKE",
+  "rider_name": null,
+  "case_code": null,
+  "acknowledged_at": null,
+  "acknowledged_by": null,
+  "escalation_level": 0,
+  "open": true,
+  "status": "SENT"
+}
+```
+
+
+#### `GET /api/responders/{responder_id}/sos`
+
+This vehicle's SOS history, newest first (50 at most).
+
+**Request**
+```http
+GET /api/responders/2/sos
+Authorization: Bearer <token>
+```
+**Response** `200`
+```json
+[
+  {
+    "id": 1,
+    "responder_id": 2,
+    "rider_id": null,
+    "raised_by": "bike:B-JAY-2",
+    "case_id": null,
+    "lat": 12.9352,
+    "lng": 77.6245,
+    "accuracy_m": 9.0,
+    "note": "Crowd turning hostile",
+    "created_at": "2026-12-21T10:33:01.096+00:00",
+    "alert_id": 1,
+    "resolved_at": null,
+    "resolved_by": null,
+    "resolution": null,
+    "responder_code": "B-JAY-2",
+    "responder_type": "BIKE",
+    "rider_name": null,
+    "case_code": null,
+    "acknowledged_at": null,
+    "acknowledged_by": null,
+    "escalation_level": 0,
+    "open": true,
+    "status": "SENT"
+  }
+]
+```
+
+
+#### `POST /api/responders/{responder_id}/sos/{sos_id}/cancel`
+
+The crew is safe after all, or pressed SOS by mistake: closes the SOS and its alert (`resolution` "Cancelled by the crew").
+
+**Request**
+```http
+POST /api/responders/2/sos/1/cancel
+Authorization: Bearer <token>
+```
+**Response** `200`
+```json
+{
+  "id": 1,
+  "responder_id": 2,
+  "rider_id": null,
+  "raised_by": "bike:B-JAY-2",
+  "case_id": null,
+  "lat": 12.9352,
+  "lng": 77.6245,
+  "accuracy_m": 9.0,
+  "note": "Crowd turning hostile",
+  "created_at": "2026-12-21T10:33:01.096+00:00",
+  "alert_id": 1,
+  "resolved_at": "2026-12-21T10:33:01.104+00:00",
+  "resolved_by": "bike:B-JAY-2",
+  "resolution": "Cancelled by the crew",
+  "responder_code": "B-JAY-2",
+  "responder_type": "BIKE",
+  "rider_name": null,
+  "case_code": null,
+  "acknowledged_at": null,
+  "acknowledged_by": null,
+  "escalation_level": 0,
+  "open": false,
+  "status": "RESOLVED"
+}
+```
+
+
+#### `GET /api/responders/{responder_id}/assignments`
+
+This vehicle's mission history, newest first: one row per assignment, from the offer until the vehicle was released, the same on any phone. Times and how it ended only: no patient, caller or clinical data (`emergency_type` is added only for staff with clinical view). `limit` 1 to 200, default 50; page back with `before_id`, the last row's `assignment_id`. Another vehicle's history is `403`.
+
+`result`: `ACTIVE` (still on it), `HANDED_OVER` (patient picked up by the ambulance; for an ambulance, handed over at the hospital), `CLOSED_ON_SCENE` (with `outcome`), `DECLINED` (the vehicle said no), `WITHDRAWN` (no answer in time, or dispatch took it back), `CANCELLED` (cancelled or a duplicate), `ENDED` (anything else). `completed` is true for `HANDED_OVER` and `CLOSED_ON_SCENE`. `on_scene_at` is for bikes only; times are `null` when that step did not happen during this assignment.
+
+**Request**
+```http
+GET /api/responders/2/assignments
+Authorization: Bearer <token>
+```
+**Response** `200`
+```json
+[
+  {
+    "assignment_id": 2,
+    "case_id": 1,
+    "case_code": "EMT-261221-0001",
+    "priority": "HIGH",
+    "area": "Jayanagar",
+    "ward": null,
+    "offered_at": "2026-12-21T10:33:00.251+00:00",
+    "accepted_at": "2026-12-21T10:33:00.259+00:00",
+    "on_scene_at": "2026-12-21T10:33:00.272+00:00",
+    "picked_up_at": "2026-12-21T10:33:00.466+00:00",
+    "ended_at": "2026-12-21T10:33:00.466+00:00",
+    "result": "HANDED_OVER",
+    "completed": true,
+    "outcome": null
+  }
+]
+```
+
+
+#### `GET /api/me/attendance`
+
+Attendance belongs to a person, so it needs a phone sign-in; a vehicle's password gets `409 NOT_A_PERSON`. `missing_details` lists what the dashboard team must still enter (ID proof, and a valid driving licence for riders and drivers); while it is not empty, checking in and going `AVAILABLE` are refused with `409 DETAILS_MISSING`. `open` is the current check-in or `null`; `recent` the last 14 records, with `review` (`APPROVED`, `REJECTED` or `null`) and `review_note`.
+
+**Request**
+```http
+GET /api/me/attendance
+Authorization: Bearer <token>
+```
+**Response** `200`
+```json
+{
+  "person": {
+    "id": 1,
+    "name": "Demo Rider",
+    "crew_role": "RIDER"
+  },
+  "missing_details": [],
+  "open": null,
+  "recent": [
+    {
+      "id": 1,
+      "rider_id": 1,
+      "name": "Demo Rider",
+      "crew_role": "RIDER",
+      "responder_id": 2,
+      "responder_code": "B-JAY-2",
+      "operator": "OWN",
+      "partner_name": null,
+      "area": "Jayanagar",
+      "day": "2026-12-21",
+      "review": null,
+      "review_note": null,
+      "reviewed_at": null,
+      "check_in": {
+        "at": "2026-12-21T10:33:01.068+00:00",
+        "lat": 12.925,
+        "lng": 77.5938,
+        "accuracy_m": 12.0,
+        "distance_km": 1.08
+      },
+      "check_out": {
+        "at": "2026-12-21T10:33:01.074+00:00",
+        "lat": 12.925,
+        "lng": 77.5938,
+        "accuracy_m": null,
+        "distance_km": 1.08
+      },
+      "open": false,
+      "hours": 0.0,
+      "flags": [],
+      "needs_review": false
+    }
+  ]
+}
+```
+
+**Request**
+```http
+GET /api/me/attendance
+Authorization: Bearer <token>
+```
+**Response** `409`
+```json
+{
+  "detail": "Sign in with your phone number to mark attendance. The vehicle's password does not say who you are.",
+  "code": "NOT_A_PERSON"
+}
+```
+
+
+#### `POST /api/me/attendance/check-in`
+
+Start work. `multipart/form-data`: `photo` (a selfie, JPG or PNG, 5 MB) and, when the phone has a position, `lat`, `lng` and `accuracy_m`. Never refused for the place: more than 5 km from the vehicle's area, or no position, only adds to `flags` (`FAR_IN`, `NO_LOCATION_IN`, and the same with `_OUT`) for operations to review. Already checked in answers `200` with that record, so it is safe to repeat. `day` is the India-time date; a night shift belongs to the day it started.
+
+**Request**
+```http
+POST /api/me/attendance/check-in
+Authorization: Bearer <token>
+```
+**Response** `201`
+```json
+{
+  "id": 1,
+  "rider_id": 1,
+  "name": "Demo Rider",
+  "crew_role": "RIDER",
+  "responder_id": 2,
+  "responder_code": "B-JAY-2",
+  "operator": "OWN",
+  "partner_name": null,
+  "area": "Jayanagar",
+  "day": "2026-12-21",
+  "review": null,
+  "review_note": null,
+  "reviewed_at": null,
+  "check_in": {
+    "at": "2026-12-21T10:33:01.068+00:00",
+    "lat": 12.925,
+    "lng": 77.5938,
+    "accuracy_m": 12.0,
+    "distance_km": 1.08
+  },
+  "check_out": null,
+  "open": true,
+  "hours": null,
+  "flags": [],
+  "needs_review": false
+}
+```
+
+
+#### `POST /api/me/attendance/check-out`
+
+End work: the same fields. `409 NOT_CHECKED_IN` when there is nothing open. A check-in left open for more than 16 hours counts as a forgotten check-out (`NO_CHECK_OUT`, `hours` `null`) and the next check-in starts a new record.
+
+**Request**
+```http
+POST /api/me/attendance/check-out
+Authorization: Bearer <token>
+```
+**Response** `200`
+```json
+{
+  "id": 1,
+  "rider_id": 1,
+  "name": "Demo Rider",
+  "crew_role": "RIDER",
+  "responder_id": 2,
+  "responder_code": "B-JAY-2",
+  "operator": "OWN",
+  "partner_name": null,
+  "area": "Jayanagar",
+  "day": "2026-12-21",
+  "review": null,
+  "review_note": null,
+  "reviewed_at": null,
+  "check_in": {
+    "at": "2026-12-21T10:33:01.068+00:00",
+    "lat": 12.925,
+    "lng": 77.5938,
+    "accuracy_m": 12.0,
+    "distance_km": 1.08
+  },
+  "check_out": {
+    "at": "2026-12-21T10:33:01.074+00:00",
+    "lat": 12.925,
+    "lng": 77.5938,
+    "accuracy_m": null,
+    "distance_km": 1.08
+  },
+  "open": false,
+  "hours": 0.0,
+  "flags": [],
+  "needs_review": false
 }
 ```
 
@@ -940,7 +1425,8 @@ Authorization: Bearer <token>
     "HANDED_OVER": [
       "CLOSED"
     ]
-  }
+  },
+  "control_room_phone": null
 }
 ```
 
@@ -971,7 +1457,7 @@ Content-Type: application/json
   "lng": 77.5862,
   "status": "BUSY",
   "current_case_id": 1,
-  "last_seen": "2026-12-11T11:03:48.198+00:00",
+  "last_seen": "2026-12-21T10:33:00.266+00:00",
   "registration_no": null,
   "ambulance_level": null,
   "operator": "OWN",
@@ -979,8 +1465,11 @@ Content-Type: application/json
   "active": 1,
   "crew_name": "Demo crew B-JAY-2",
   "contact_phone": "080-0000-0000",
+  "ownership": "OWNED",
+  "rented_from": null,
+  "rent_until": null,
   "area": "Jayanagar",
-  "case_code": "EMT-261217-0001",
+  "case_code": "EMT-261221-0001",
   "partner": null,
   "location_age_sec": 0,
   "stale": false
@@ -1013,7 +1502,7 @@ Content-Type: application/json
   "lng": 77.5862,
   "status": "OFFLINE",
   "current_case_id": null,
-  "last_seen": "2026-12-11T11:03:48.198+00:00",
+  "last_seen": "2026-12-21T10:33:00.266+00:00",
   "registration_no": null,
   "ambulance_level": null,
   "operator": "OWN",
@@ -1021,6 +1510,9 @@ Content-Type: application/json
   "active": 1,
   "crew_name": "Demo crew B-JAY-2",
   "contact_phone": "080-0000-0000",
+  "ownership": "OWNED",
+  "rented_from": null,
+  "rent_until": null,
   "area": "Jayanagar",
   "case_code": null,
   "partner": null,
@@ -1050,7 +1542,7 @@ Content-Type: application/json
   "lng": 77.5862,
   "status": "AVAILABLE",
   "current_case_id": null,
-  "last_seen": "2026-12-11T11:03:48.198+00:00",
+  "last_seen": "2026-12-21T10:33:00.266+00:00",
   "registration_no": null,
   "ambulance_level": null,
   "operator": "OWN",
@@ -1058,6 +1550,9 @@ Content-Type: application/json
   "active": 1,
   "crew_name": "Demo crew B-JAY-2",
   "contact_phone": "080-0000-0000",
+  "ownership": "OWNED",
+  "rented_from": null,
+  "rent_until": null,
   "area": "Jayanagar",
   "case_code": null,
   "partner": null,
@@ -1088,7 +1583,7 @@ Authorization: Bearer <token>
     "lng": 77.5862,
     "status": "BUSY",
     "current_case_id": 1,
-    "last_seen": "2026-12-11T11:03:48.198+00:00",
+    "last_seen": "2026-12-21T10:33:00.266+00:00",
     "registration_no": null,
     "ambulance_level": null,
     "operator": "OWN",
@@ -1096,8 +1591,11 @@ Authorization: Bearer <token>
     "active": 1,
     "crew_name": "Demo crew B-JAY-2",
     "contact_phone": "080-0000-0000",
+    "ownership": "OWNED",
+    "rented_from": null,
+    "rent_until": null,
     "area": "Jayanagar",
-    "case_code": "EMT-261217-0001",
+    "case_code": "EMT-261221-0001",
     "partner": null,
     "location_age_sec": 0,
     "stale": false
@@ -1125,7 +1623,7 @@ Authorization: Bearer <token>
     "lat": 12.849,
     "lng": 77.665,
     "beds_available": 5,
-    "beds_updated_at": "2026-12-11T11:03:47.625+00:00",
+    "beds_updated_at": "2026-12-21T10:33:00.055+00:00",
     "phone": "080-0000-0000",
     "partner": 0,
     "active": 1,
@@ -1156,7 +1654,7 @@ Authorization: Bearer <token>
     "lat": 13.041,
     "lng": 77.592,
     "beds_available": 7,
-    "beds_updated_at": "2026-12-11T11:03:47.625+00:00",
+    "beds_updated_at": "2026-12-21T10:33:00.055+00:00",
     "phone": "080-0000-0000",
     "partner": 0,
     "active": 1,
@@ -1187,6 +1685,28 @@ Authorization: Bearer <token>
 ```
 
 
+#### `GET /api/announcements`
+
+The current announcements the admin sent to your kind of app (a bike sees those for the biker app, an ambulance those for the ambulance app), newest first. Read it when the app opens. While the live feed is open a new one arrives as `{"type": "announcement", "action": "new", "announcement": {...}}`, and `"action": "withdrawn"` with only the `id` means: stop showing it.
+
+**Request**
+```http
+GET /api/announcements
+Authorization: Bearer <token>
+```
+**Response** `200`
+```json
+[
+  {
+    "id": 1,
+    "title": "Demo: road closed near the base",
+    "body": "Demo message. Use the service road until 6 pm.",
+    "created_at": "2026-12-21T10:33:00.366+00:00"
+  }
+]
+```
+
+
 #### `GET /api/cases`
 
 The case you are on, as a list of zero or one. Use it after reconnecting.
@@ -1201,7 +1721,7 @@ Authorization: Bearer <token>
 [
   {
     "id": 1,
-    "code": "EMT-261217-0001",
+    "code": "EMT-261221-0001",
     "status": "BIKE_ASSIGNED",
     "priority": "HIGH",
     "source": "APP",
@@ -1215,11 +1735,11 @@ Authorization: Bearer <token>
     "bike_id": 3,
     "ambulance_id": null,
     "hospital_id": null,
-    "created_at": "2026-12-11T11:03:47.823+00:00",
-    "updated_at": "2026-12-11T11:03:48.097+00:00",
+    "created_at": "2026-12-21T10:33:00.125+00:00",
+    "updated_at": "2026-12-21T10:33:00.212+00:00",
     "closed_at": null,
     "duplicate_of": null,
-    "created_by": "user-app:install-7d228fca",
+    "created_by": "user-app:install-bca214eb",
     "needed_specialty_id": null,
     "assessment_note": null,
     "outcome": null,
@@ -1239,10 +1759,18 @@ Authorization: Bearer <token>
     "patient_phone": null,
     "emergency_type": "BREATHING_DIFFICULTY",
     "auto_priority": "HIGH",
+    "doctor_decision": null,
+    "doctor_decision_by": null,
+    "doctor_decision_at": null,
+    "doctor_decision_note": null,
+    "doctor_forwarded_at": null,
     "caller_lat": null,
     "caller_lng": null,
     "caller_accuracy_m": null,
     "caller_located_at": null,
+    "deleted_at": null,
+    "deleted_by": null,
+    "delete_reason": null,
     "area": "Jayanagar",
     "ward": null,
     "ward_number": null,
@@ -1254,9 +1782,10 @@ Authorization: Bearer <token>
     "bucket": "responding",
     "is_active": true,
     "needs_dispatcher": false,
+    "doctor_wait_until": null,
     "sla": {
       "elapsed_min": 0.0,
-      "assigned_at": "2026-12-11T11:03:48.097+00:00",
+      "assigned_at": "2026-12-21T10:33:00.212+00:00",
       "on_scene_at": null,
       "assign_min": 0.0,
       "on_scene_min": 0.0,
@@ -1265,6 +1794,8 @@ Authorization: Bearer <token>
       "assign_breached": false,
       "on_scene_breached": false
     },
+    "cancelled_by_caller": false,
+    "cancel_reason": null,
     "duplicate_suggestions": 0,
     "prealert": null,
     "hospital_suggestion": null
@@ -1286,15 +1817,15 @@ Authorization: Bearer <token>
 ```json
 {
   "id": 1,
-  "code": "EMT-261217-0001",
+  "code": "EMT-261221-0001",
   "status": "BIKE_ASSIGNED",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
   "lat": 12.926,
   "lng": 77.585,
   "bike_id": 3,
-  "created_at": "2026-12-11T11:03:47.823+00:00",
-  "updated_at": "2026-12-11T11:03:48.097+00:00",
+  "created_at": "2026-12-21T10:33:00.125+00:00",
+  "updated_at": "2026-12-21T10:33:00.212+00:00",
   "area": "Jayanagar",
   "bike_code": "B-JAY-3",
   "is_active": true,
@@ -1302,7 +1833,7 @@ Authorization: Bearer <token>
     {
       "id": 5,
       "case_id": 1,
-      "at": "2026-12-11T11:03:48.097+00:00",
+      "at": "2026-12-21T10:33:00.212+00:00",
       "from_status": "TRIAGED",
       "to_status": "BIKE_ASSIGNED",
       "actor": "dispatcher:asha",
@@ -1313,7 +1844,7 @@ Authorization: Bearer <token>
     },
     "... 4 earlier"
   ],
-  "...": "51 more fields"
+  "...": "64 more fields"
 }
 ```
 
@@ -1321,6 +1852,7 @@ Authorization: Bearer <token>
 #### `GET /api/cases/{case_id}/photos/{photo_id}`
 
 A photo the caller added from the customer app (raw JPG or PNG). The case lists them in `caller_photos` (`id`, `mime_type`, `size_bytes`, `at`). Only while you are on the case.
+
 
 #### `GET /api/cases/{case_id}/patient-photo`
 
@@ -1346,21 +1878,21 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261217-0001",
+  "code": "EMT-261221-0001",
   "status": "TRIAGED",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
   "lat": 12.926,
   "lng": 77.585,
-  "created_at": "2026-12-11T11:03:47.823+00:00",
-  "updated_at": "2026-12-11T11:03:48.123+00:00",
+  "created_at": "2026-12-21T10:33:00.125+00:00",
+  "updated_at": "2026-12-21T10:33:00.244+00:00",
   "area": "Jayanagar",
   "is_active": true,
   "events": [
     {
       "id": 6,
       "case_id": 1,
-      "at": "2026-12-11T11:03:48.123+00:00",
+      "at": "2026-12-21T10:33:00.244+00:00",
       "from_status": "BIKE_ASSIGNED",
       "to_status": "TRIAGED",
       "actor": "bike:B-JAY-3",
@@ -1371,7 +1903,7 @@ Content-Type: application/json
     },
     "... 5 earlier"
   ],
-  "...": "53 more fields"
+  "...": "66 more fields"
 }
 ```
 
@@ -1389,15 +1921,15 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261217-0001",
+  "code": "EMT-261221-0001",
   "status": "BIKE_EN_ROUTE",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
   "lat": 12.926,
   "lng": 77.585,
   "bike_id": 2,
-  "created_at": "2026-12-11T11:03:47.823+00:00",
-  "updated_at": "2026-12-11T11:03:48.173+00:00",
+  "created_at": "2026-12-21T10:33:00.125+00:00",
+  "updated_at": "2026-12-21T10:33:00.259+00:00",
   "area": "Jayanagar",
   "bike_code": "B-JAY-2",
   "is_active": true,
@@ -1405,7 +1937,7 @@ Content-Type: application/json
     {
       "id": 8,
       "case_id": 1,
-      "at": "2026-12-11T11:03:48.173+00:00",
+      "at": "2026-12-21T10:33:00.259+00:00",
       "from_status": "BIKE_ASSIGNED",
       "to_status": "BIKE_EN_ROUTE",
       "actor": "bike:B-JAY-2",
@@ -1416,7 +1948,7 @@ Content-Type: application/json
     },
     "... 7 earlier"
   ],
-  "...": "51 more fields"
+  "...": "64 more fields"
 }
 ```
 
@@ -1434,15 +1966,15 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261217-0001",
+  "code": "EMT-261221-0001",
   "status": "BIKE_ON_SCENE",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
   "lat": 12.926,
   "lng": 77.585,
   "bike_id": 2,
-  "created_at": "2026-12-11T11:03:47.823+00:00",
-  "updated_at": "2026-12-11T11:03:48.218+00:00",
+  "created_at": "2026-12-21T10:33:00.125+00:00",
+  "updated_at": "2026-12-21T10:33:00.272+00:00",
   "area": "Jayanagar",
   "bike_code": "B-JAY-2",
   "is_active": true,
@@ -1450,7 +1982,7 @@ Content-Type: application/json
     {
       "id": 9,
       "case_id": 1,
-      "at": "2026-12-11T11:03:48.218+00:00",
+      "at": "2026-12-21T10:33:00.272+00:00",
       "from_status": "BIKE_EN_ROUTE",
       "to_status": "BIKE_ON_SCENE",
       "actor": "bike:B-JAY-2",
@@ -1461,7 +1993,7 @@ Content-Type: application/json
     },
     "... 8 earlier"
   ],
-  "...": "51 more fields"
+  "...": "64 more fields"
 }
 ```
 
@@ -1480,15 +2012,15 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261217-0001",
+  "code": "EMT-261221-0001",
   "status": "AMBULANCE_REQUESTED",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
   "lat": 12.926,
   "lng": 77.585,
   "bike_id": 2,
-  "created_at": "2026-12-11T11:03:47.823+00:00",
-  "updated_at": "2026-12-11T11:03:48.412+00:00",
+  "created_at": "2026-12-21T10:33:00.125+00:00",
+  "updated_at": "2026-12-21T10:33:00.397+00:00",
   "assessment_note": "Suspected cardiac event, needs hospital",
   "area": "Jayanagar",
   "bike_code": "B-JAY-2",
@@ -1505,8 +2037,8 @@ Content-Type: application/json
       "temperature_c": null,
       "avpu": "V",
       "glucose_mgdl": null,
-      "taken_at": "2026-12-11T11:03:48.272+00:00",
-      "recorded_at": "2026-12-11T11:03:48.272+00:00",
+      "taken_at": "2026-12-21T10:33:00.290+00:00",
+      "recorded_at": "2026-12-21T10:33:00.290+00:00",
       "actor": "bike:B-JAY-2"
     }
   ],
@@ -1514,7 +2046,7 @@ Content-Type: application/json
     {
       "id": 13,
       "case_id": 1,
-      "at": "2026-12-11T11:03:48.412+00:00",
+      "at": "2026-12-21T10:33:00.397+00:00",
       "from_status": "BIKE_ON_SCENE",
       "to_status": "AMBULANCE_REQUESTED",
       "actor": "bike:B-JAY-2",
@@ -1525,7 +2057,7 @@ Content-Type: application/json
     },
     "... 12 earlier"
   ],
-  "...": "49 more fields"
+  "...": "62 more fields"
 }
 ```
 
@@ -1563,15 +2095,15 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261217-0001",
+  "code": "EMT-261221-0001",
   "status": "BIKE_ON_SCENE",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
   "lat": 12.926,
   "lng": 77.585,
   "bike_id": 2,
-  "created_at": "2026-12-11T11:03:47.823+00:00",
-  "updated_at": "2026-12-11T11:03:48.272+00:00",
+  "created_at": "2026-12-21T10:33:00.125+00:00",
+  "updated_at": "2026-12-21T10:33:00.290+00:00",
   "area": "Jayanagar",
   "bike_code": "B-JAY-2",
   "is_active": true,
@@ -1587,8 +2119,8 @@ Content-Type: application/json
       "temperature_c": null,
       "avpu": "V",
       "glucose_mgdl": null,
-      "taken_at": "2026-12-11T11:03:48.272+00:00",
-      "recorded_at": "2026-12-11T11:03:48.272+00:00",
+      "taken_at": "2026-12-21T10:33:00.290+00:00",
+      "recorded_at": "2026-12-21T10:33:00.290+00:00",
       "actor": "bike:B-JAY-2"
     }
   ],
@@ -1596,7 +2128,7 @@ Content-Type: application/json
     {
       "id": 10,
       "case_id": 1,
-      "at": "2026-12-11T11:03:48.249+00:00",
+      "at": "2026-12-21T10:33:00.282+00:00",
       "from_status": "BIKE_ON_SCENE",
       "to_status": "BIKE_ON_SCENE",
       "actor": "bike:B-JAY-2",
@@ -1607,7 +2139,7 @@ Content-Type: application/json
     },
     "... 9 earlier"
   ],
-  "...": "50 more fields"
+  "...": "63 more fields"
 }
 ```
 
@@ -1648,15 +2180,15 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261217-0001",
+  "code": "EMT-261221-0001",
   "status": "BIKE_ON_SCENE",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
   "lat": 12.926,
   "lng": 77.585,
   "bike_id": 2,
-  "created_at": "2026-12-11T11:03:47.823+00:00",
-  "updated_at": "2026-12-11T11:03:48.249+00:00",
+  "created_at": "2026-12-21T10:33:00.125+00:00",
+  "updated_at": "2026-12-21T10:33:00.282+00:00",
   "area": "Jayanagar",
   "bike_code": "B-JAY-2",
   "is_active": true,
@@ -1664,7 +2196,7 @@ Content-Type: application/json
     {
       "id": 10,
       "case_id": 1,
-      "at": "2026-12-11T11:03:48.249+00:00",
+      "at": "2026-12-21T10:33:00.282+00:00",
       "from_status": "BIKE_ON_SCENE",
       "to_status": "BIKE_ON_SCENE",
       "actor": "bike:B-JAY-2",
@@ -1675,7 +2207,7 @@ Content-Type: application/json
     },
     "... 9 earlier"
   ],
-  "...": "51 more fields"
+  "...": "64 more fields"
 }
 ```
 
@@ -1699,15 +2231,15 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261217-0001",
+  "code": "EMT-261221-0001",
   "status": "BIKE_ON_SCENE",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
   "lat": 12.926,
   "lng": 77.585,
   "bike_id": 2,
-  "created_at": "2026-12-11T11:03:47.823+00:00",
-  "updated_at": "2026-12-11T11:03:48.305+00:00",
+  "created_at": "2026-12-21T10:33:00.125+00:00",
+  "updated_at": "2026-12-21T10:33:00.315+00:00",
   "assessment_note": "Suspected cardiac event, needs hospital",
   "area": "Jayanagar",
   "bike_code": "B-JAY-2",
@@ -1724,8 +2256,8 @@ Content-Type: application/json
       "temperature_c": null,
       "avpu": "V",
       "glucose_mgdl": null,
-      "taken_at": "2026-12-11T11:03:48.272+00:00",
-      "recorded_at": "2026-12-11T11:03:48.272+00:00",
+      "taken_at": "2026-12-21T10:33:00.290+00:00",
+      "recorded_at": "2026-12-21T10:33:00.290+00:00",
       "actor": "bike:B-JAY-2"
     }
   ],
@@ -1733,7 +2265,7 @@ Content-Type: application/json
     {
       "id": 11,
       "case_id": 1,
-      "at": "2026-12-11T11:03:48.305+00:00",
+      "at": "2026-12-21T10:33:00.315+00:00",
       "from_status": "BIKE_ON_SCENE",
       "to_status": "BIKE_ON_SCENE",
       "actor": "bike:B-JAY-2",
@@ -1744,7 +2276,7 @@ Content-Type: application/json
     },
     "... 10 earlier"
   ],
-  "...": "49 more fields"
+  "...": "62 more fields"
 }
 ```
 
@@ -1772,7 +2304,7 @@ Authorization: Bearer <token>
       "text": "On scene, patient conscious, preparing for transfer",
       "call_with": null,
       "call_outcome": null,
-      "at": "2026-12-11T11:03:48.319+00:00"
+      "at": "2026-12-21T10:33:00.325+00:00"
     },
     {
       "id": 2,
@@ -1784,7 +2316,7 @@ Authorization: Bearer <token>
       "text": "Ambulance is being arranged, stay with the patient",
       "call_with": null,
       "call_outcome": null,
-      "at": "2026-12-11T11:03:48.338+00:00"
+      "at": "2026-12-21T10:33:00.333+00:00"
     }
   ],
   "last_read_id": 1,
@@ -1819,7 +2351,7 @@ Content-Type: application/json
   "text": "On scene, patient conscious, preparing for transfer",
   "call_with": null,
   "call_outcome": null,
-  "at": "2026-12-11T11:03:48.319+00:00"
+  "at": "2026-12-21T10:33:00.325+00:00"
 }
 ```
 
@@ -1854,28 +2386,6 @@ GET /api/health
 {
   "ok": true
 }
-```
-
-
-#### `GET /api/announcements`
-
-The current announcements the admin sent to your kind of app (a bike sees those for the biker app, an ambulance those for the ambulance app), newest first. Read it when the app opens. While the live feed is open a new one arrives as `{"type": "announcement", "action": "new", "announcement": {...}}`, and `"action": "withdrawn"` with only the `id` means: stop showing it.
-
-**Request**
-```http
-GET /api/announcements
-Authorization: Bearer <token>
-```
-**Response** `200`
-```json
-[
-  {
-    "id": 1,
-    "title": "Demo: road closed near the base",
-    "body": "Demo message. Use the service road until 6 pm.",
-    "created_at": "2026-12-18T11:37:10.384+00:00"
-  }
-]
 ```
 
 
@@ -2039,15 +2549,15 @@ Nothing else: no other cases, no responders, stats, alerts, hospital beds or con
   "type": "case",
   "case": {
     "id": 1,
-    "code": "EMT-261217-0001",
+    "code": "EMT-261221-0001",
     "status": "BIKE_ASSIGNED",
     "priority": "HIGH",
     "description": "Elderly man collapsed, struggling to breathe",
     "lat": 12.926,
     "lng": 77.585,
     "bike_id": 2,
-    "created_at": "2026-12-11T11:03:47.823+00:00",
-    "updated_at": "2026-12-11T11:03:48.145+00:00",
+    "created_at": "2026-12-21T10:33:00.125+00:00",
+    "updated_at": "2026-12-21T10:33:00.251+00:00",
     "area": "Jayanagar",
     "bike_code": "B-JAY-2",
     "is_active": true,
@@ -2055,7 +2565,7 @@ Nothing else: no other cases, no responders, stats, alerts, hospital beds or con
       {
         "id": 7,
         "case_id": 1,
-        "at": "2026-12-11T11:03:48.145+00:00",
+        "at": "2026-12-21T10:33:00.251+00:00",
         "from_status": "TRIAGED",
         "to_status": "BIKE_ASSIGNED",
         "actor": "dispatcher:asha",
@@ -2066,7 +2576,7 @@ Nothing else: no other cases, no responders, stats, alerts, hospital beds or con
       },
       "... 6 earlier"
     ],
-    "...": "51 more fields"
+    "...": "64 more fields"
   }
 }
 ```
@@ -2087,7 +2597,7 @@ A chat message from dispatch:
     "text": "On scene, patient conscious, preparing for transfer",
     "call_with": null,
     "call_outcome": null,
-    "at": "2026-12-11T11:03:48.319+00:00"
+    "at": "2026-12-21T10:33:00.325+00:00"
   },
   "bike_id": 2,
   "ambulance_id": null,
@@ -2097,6 +2607,7 @@ A chat message from dispatch:
 
 Fields: `type`; for `case` the `case` object (the same record `GET /api/cases/{id}` returns; `status`, `bike_id`, `ambulance_id`, `hospital_id`, `lat`/`lng`, `events` and so on); for `chat`: `case_id`, `message` (`id`, `kind` `TEXT` or `CALL`, `sender_actor`, `sender_name`, `sender_role`, `text`, `at`) and the ids `bike_id`, `ambulance_id`, `hospital_id` the server used to route it.
 A case a dispatcher takes away from you (a timeout, a reassignment) simply stops arriving; confirm with `GET /api/cases`.
+An `sos` message (`sos`: the same object `POST .../sos` returns) arrives whenever your vehicle's SOS is raised, acknowledged by the control room or resolved.
 Close codes: **4401** (token missing, bad or expired), **4403** (not allowed: a temporary password has not been changed). Nothing is replayed after a reconnect: call `GET /api/cases` when the feed reopens.
 
 **In the hosted system the feed comes from Supabase Realtime, not `/ws`.** The hosted API runs as serverless functions, which cannot hold a
@@ -2132,14 +2643,26 @@ same locations as section 0. The endpoints it may call are exactly the rider app
 | Endpoint | Used for |
 |---|---|
 | `POST /api/auth/login` | Sign in (section 2.1) |
+| `POST /api/auth/otp/request`, `POST /api/auth/otp/verify` | Sign-in by phone code: a DRIVER or PARAMEDIC an admin put on this ambulance (section 3.4) |
+| `POST /api/auth/firebase` | The same sign-in when Firebase sends the SMS and checks the code (section 2.1) |
 | `POST /api/auth/refresh` | Refresh the token |
+| `POST /api/me/push-token`, `POST /api/me/push-token/remove` | Push messages about offers on this phone |
 | `GET /api/me` | Who this token is; `responder_id` is the ambulance |
 | `GET /api/realtime/token` | Token and channels for the hosted live feed (section 2.5) |
 | `POST /api/me/password` | Change the password |
-| `GET /api/meta` | Status names and the lifecycle |
+| `GET /api/meta` | Status names, the lifecycle and `control_room_phone` |
 | `GET /api/health` | Is the API up |
 | `POST /api/responders/{responder_id}/location` | Position, every 5 s while en route |
-| `POST /api/responders/{responder_id}/status` | Go on or off shift |
+| `POST /api/responders/{responder_id}/status` | On or off the board; crew signed in by phone only during their shift and after a passed vehicle check |
+| `GET /api/crew/me` | The crew member, their ambulance and their open shift (section 3.4) |
+| `POST /api/crew/shift/start`, `POST /api/crew/shift/end` | Start and end the shift (section 3.4) |
+| `GET /api/crew/checklist/template`, `POST /api/crew/checklist` | The vehicle check (section 3.4) |
+| `POST /api/responders/{responder_id}/sos` | The crew is in danger: alerts dispatch at once |
+| `GET /api/responders/{responder_id}/sos` | Its SOS history and whether each was acknowledged |
+| `POST /api/responders/{responder_id}/sos/{sos_id}/cancel` | The crew is safe: closes its SOS |
+| `GET /api/responders/{responder_id}/assignments` | Its mission history: times and how each case ended (see 2.3) |
+| `GET /api/me/attendance` | The signed-in person's attendance and missing details (see 2.3) |
+| `POST /api/me/attendance/check-in`, `POST /api/me/attendance/check-out` | Start and end the working day with a photo and position (see 2.3) |
 | `GET /api/responders` | Its own record only |
 | `GET /api/hospitals` | Destination hospital, beds and specialties (read only) |
 | `GET /api/announcements` | The admin's current announcements for the ambulance app |
@@ -2157,7 +2680,7 @@ same locations as section 0. The endpoints it may call are exactly the rider app
 
 ### 3.1 Order of calls through a case
 
-1. **Start of shift:** as 2.2 step 1.
+1. **Start of shift:** as 2.2 step 1. A crew member signed in by phone first starts the shift and does the vehicle check (section 3.4).
 2. **Offered a case:** a `case` message with `status` `AMBULANCE_ASSIGNED` and `ambulance_id` equal to your `responder_id` (the case carries `hospital_id` and the hospital's name: that is where you are going):
 
 ```json
@@ -2165,7 +2688,7 @@ same locations as section 0. The endpoints it may call are exactly the rider app
   "type": "case",
   "case": {
     "id": 1,
-    "code": "EMT-261217-0001",
+    "code": "EMT-261221-0001",
     "status": "AMBULANCE_ASSIGNED",
     "priority": "HIGH",
     "description": "Elderly man collapsed, struggling to breathe",
@@ -2174,8 +2697,8 @@ same locations as section 0. The endpoints it may call are exactly the rider app
     "bike_id": 2,
     "ambulance_id": 31,
     "hospital_id": 1,
-    "created_at": "2026-12-11T11:03:47.823+00:00",
-    "updated_at": "2026-12-11T11:03:48.433+00:00",
+    "created_at": "2026-12-21T10:33:00.125+00:00",
+    "updated_at": "2026-12-21T10:33:00.408+00:00",
     "assessment_note": "Suspected cardiac event, needs hospital",
     "area": "Jayanagar",
     "bike_code": "B-JAY-2",
@@ -2189,7 +2712,7 @@ same locations as section 0. The endpoints it may call are exactly the rider app
       "status": "SENT",
       "decline_reason": null,
       "decline_note": null,
-      "sent_at": "2026-12-11T11:03:48.433+00:00",
+      "sent_at": "2026-12-21T10:33:00.408+00:00",
       "sent_by": "dispatcher:asha",
       "responded_at": null,
       "responded_by": null,
@@ -2211,8 +2734,8 @@ same locations as section 0. The endpoints it may call are exactly the rider app
         "temperature_c": null,
         "avpu": "V",
         "glucose_mgdl": null,
-        "taken_at": "2026-12-11T11:03:48.272+00:00",
-        "recorded_at": "2026-12-11T11:03:48.272+00:00",
+        "taken_at": "2026-12-21T10:33:00.290+00:00",
+        "recorded_at": "2026-12-21T10:33:00.290+00:00",
         "actor": "bike:B-JAY-2"
       }
     ],
@@ -2220,7 +2743,7 @@ same locations as section 0. The endpoints it may call are exactly the rider app
       {
         "id": 15,
         "case_id": 1,
-        "at": "2026-12-11T11:03:48.433+00:00",
+        "at": "2026-12-21T10:33:00.408+00:00",
         "from_status": "AMBULANCE_REQUESTED",
         "to_status": "AMBULANCE_REQUESTED",
         "actor": "dispatcher:asha",
@@ -2231,7 +2754,7 @@ same locations as section 0. The endpoints it may call are exactly the rider app
       },
       "... 14 earlier"
     ],
-    "...": "44 more fields"
+    "...": "57 more fields"
   }
 }
 ```
@@ -2254,7 +2777,7 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261217-0001",
+  "code": "EMT-261221-0001",
   "status": "AMBULANCE_EN_ROUTE",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
@@ -2263,8 +2786,8 @@ Content-Type: application/json
   "bike_id": 2,
   "ambulance_id": 31,
   "hospital_id": 1,
-  "created_at": "2026-12-11T11:03:47.823+00:00",
-  "updated_at": "2026-12-11T11:03:48.500+00:00",
+  "created_at": "2026-12-21T10:33:00.125+00:00",
+  "updated_at": "2026-12-21T10:33:00.448+00:00",
   "assessment_note": "Suspected cardiac event, needs hospital",
   "area": "Jayanagar",
   "bike_code": "B-JAY-2",
@@ -2278,7 +2801,7 @@ Content-Type: application/json
     "status": "SENT",
     "decline_reason": null,
     "decline_note": null,
-    "sent_at": "2026-12-11T11:03:48.433+00:00",
+    "sent_at": "2026-12-21T10:33:00.408+00:00",
     "sent_by": "dispatcher:asha",
     "responded_at": null,
     "responded_by": null,
@@ -2300,8 +2823,8 @@ Content-Type: application/json
       "temperature_c": null,
       "avpu": "V",
       "glucose_mgdl": null,
-      "taken_at": "2026-12-11T11:03:48.272+00:00",
-      "recorded_at": "2026-12-11T11:03:48.272+00:00",
+      "taken_at": "2026-12-21T10:33:00.290+00:00",
+      "recorded_at": "2026-12-21T10:33:00.290+00:00",
       "actor": "bike:B-JAY-2"
     }
   ],
@@ -2309,7 +2832,7 @@ Content-Type: application/json
     {
       "id": 16,
       "case_id": 1,
-      "at": "2026-12-11T11:03:48.500+00:00",
+      "at": "2026-12-21T10:33:00.448+00:00",
       "from_status": "AMBULANCE_ASSIGNED",
       "to_status": "AMBULANCE_EN_ROUTE",
       "actor": "ambulance:AMB-01",
@@ -2320,7 +2843,7 @@ Content-Type: application/json
     },
     "... 15 earlier"
   ],
-  "...": "44 more fields"
+  "...": "57 more fields"
 }
 ```
 
@@ -2350,7 +2873,7 @@ Content-Type: application/json
   "lng": 77.59,
   "status": "BUSY",
   "current_case_id": 1,
-  "last_seen": "2026-12-11T11:03:48.520+00:00",
+  "last_seen": "2026-12-21T10:33:00.458+00:00",
   "registration_no": "KA-00-DEMO-0001",
   "ambulance_level": "ALS",
   "operator": "OWN",
@@ -2358,8 +2881,11 @@ Content-Type: application/json
   "active": 1,
   "crew_name": "Demo crew AMB-01",
   "contact_phone": "080-0000-0000",
+  "ownership": "OWNED",
+  "rented_from": null,
+  "rent_until": null,
   "area": "Jayanagar",
-  "case_code": "EMT-261217-0001",
+  "case_code": "EMT-261221-0001",
   "partner": null,
   "location_age_sec": 0,
   "stale": false
@@ -2384,7 +2910,7 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261217-0001",
+  "code": "EMT-261221-0001",
   "status": "PATIENT_PICKED_UP",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
@@ -2393,8 +2919,8 @@ Content-Type: application/json
   "bike_id": 2,
   "ambulance_id": 31,
   "hospital_id": 1,
-  "created_at": "2026-12-11T11:03:47.823+00:00",
-  "updated_at": "2026-12-11T11:03:48.539+00:00",
+  "created_at": "2026-12-21T10:33:00.125+00:00",
+  "updated_at": "2026-12-21T10:33:00.466+00:00",
   "assessment_note": "Suspected cardiac event, needs hospital",
   "area": "Jayanagar",
   "bike_code": "B-JAY-2",
@@ -2408,7 +2934,7 @@ Content-Type: application/json
     "status": "SENT",
     "decline_reason": null,
     "decline_note": null,
-    "sent_at": "2026-12-11T11:03:48.433+00:00",
+    "sent_at": "2026-12-21T10:33:00.408+00:00",
     "sent_by": "dispatcher:asha",
     "responded_at": null,
     "responded_by": null,
@@ -2430,8 +2956,8 @@ Content-Type: application/json
       "temperature_c": null,
       "avpu": "V",
       "glucose_mgdl": null,
-      "taken_at": "2026-12-11T11:03:48.272+00:00",
-      "recorded_at": "2026-12-11T11:03:48.272+00:00",
+      "taken_at": "2026-12-21T10:33:00.290+00:00",
+      "recorded_at": "2026-12-21T10:33:00.290+00:00",
       "actor": "bike:B-JAY-2"
     }
   ],
@@ -2439,7 +2965,7 @@ Content-Type: application/json
     {
       "id": 17,
       "case_id": 1,
-      "at": "2026-12-11T11:03:48.539+00:00",
+      "at": "2026-12-21T10:33:00.466+00:00",
       "from_status": "AMBULANCE_EN_ROUTE",
       "to_status": "PATIENT_PICKED_UP",
       "actor": "ambulance:AMB-01",
@@ -2450,7 +2976,7 @@ Content-Type: application/json
     },
     "... 16 earlier"
   ],
-  "...": "44 more fields"
+  "...": "57 more fields"
 }
 ```
 
@@ -2472,7 +2998,7 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261217-0001",
+  "code": "EMT-261221-0001",
   "status": "AT_HOSPITAL",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
@@ -2481,8 +3007,8 @@ Content-Type: application/json
   "bike_id": 2,
   "ambulance_id": 31,
   "hospital_id": 1,
-  "created_at": "2026-12-11T11:03:47.823+00:00",
-  "updated_at": "2026-12-11T11:03:48.568+00:00",
+  "created_at": "2026-12-21T10:33:00.125+00:00",
+  "updated_at": "2026-12-21T10:33:00.477+00:00",
   "assessment_note": "Suspected cardiac event, needs hospital",
   "area": "Jayanagar",
   "bike_code": "B-JAY-2",
@@ -2496,7 +3022,7 @@ Content-Type: application/json
     "status": "SENT",
     "decline_reason": null,
     "decline_note": null,
-    "sent_at": "2026-12-11T11:03:48.433+00:00",
+    "sent_at": "2026-12-21T10:33:00.408+00:00",
     "sent_by": "dispatcher:asha",
     "responded_at": null,
     "responded_by": null,
@@ -2518,8 +3044,8 @@ Content-Type: application/json
       "temperature_c": null,
       "avpu": "V",
       "glucose_mgdl": null,
-      "taken_at": "2026-12-11T11:03:48.272+00:00",
-      "recorded_at": "2026-12-11T11:03:48.272+00:00",
+      "taken_at": "2026-12-21T10:33:00.290+00:00",
+      "recorded_at": "2026-12-21T10:33:00.290+00:00",
       "actor": "bike:B-JAY-2"
     }
   ],
@@ -2527,7 +3053,7 @@ Content-Type: application/json
     {
       "id": 18,
       "case_id": 1,
-      "at": "2026-12-11T11:03:48.568+00:00",
+      "at": "2026-12-21T10:33:00.477+00:00",
       "from_status": "PATIENT_PICKED_UP",
       "to_status": "AT_HOSPITAL",
       "actor": "ambulance:AMB-01",
@@ -2538,7 +3064,7 @@ Content-Type: application/json
     },
     "... 17 earlier"
   ],
-  "...": "44 more fields"
+  "...": "57 more fields"
 }
 ```
 
@@ -2549,6 +3075,511 @@ Exactly those in 2.4. An ambulance may make only the moves in the `ambulance` ro
 ### 3.3 What the ambulance app can never see
 
 Exactly what 2.6 lists, for the case it is on. Its live feed carries the case from the moment it is assigned.
+
+### 3.4 Crew shifts and the vehicle check
+
+An admin adds each crew member on **Admin > Riders** with `crew_role` `DRIVER` or `PARAMEDIC` and puts them on an ambulance (`responder_id`); the ambulance
+needs an app login (**Fleet > Create login**). They sign in with their phone (`POST /api/auth/otp/request`, then `/verify`, or `POST /api/auth/firebase`, as in 2.1) and act as the
+ambulance. The driver and the paramedic of one ambulance each have their own shift. A sign-in with the ambulance's password is not a person: it has
+no shift and is not held by these rules (the simulator signs in that way). Errors here are `409` with a `code`: `NOT_CREW` (a bike rider, a password
+sign-in, or a crew member an admin moved since), `SHIFT_CLOSED`, `CHECKLIST_INCOMPLETE`, `VEHICLE_NOT_READY`, `VERSION_CONFLICT`, `ON_TRIP`.
+Staff see the shifts live: a `crew_shift` message on the dashboard's feed (not sent to devices).
+
+#### `GET /api/crew/me`
+
+Who is signed in (`crew`: name and `crew_role`), their ambulance (`vehicle`) and their open shift (`shift`, `null` off duty).
+
+**Request**
+```http
+GET /api/crew/me
+Authorization: Bearer <token>
+```
+**Response** `200`
+```json
+{
+  "crew": {
+    "id": 2,
+    "name": "Demo Driver",
+    "crew_role": "DRIVER"
+  },
+  "vehicle": {
+    "id": 36,
+    "code": "AMB-06",
+    "status": "AVAILABLE",
+    "ambulance_level": "BLS",
+    "registration_no": "KA-00-DEMO-0006"
+  },
+  "shift": null
+}
+```
+
+
+#### `POST /api/crew/shift/start`
+
+Go on duty in your ambulance, with the odometer reading if the app has it. Pressing it again answers `200` with the same open shift. A crew member moved to another ambulance since gets a new shift there; the old one ends.
+
+**Request**
+```http
+POST /api/crew/shift/start
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "odometer_km": 48210
+}
+```
+**Response** `201`
+```json
+{
+  "id": 1,
+  "rider_id": 2,
+  "responder_id": 36,
+  "started_at": "2026-12-21T10:33:01.414+00:00",
+  "odometer_start_km": 48210,
+  "ended_at": null,
+  "odometer_end_km": null,
+  "ended_by": null,
+  "end_reason": null,
+  "crew_name": "Demo Driver",
+  "crew_role": "DRIVER",
+  "responder_code": "AMB-06",
+  "open": true,
+  "checklist": null
+}
+```
+
+
+#### `GET /api/crew/checklist/template`
+
+The vehicle check for this ambulance: each item's `key`, `label`, `group`, whether it is `required`, its `input` (`check`, `percent`, `number`) and `min_acceptable`. An ALS ambulance also checks its ventilator. `version` goes up when the list changes.
+
+**Request**
+```http
+GET /api/crew/checklist/template
+Authorization: Bearer <token>
+```
+**Response** `200`
+```json
+{
+  "id": "tpl-bls",
+  "version": 1,
+  "items": [
+    {
+      "key": "tyres",
+      "label": "Tyres and brakes",
+      "group": "vehicle",
+      "required": true,
+      "input": "check",
+      "min_acceptable": null
+    },
+    {
+      "key": "siren",
+      "label": "Siren and beacon",
+      "group": "vehicle",
+      "required": true,
+      "input": "check",
+      "min_acceptable": null
+    },
+    "... 8 more"
+  ]
+}
+```
+
+
+#### `POST /api/crew/checklist`
+
+Send the answers (`status` `ok`, `notOk` or `notApplicable`; `value` for levels; `note`). Every required item needs an answer (`400` names the missing ones); an old `template_version` is `409 VERSION_CONFLICT`. The server decides `readiness`: a required item not OK or under its minimum makes it `NOT_READY`, an optional item not OK `READY_WITH_WARNINGS`; `problems` lists the items. A `NOT_READY` check takes an available ambulance off the board. Repeat the check after fixing something.
+
+**Request**
+```http
+POST /api/crew/checklist
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "shift_id": 1,
+  "template_version": 1,
+  "items": [
+    {
+      "key": "tyres",
+      "status": "ok",
+      "value": null
+    },
+    {
+      "key": "siren",
+      "status": "ok",
+      "value": null
+    },
+    {
+      "key": "fuel",
+      "status": "ok",
+      "value": 80
+    },
+    {
+      "key": "ac",
+      "status": "ok",
+      "value": null
+    },
+    {
+      "key": "oxygen",
+      "status": "ok",
+      "value": 30
+    },
+    {
+      "key": "stretcher",
+      "status": "ok",
+      "value": null
+    },
+    {
+      "key": "aed",
+      "status": "ok",
+      "value": null
+    },
+    {
+      "key": "firstAid",
+      "status": "ok",
+      "value": null
+    },
+    {
+      "key": "extinguisher",
+      "status": "ok",
+      "value": null
+    },
+    {
+      "key": "ppe",
+      "status": "ok",
+      "value": null
+    }
+  ]
+}
+```
+**Response** `201`
+```json
+{
+  "id": 1,
+  "shift_id": 1,
+  "responder_id": 36,
+  "rider_id": 2,
+  "template_version": 1,
+  "items": [
+    {
+      "key": "tyres",
+      "status": "ok",
+      "value": null,
+      "note": null
+    },
+    {
+      "key": "siren",
+      "status": "ok",
+      "value": null,
+      "note": null
+    },
+    "... 8 more"
+  ],
+  "readiness": "NOT_READY",
+  "problems": [
+    "oxygen"
+  ],
+  "submitted_at": "2026-12-21T10:33:01.423+00:00"
+}
+```
+
+**Request**
+```http
+POST /api/crew/checklist
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "shift_id": 1,
+  "template_version": 1,
+  "items": [
+    {
+      "key": "tyres",
+      "status": "ok",
+      "value": null
+    },
+    {
+      "key": "siren",
+      "status": "ok",
+      "value": null
+    },
+    {
+      "key": "fuel",
+      "status": "ok",
+      "value": 80
+    },
+    {
+      "key": "ac",
+      "status": "notOk",
+      "value": null,
+      "note": "Not cooling"
+    },
+    {
+      "key": "oxygen",
+      "status": "ok",
+      "value": 80
+    },
+    {
+      "key": "stretcher",
+      "status": "ok",
+      "value": null
+    },
+    {
+      "key": "aed",
+      "status": "ok",
+      "value": null
+    },
+    {
+      "key": "firstAid",
+      "status": "ok",
+      "value": null
+    },
+    {
+      "key": "extinguisher",
+      "status": "ok",
+      "value": null
+    },
+    {
+      "key": "ppe",
+      "status": "ok",
+      "value": null
+    }
+  ]
+}
+```
+**Response** `201`
+```json
+{
+  "id": 2,
+  "shift_id": 1,
+  "responder_id": 36,
+  "rider_id": 2,
+  "template_version": 1,
+  "items": [
+    {
+      "key": "tyres",
+      "status": "ok",
+      "value": null,
+      "note": null
+    },
+    {
+      "key": "siren",
+      "status": "ok",
+      "value": null,
+      "note": null
+    },
+    "... 8 more"
+  ],
+  "readiness": "READY_WITH_WARNINGS",
+  "problems": [
+    "ac"
+  ],
+  "submitted_at": "2026-12-21T10:33:01.434+00:00"
+}
+```
+
+
+#### `POST /api/responders/{responder_id}/status`
+
+For crew signed in by phone, `AVAILABLE` needs an open shift and a latest check that is not `NOT_READY`:
+
+**Request**
+```http
+POST /api/responders/36/status
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "status": "AVAILABLE"
+}
+```
+**Response** `409`
+```json
+{
+  "detail": "Start your shift first",
+  "code": "SHIFT_CLOSED"
+}
+```
+
+**Request**
+```http
+POST /api/responders/36/status
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "status": "AVAILABLE"
+}
+```
+**Response** `409`
+```json
+{
+  "detail": "The vehicle check did not pass: oxygen",
+  "code": "VEHICLE_NOT_READY"
+}
+```
+
+**Request**
+```http
+POST /api/responders/36/status
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "status": "AVAILABLE"
+}
+```
+**Response** `200`
+```json
+{
+  "id": 36,
+  "code": "AMB-06",
+  "type": "AMBULANCE",
+  "area_id": 8,
+  "lat": 12.999631794123037,
+  "lng": 77.56961491657202,
+  "status": "AVAILABLE",
+  "current_case_id": null,
+  "last_seen": "2026-12-21T10:33:00.055+00:00",
+  "registration_no": "KA-00-DEMO-0006",
+  "ambulance_level": "BLS",
+  "operator": "OWN",
+  "partner_id": null,
+  "active": 1,
+  "crew_name": "Demo crew AMB-06",
+  "contact_phone": "080-0000-0000",
+  "ownership": "OWNED",
+  "rented_from": null,
+  "rent_until": null,
+  "area": "Malleshwaram",
+  "case_code": null,
+  "partner": null,
+  "location_age_sec": 1,
+  "stale": false
+}
+```
+
+
+#### `POST /api/crew/shift/end`
+
+Go off duty. When nobody of the ambulance's crew is left on duty it goes `OFFLINE`. Refused during a trip (`409 ON_TRIP`): finish the trip first.
+
+**Request**
+```http
+POST /api/crew/shift/end
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "odometer_km": 48262
+}
+```
+**Response** `200`
+```json
+{
+  "id": 1,
+  "rider_id": 2,
+  "responder_id": 36,
+  "started_at": "2026-12-21T10:33:01.414+00:00",
+  "odometer_start_km": 48210,
+  "ended_at": "2026-12-21T10:33:01.455+00:00",
+  "odometer_end_km": 48262,
+  "ended_by": "ambulance:AMB-06",
+  "end_reason": "ENDED_BY_CREW",
+  "crew_name": "Demo Driver",
+  "crew_role": "DRIVER",
+  "responder_code": "AMB-06",
+  "open": false,
+  "checklist": {
+    "id": 2,
+    "readiness": "READY_WITH_WARNINGS",
+    "problems": [
+      "ac"
+    ],
+    "submitted_at": "2026-12-21T10:33:01.434+00:00",
+    "template_version": 1
+  }
+}
+```
+
+
+#### `GET /api/crew/shifts`
+
+For the dashboard (dispatch, operations, auditors), not the app: shifts newest first, each with its latest check (`?open_only=true`, `?responder_id=`). `GET /api/crew/checklists/{checklist_id}` gives one check's answers.
+
+**Request**
+```http
+GET /api/crew/shifts?open_only=true
+Authorization: Bearer <token>
+```
+**Response** `200`
+```json
+[
+  {
+    "id": 1,
+    "rider_id": 2,
+    "responder_id": 36,
+    "started_at": "2026-12-21T10:33:01.414+00:00",
+    "odometer_start_km": 48210,
+    "ended_at": null,
+    "odometer_end_km": null,
+    "ended_by": null,
+    "end_reason": null,
+    "crew_name": "Demo Driver",
+    "crew_role": "DRIVER",
+    "responder_code": "AMB-06",
+    "open": true,
+    "checklist": {
+      "id": 2,
+      "readiness": "READY_WITH_WARNINGS",
+      "problems": [
+        "ac"
+      ],
+      "submitted_at": "2026-12-21T10:33:01.434+00:00",
+      "template_version": 1
+    }
+  }
+]
+```
+
+**Request**
+```http
+GET /api/crew/checklists/2
+Authorization: Bearer <token>
+```
+**Response** `200`
+```json
+{
+  "id": 2,
+  "shift_id": 1,
+  "responder_id": 36,
+  "rider_id": 2,
+  "template_version": 1,
+  "items": [
+    {
+      "key": "tyres",
+      "status": "ok",
+      "value": null,
+      "note": null
+    },
+    {
+      "key": "siren",
+      "status": "ok",
+      "value": null,
+      "note": null
+    },
+    "... 8 more"
+  ],
+  "readiness": "READY_WITH_WARNINGS",
+  "problems": [
+    "ac"
+  ],
+  "submitted_at": "2026-12-21T10:33:01.434+00:00"
+}
+```
+
+
 
 ---
 
@@ -2583,7 +3614,7 @@ Authorization: Bearer <token>
 ```json
 {
   "id": 1,
-  "code": "EMT-261217-0001",
+  "code": "EMT-261221-0001",
   "status": "AT_HOSPITAL",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
@@ -2592,8 +3623,8 @@ Authorization: Bearer <token>
   "bike_id": 2,
   "ambulance_id": 31,
   "hospital_id": 1,
-  "created_at": "2026-12-11T11:03:47.823+00:00",
-  "updated_at": "2026-12-11T11:03:48.588+00:00",
+  "created_at": "2026-12-21T10:33:00.125+00:00",
+  "updated_at": "2026-12-21T10:33:00.486+00:00",
   "assessment_note": "Suspected cardiac event, needs hospital",
   "area": "Jayanagar",
   "bike_code": "B-JAY-2",
@@ -2607,9 +3638,9 @@ Authorization: Bearer <token>
     "status": "ACCEPTED",
     "decline_reason": null,
     "decline_note": null,
-    "sent_at": "2026-12-11T11:03:48.433+00:00",
+    "sent_at": "2026-12-21T10:33:00.408+00:00",
     "sent_by": "dispatcher:asha",
-    "responded_at": "2026-12-11T11:03:48.588+00:00",
+    "responded_at": "2026-12-21T10:33:00.486+00:00",
     "responded_by": "hospital:hosp-1",
     "priority": "HIGH",
     "needed_specialty": "Cardiac",
@@ -2629,8 +3660,8 @@ Authorization: Bearer <token>
       "temperature_c": null,
       "avpu": "V",
       "glucose_mgdl": null,
-      "taken_at": "2026-12-11T11:03:48.272+00:00",
-      "recorded_at": "2026-12-11T11:03:48.272+00:00",
+      "taken_at": "2026-12-21T10:33:00.290+00:00",
+      "recorded_at": "2026-12-21T10:33:00.290+00:00",
       "actor": "bike:B-JAY-2"
     }
   ],
@@ -2638,7 +3669,7 @@ Authorization: Bearer <token>
     {
       "id": 19,
       "case_id": 1,
-      "at": "2026-12-11T11:03:48.588+00:00",
+      "at": "2026-12-21T10:33:00.486+00:00",
       "from_status": "AT_HOSPITAL",
       "to_status": "AT_HOSPITAL",
       "actor": "hospital:hosp-1",
@@ -2649,7 +3680,7 @@ Authorization: Bearer <token>
     },
     "... 18 earlier"
   ],
-  "...": "44 more fields"
+  "...": "57 more fields"
 }
 ```
 
@@ -2669,7 +3700,7 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261217-0001",
+  "code": "EMT-261221-0001",
   "status": "HANDED_OVER",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
@@ -2678,8 +3709,8 @@ Content-Type: application/json
   "bike_id": 2,
   "ambulance_id": 31,
   "hospital_id": 1,
-  "created_at": "2026-12-11T11:03:47.823+00:00",
-  "updated_at": "2026-12-11T11:03:48.624+00:00",
+  "created_at": "2026-12-21T10:33:00.125+00:00",
+  "updated_at": "2026-12-21T10:33:00.498+00:00",
   "assessment_note": "Suspected cardiac event, needs hospital",
   "area": "Jayanagar",
   "bike_code": "B-JAY-2",
@@ -2693,9 +3724,9 @@ Content-Type: application/json
     "status": "ACCEPTED",
     "decline_reason": null,
     "decline_note": null,
-    "sent_at": "2026-12-11T11:03:48.433+00:00",
+    "sent_at": "2026-12-21T10:33:00.408+00:00",
     "sent_by": "dispatcher:asha",
-    "responded_at": "2026-12-11T11:03:48.588+00:00",
+    "responded_at": "2026-12-21T10:33:00.486+00:00",
     "responded_by": "hospital:hosp-1",
     "priority": "HIGH",
     "needed_specialty": "Cardiac",
@@ -2715,8 +3746,8 @@ Content-Type: application/json
       "temperature_c": null,
       "avpu": "V",
       "glucose_mgdl": null,
-      "taken_at": "2026-12-11T11:03:48.272+00:00",
-      "recorded_at": "2026-12-11T11:03:48.272+00:00",
+      "taken_at": "2026-12-21T10:33:00.290+00:00",
+      "recorded_at": "2026-12-21T10:33:00.290+00:00",
       "actor": "bike:B-JAY-2"
     }
   ],
@@ -2724,7 +3755,7 @@ Content-Type: application/json
     {
       "id": 20,
       "case_id": 1,
-      "at": "2026-12-11T11:03:48.624+00:00",
+      "at": "2026-12-21T10:33:00.498+00:00",
       "from_status": "AT_HOSPITAL",
       "to_status": "HANDED_OVER",
       "actor": "hospital:hosp-1",
@@ -2735,7 +3766,7 @@ Content-Type: application/json
     },
     "... 19 earlier"
   ],
-  "...": "44 more fields"
+  "...": "57 more fields"
 }
 ```
 
@@ -2756,7 +3787,7 @@ Content-Type: application/json
 ```json
 {
   "id": 1,
-  "code": "EMT-261217-0001",
+  "code": "EMT-261221-0001",
   "status": "HANDED_OVER",
   "priority": "HIGH",
   "description": "Elderly man collapsed, struggling to breathe",
@@ -2765,8 +3796,8 @@ Content-Type: application/json
   "bike_id": 2,
   "ambulance_id": 31,
   "hospital_id": 1,
-  "created_at": "2026-12-11T11:03:47.823+00:00",
-  "updated_at": "2026-12-11T11:03:48.642+00:00",
+  "created_at": "2026-12-21T10:33:00.125+00:00",
+  "updated_at": "2026-12-21T10:33:00.508+00:00",
   "assessment_note": "Suspected cardiac event, needs hospital",
   "area": "Jayanagar",
   "bike_code": "B-JAY-2",
@@ -2780,9 +3811,9 @@ Content-Type: application/json
     "status": "ACCEPTED",
     "decline_reason": null,
     "decline_note": null,
-    "sent_at": "2026-12-11T11:03:48.433+00:00",
+    "sent_at": "2026-12-21T10:33:00.408+00:00",
     "sent_by": "dispatcher:asha",
-    "responded_at": "2026-12-11T11:03:48.588+00:00",
+    "responded_at": "2026-12-21T10:33:00.486+00:00",
     "responded_by": "hospital:hosp-1",
     "priority": "HIGH",
     "needed_specialty": "Cardiac",
@@ -2798,7 +3829,7 @@ Content-Type: application/json
       "status": "ADMITTED",
       "text": "Admitted to cardiac care",
       "actor": "hospital:hosp-1",
-      "at": "2026-12-11T11:03:48.642+00:00"
+      "at": "2026-12-21T10:33:00.508+00:00"
     }
   ],
   "vitals": [
@@ -2813,8 +3844,8 @@ Content-Type: application/json
       "temperature_c": null,
       "avpu": "V",
       "glucose_mgdl": null,
-      "taken_at": "2026-12-11T11:03:48.272+00:00",
-      "recorded_at": "2026-12-11T11:03:48.272+00:00",
+      "taken_at": "2026-12-21T10:33:00.290+00:00",
+      "recorded_at": "2026-12-21T10:33:00.290+00:00",
       "actor": "bike:B-JAY-2"
     }
   ],
@@ -2822,7 +3853,7 @@ Content-Type: application/json
     {
       "id": 20,
       "case_id": 1,
-      "at": "2026-12-11T11:03:48.624+00:00",
+      "at": "2026-12-21T10:33:00.498+00:00",
       "from_status": "AT_HOSPITAL",
       "to_status": "HANDED_OVER",
       "actor": "hospital:hosp-1",
@@ -2833,7 +3864,7 @@ Content-Type: application/json
     },
     "... 19 earlier"
   ],
-  "...": "43 more fields"
+  "...": "56 more fields"
 }
 ```
 
@@ -2858,7 +3889,7 @@ Content-Type: application/json
   "lat": 12.9298,
   "lng": 77.5801,
   "beds_available": 6,
-  "beds_updated_at": "2026-12-11T11:03:48.739+00:00",
+  "beds_updated_at": "2026-12-21T10:33:00.562+00:00",
   "phone": "080-0000-0000",
   "partner": 0,
   "active": 1,
@@ -2903,7 +3934,7 @@ Its live feed carries only `chat` messages for cases going to it:
     "text": "Ambulance AMB-01 is on its way to you with a cardiac patient",
     "call_with": null,
     "call_outcome": null,
-    "at": "2026-12-11T11:03:48.475+00:00"
+    "at": "2026-12-21T10:33:00.422+00:00"
   },
   "bike_id": 2,
   "ambulance_id": 31,

@@ -50,6 +50,10 @@ def responder_ids(c: TestClient) -> dict[str, int]:
     return {r["code"]: r["id"] for r in c.get("/api/responders", headers=H(c, "admin")).json()}
 
 
+# Demo person details: without them nobody may check in or go online.
+DETAILS = {"id_type": "AADHAAR", "id_number": "1234", "licence_no": "KA01 20110012345", "licence_expiry": "2099-12-31"}
+
+
 # Each step: (status reached, endpoint suffix, body). All performed by the dispatcher.
 _STEPS = [
     ("TRIAGED", "triage", {"priority": "HIGH"}),

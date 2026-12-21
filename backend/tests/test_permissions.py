@@ -89,6 +89,11 @@ ROWS = [
     Row("GET audit-log", "NEW", "GET", lambda x: "/api/audit-log", None, {R.ADMIN, R.AUDITOR}),
     Row("GET audit-log csv", "NEW", "GET", lambda x: "/api/audit-log?format=csv", None, {R.ADMIN, R.AUDITOR}),
     Row("POST auth/refresh", "NEW", "POST", lambda x: "/api/auth/refresh", None, EVERYONE),
+    Row("POST me/push-token", "NEW", "POST", lambda x: "/api/me/push-token", {"token": "x" * 40}, {R.ADMIN, R.RESPONDER}),
+    Row("POST me/push-token/remove", "NEW", "POST", lambda x: "/api/me/push-token/remove", {"token": "x" * 40}, {R.ADMIN, R.RESPONDER}),
+    Row("GET admin/riders", "NEW", "GET", lambda x: "/api/admin/riders", None, {R.ADMIN}),
+    Row("POST admin/riders", "NEW", "POST", lambda x: "/api/admin/riders",
+        {"name": "Matrix", "phone": "9000000001", "responder_id": 1}, {R.ADMIN}),
     Row("GET admin/app", "NEW", "GET", lambda x: "/api/admin/app", None, {R.ADMIN}),
     Row("PUT admin/app/registration-key", "NEW", "PUT", lambda x: "/api/admin/app/registration-key", {"key": "a-new-registration-key"}, {R.ADMIN}),
     Row("GET admin/installs", "NEW", "GET", lambda x: "/api/admin/installs", None, {R.ADMIN}),
@@ -176,6 +181,27 @@ ROWS = [
     Row("GET /admin/users/{id}/profile", "NEW", "GET", lambda x: "/api/admin/users/2/profile", None, {R.ADMIN}),
     Row("GET /admin/users/{id}/requests", "NEW", "GET", lambda x: "/api/admin/users/2/requests", None, {R.ADMIN}),
     Row("PUT /admin/users/{id}/profile", "NEW", "PUT", lambda x: "/api/admin/users/2/profile", {"designation": "Demo"}, {R.ADMIN}),
+    Row("POST own SOS", "NEW", "POST", lambda x: f"/api/responders/{x['ec1']}/sos", {"lat": 12.85, "lng": 77.66}, {R.ADMIN, R.RESPONDER}),
+    Row("POST another vehicle's SOS", "NEW", "POST", lambda x: f"/api/responders/{x['jay2']}/sos", {}, {R.ADMIN}),
+    Row("GET own SOS history", "NEW", "GET", lambda x: f"/api/responders/{x['ec1']}/sos", None, {R.ADMIN, R.RESPONDER}),
+    Row("POST cancel own SOS", "NEW", "POST", lambda x: f"/api/responders/{x['ec1']}/sos/{x['sos']}/cancel", None, {R.ADMIN, R.RESPONDER}),
+    Row("GET own mission history", "NEW", "GET", lambda x: f"/api/responders/{x['ec1']}/assignments", None,
+        {r for r in R if "ops.view" in PERMISSIONS[r] or "*" in PERMISSIONS[r]} | {R.RESPONDER}),
+    Row("GET another vehicle's mission history", "NEW", "GET", lambda x: f"/api/responders/{x['jay2']}/assignments", None,
+        {r for r in R if "ops.view" in PERMISSIONS[r] or "*" in PERMISSIONS[r]}),
+    Row("GET /sos", "NEW", "GET", lambda x: "/api/sos", None, {r for r in R if "alerts.view" in PERMISSIONS[r] or "*" in PERMISSIONS[r]}),
+    Row("POST /sos/{id}/resolve", "NEW", "POST", lambda x: f"/api/sos/{x['sos']}/resolve", {"resolution": "Rider safe"}, {R.DISPATCH, R.OPERATIONS}),
+    # The person's own endpoints (attendance.self) answer 409 NOT_A_PERSON to a vehicle's password: see test_attendance.py.
+    Row("GET /attendance", "NEW", "GET", lambda x: "/api/attendance", None, {R.ADMIN, R.OPERATIONS}),
+    Row("GET /pay/week", "NEW", "GET", lambda x: "/api/pay/week", None, {R.ADMIN}),
+    Row("GET /pay/bonus", "NEW", "GET", lambda x: "/api/pay/bonus", None, {R.ADMIN}),
+    Row("PUT /pay/bonus", "NEW", "PUT", lambda x: "/api/pay/bonus", {"bonus_inr": 1, "from_day": "2099-01-01"}, {R.ADMIN}),
+    Row("GET /pay/rates", "NEW", "GET", lambda x: "/api/pay/rates", None, {R.ADMIN}),
+    Row("PUT /pay/rates", "NEW", "PUT", lambda x: "/api/pay/rates/RIDER", {"rate_inr": 1, "from_day": "2099-01-01"}, {R.ADMIN}),
+    Row("GET /attendance/week", "NEW", "GET", lambda x: "/api/attendance/week", None, {R.ADMIN, R.OPERATIONS}),
+    Row("GET /crew/shifts", "NEW", "GET", lambda x: "/api/crew/shifts", None, {R.ADMIN, R.DISPATCH, R.OPERATIONS, R.AUDITOR}),
+    # The crew's own endpoints (crew.duty) answer 409 NOT_CREW to a vehicle's password sign-in, so they are checked in test_crew.py.
+    Row("POST /admin/responders/{id}/login", "NEW", "POST", lambda x: f"/api/admin/responders/{x['spare']}/login", None, {R.ADMIN}),
     Row("POST /admin/users/{id}/reset-password", "NEW", "POST", lambda x: "/api/admin/users/2/reset-password", None, {R.ADMIN}),
     Row("POST /admin/users/{id}/deactivate", "NEW", "POST", lambda x: "/api/admin/users/2/deactivate", None, {R.ADMIN}),
     Row("GET /admin/requests", "NEW", "GET", lambda x: "/api/admin/requests", None, {R.ADMIN}),
@@ -203,7 +229,11 @@ def _prepare(c, setup):
     alert = c.get("/api/alerts", headers=H(c, USERS[R.DISPATCH])).json()[0]["id"]
     install = c.post("/api/app/register", json={"registration_key": config.DEV_APP_KEY}).json()["install_id"]
     announcement = c.post("/api/admin/announcements", json={"title": "Demo", "body": "Demo message", "audiences": ["BIKE"]}, headers=H(c, USERS[R.ADMIN])).json()["id"]
-    return {"case": case, "jay2": responder_ids(c)["B-JAY-2"], "alert": alert, "install": install, "announcement": announcement}
+    spare = c.post("/api/admin/responders", json={"type": "BIKE", "code": "B-NOLOGIN-1", "area_id": 1}, headers=H(c, USERS[R.ADMIN])).json()["id"]
+    ec1 = responder_ids(c)["B-EC-1"]
+    sos = c.post(f"/api/responders/{ec1}/sos", json={"lat": 12.85, "lng": 77.66}, headers=H(c, USERS[R.RESPONDER])).json()["id"]
+    return {"case": case, "jay2": responder_ids(c)["B-JAY-2"], "alert": alert, "install": install, "announcement": announcement, "spare": spare,
+            "ec1": ec1, "sos": sos}
 
 
 @pytest.mark.parametrize("row", ROWS, ids=[r.name for r in ROWS])
@@ -231,7 +261,8 @@ def test_admin_holds_every_permission_other_roles_never_do():
 
 # ---------------------------------------------------------------- every route is guarded
 
-PUBLIC = {("GET", "/api/health"), ("POST", "/api/auth/login"), ("POST", "/api/app/register")}
+PUBLIC = {("GET", "/api/health"), ("POST", "/api/auth/login"), ("POST", "/api/app/register"),
+          ("POST", "/api/auth/otp/request"), ("POST", "/api/auth/otp/verify"), ("POST", "/api/auth/firebase")}
 
 
 def test_every_api_route_requires_a_token():
