@@ -120,6 +120,7 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
         setConnected(true);
         setLiveError(null);
         loadAll().catch(() => undefined); // catch up on anything missed while disconnected (a 401 logs out via api.ts)
+        setBookingsVersion((v) => v + 1); // a booking made while disconnected: the list and its pop-up catch up too
        },
        onClose: (reason) => {
         setConnected(false);
