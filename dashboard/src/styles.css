@@ -980,3 +980,6 @@ h3 { font-size: 13px; font-weight: 700; color: #22332a; letter-spacing: 0.06em; 
 @media (max-width: 1400px) { .main-tabs .tab:not(.on) span { display: none; } }
 @media (max-width: 1640px) { .main-tabs .tab { padding: 7px 10px; font-size: 13.5px; } .main-tabs .tab.on { padding: 11px 16px; font-size: 14.5px; } .topbar-main .brand { min-width: 205px; } }
 .main-tabs .tab.on { color: #fff; gap: 8px; }
+
+/* the tabs spread across the whole bar, so no empty space is left at its right end */
+.topbar-main .main-tabs { flex: 1; margin: 0; justify-content: space-between; gap: 6px; }
