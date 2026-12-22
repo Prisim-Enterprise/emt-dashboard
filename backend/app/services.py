@@ -558,6 +558,10 @@ class exclusive:
             log.warning("could not release the escalation lock cleanly", exc_info=True)
 
 
+# The note on a body mark that came with the SOS (the caller's own choice of area, not a doctor's finding).
+REPORTED_BY_CALLER = "Reported by the caller"
+
+
 def create_case(data: dict, actor: str) -> dict:
     """Create the case, its first event and (when the SOS names an emergency type and no priority was preset) the automatic
     priority with its AUTO_PRIORITY event, all in one transaction: there is never a case with an auto priority and no event for it.
@@ -604,6 +608,11 @@ def create_case(data: dict, actor: str) -> dict:
             _event(case_id, S.NEW.value, S.NEW.value, AUTO_ACTOR, f"Auto: {auto} ({label.lower()}). Rule: {label} = {auto}", ts, "AUTO_PRIORITY")
         if data.get("patient"):
             _write_patient(case_id, data["patient"])
+        for region in dict.fromkeys(getattr(r, "value", r) for r in data.get("injured_regions") or []):  # each area once, in order
+            conn().execute(
+                "INSERT INTO case_body_marks (case_id, region, finding, note, actor, at) VALUES (?, ?, 'OTHER', ?, ?, ?)",
+                (case_id, region, REPORTED_BY_CALLER, actor, ts),
+            )
         _detect_duplicates(case_id, data["lat"], data["lng"], ts)
     return get_case(case_id)
 

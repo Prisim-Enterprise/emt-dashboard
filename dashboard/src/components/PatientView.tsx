@@ -198,6 +198,8 @@ function worst(r: Vitals): VState {
 
 /** A mark as shown on the figure: one of this request, or of an earlier request from the same number. */
 type ShownMark = BodyMark & { caseId?: number; code?: string };
+/** What a mark says: the finding, or its note when the finding is only "Other" (an area the caller reported in the app). */
+const complaint = (m: BodyMark) => (m.finding === "OTHER" && m.note ? m.note : FINDING_LABEL[m.finding]);
 const yearOf = (iso: string) => new Date(iso).getFullYear();
 const dayLabel = (iso: string) => new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
 
@@ -380,13 +382,13 @@ export function PatientView({ user, caseId, live, now, onError }: Props) {
                     <div className={`mark-pop ${openAt.rightHalf ? "left" : ""} ${openAt.lowerHalf ? "up" : ""}`} style={openAt.style} role="dialog" aria-label={`${REGION_LABEL[openRegion]} details`}>
                       <button className="x" aria-label="Close" onClick={() => setOpenRegion(null)}><Icon name="close" size={12} /></button>
                       <div className="where">{REGION_LABEL[openRegion]}</div>
-                      <div><span className="muted">Complaint:</span> {[...new Set(openMarks.map((m) => FINDING_LABEL[m.finding]))].join(", ")}</div>
+                      <div><span className="muted">Complaint:</span> {[...new Set(openMarks.map(complaint))].join(", ")}</div>
                       <div><span className="muted">Last update:</span> {dayLabel(openMarks.map((m) => m.at).sort().at(-1)!)}</div>
                       {showDetail && (
                         <ul>
                           {openMarks.map((m) => (
                             <li key={m.id}>
-                              <b>{FINDING_LABEL[m.finding]}</b>{m.note ? `: ${m.note}` : ""}
+                              <b>{complaint(m)}</b>{m.note && m.note !== complaint(m) ? `: ${m.note}` : ""}
                               <div className="small muted">
                                 {dayLabel(m.at)}, {clock(m.at)} · {actorLabel(m.actor)}
                                 {m.caseId != null && <> · <a href={href("case", String(m.caseId))}>{m.code}</a></>}
@@ -419,8 +421,8 @@ export function PatientView({ user, caseId, live, now, onError }: Props) {
                     <li key={m.id} className={m.id === activeMark ? "active" : ""} onMouseEnter={() => setActiveMark(m.id)} onMouseLeave={() => setActiveMark(null)}>
                       <span className="mdot" style={URGENT_FINDINGS.includes(m.finding) ? undefined : { background: "#f2a516", boxShadow: "0 0 0 4px #fff3dc" }} />
                       <span className="mtext">
-                        <b>{FINDING_LABEL[m.finding]}</b> · {REGION_LABEL[m.region]}
-                        {m.note && <div className="small">{m.note}</div>}
+                        <b>{complaint(m)}</b> · {REGION_LABEL[m.region]}
+                        {m.note && m.note !== complaint(m) && <div className="small">{m.note}</div>}
                         <div className="small muted">{clock(m.at)} · {actorLabel(m.actor)}</div>
                       </span>
                       {canMark && <button className="danger" disabled={busy} onClick={() => act(() => api.removeBodyMark(c.id, m.id))} aria-label={`Remove ${FINDING_LABEL[m.finding]} on ${REGION_LABEL[m.region]}`}>Remove</button>}
