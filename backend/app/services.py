@@ -13,6 +13,7 @@ import time
 
 from . import config, permissions
 from . import crew as crew_rules
+from . import duty
 from .db import conn, is_postgres, lock_conn, now_iso, parse_iso
 from .emergency import AUTO_ACTOR, EMERGENCY_LABEL
 from .geo import eta_minutes, haversine_km, point_in_boundary
@@ -815,7 +816,11 @@ def update_location(responder_id: int, lat: float, lng: float) -> dict:
     return get_responder(responder_id)
 
 
-def set_responder_status(responder_id: int, status: str) -> dict:
+def set_responder_status(responder_id: int, status: str, actor: str = "system", by_crew: bool = False, rider_id: int | None = None,
+                         lat: float | None = None, lng: float | None = None, accuracy_m: float | None = None,
+                         note: str | None = None) -> dict:
+    """Puts a vehicle online or offline and keeps its shift record (duty.py). `by_crew`: its own app asked, so the
+    position is the phone's and going offline needs the crew's note (duty.NoteNeeded without one)."""
     with _tx():
         r = get_responder(responder_id)
         if not r["active"]:
@@ -824,6 +829,12 @@ def set_responder_status(responder_id: int, status: str) -> dict:
             raise BadRequest("status must be AVAILABLE or OFFLINE")
         if r["status"] == "BUSY":
             raise BadRequest(f"{r['code']} is on case {r['case_code']}")
+        if status == "AVAILABLE":
+            duty.start(responder_id, actor, rider_id, lat, lng, accuracy_m)
+        elif by_crew and (r["status"] != "OFFLINE" or duty.is_open(responder_id)):  # already offline: a repeat needs no note
+            duty.end(responder_id, actor, duty.BY_CREW, duty.clean_note(note), lat, lng, accuracy_m)
+        else:
+            duty.end(responder_id, actor, duty.BY_STAFF)
         conn().execute("UPDATE responders SET status = ? WHERE id = ?", (status, responder_id))
     return get_responder(responder_id)
 
@@ -2174,10 +2185,10 @@ def list_shifts(responder_id: int | None = None, open_only: bool = False, limit:
     return [_shift_out(s) for s in _all(sql, ((responder_id,) if responder_id else ()) + (limit,))]
 
 
-def _close_shift(shift_id: int, actor: str, reason: str, odometer_km: int | None = None) -> None:
+def _close_shift(shift_id: int, actor: str, reason: str, odometer_km: int | None = None, note: str | None = None) -> None:
     conn().execute(
-        "UPDATE crew_shifts SET ended_at = ?, ended_by = ?, end_reason = ?, odometer_end_km = ? WHERE id = ? AND ended_at IS NULL",
-        (now_iso(), actor, reason, odometer_km, shift_id),
+        "UPDATE crew_shifts SET ended_at = ?, ended_by = ?, end_reason = ?, odometer_end_km = ?, end_note = ? WHERE id = ? AND ended_at IS NULL",
+        (now_iso(), actor, reason, odometer_km, note, shift_id),
     )
 
 
@@ -2196,10 +2207,12 @@ def start_shift(rider: dict, actor: str, odometer_km: int | None) -> tuple[dict,
     return get_shift(cur.lastrowid), True
 
 
-def end_shift(rider: dict, actor: str, odometer_km: int | None) -> tuple[dict, dict | None]:
-    """Closes this person's shift. When nobody of the crew is left on duty, the ambulance goes OFFLINE (it cannot
-    take a case nobody will drive). Refused while the ambulance is on a case. Returns the shift and the responder
-    when its status changed."""
+def end_shift(rider: dict, actor: str, odometer_km: int | None, note: str | None = None, lat: float | None = None,
+              lng: float | None = None, accuracy_m: float | None = None) -> tuple[dict, dict | None]:
+    """Closes this person's shift, with the note they must write (duty.NoteNeeded without one). When nobody of the crew
+    is left on duty, the ambulance goes OFFLINE (it cannot take a case nobody will drive) and its shift record ends with
+    the same note and the phone's position. Refused while the ambulance is on a case. Returns the shift and the
+    responder when its status changed."""
     with _tx():
         current = _one("SELECT * FROM crew_shifts WHERE rider_id = ? AND ended_at IS NULL", (rider["id"],))
         if not current:
@@ -2207,9 +2220,12 @@ def end_shift(rider: dict, actor: str, odometer_km: int | None) -> tuple[dict, d
         r = get_responder(current["responder_id"])
         if r["status"] == "BUSY":
             raise Conflict("ON_TRIP", f"{r['code']} is on case {r['case_code']}. Finish the trip first.")
-        _close_shift(current["id"], actor, "ENDED_BY_CREW", odometer_km)
+        note = duty.clean_note(note)
+        _close_shift(current["id"], actor, "ENDED_BY_CREW", odometer_km, note)
         others = _one("SELECT COUNT(*) AS n FROM crew_shifts WHERE responder_id = ? AND ended_at IS NULL", (r["id"],))["n"]
         changed = None
+        if not others:
+            duty.end(r["id"], actor, duty.BY_CREW, note, lat, lng, accuracy_m)
         if not others and r["status"] != "OFFLINE":
             conn().execute("UPDATE responders SET status = 'OFFLINE' WHERE id = ?", (r["id"],))
             changed = get_responder(r["id"])
@@ -2256,6 +2272,7 @@ def submit_checklist(rider: dict, shift_id: int, template_version: int, items: l
             r = get_responder(shift["responder_id"])
             if r["status"] == "AVAILABLE":
                 conn().execute("UPDATE responders SET status = 'OFFLINE' WHERE id = ?", (r["id"],))
+                duty.end(r["id"], "system", duty.NOT_READY)
                 changed = get_responder(r["id"])
     out = get_checklist(cur.lastrowid)
     return {**out, "responder": changed}

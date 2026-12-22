@@ -213,7 +213,7 @@ def run_script() -> Recording:
     call("responder_cases", bike1, "GET", "/api/cases")
     call("responder_case", bike1, "GET", f"/api/cases/{case_id}")
     call("decline", bike1, "POST", f"/api/cases/{case_id}/transition", {"to": "TRIAGED", "note": "Vehicle puncture"})
-    offer = call("", "asha", "POST", f"/api/cases/{case_id}/assign-bike", {})
+    offer = call("", "asha", "GET", f"/api/cases/{case_id}")  # the decline handed it to the next nearest bike
     bike, rid = offer["bike_code"], offer["bike_id"]
     assert bike == "B-JAY-2", bike
     rec.facts["bike"] = bike
@@ -258,8 +258,11 @@ def run_script() -> Recording:
     call("treatment", hosp, "POST", f"/api/cases/{case_id}/treatment", {"status": "ADMITTED", "text": "Admitted to cardiac care"})
     call("", "asha", "POST", f"/api/cases/{case_id}/transition", {"to": "CLOSED", "outcome": "TRANSPORTED_ADMITTED"})
     call("feedback", "customer", "POST", f"/api/cases/{case_id}/feedback", {"rating": 5, "comment": "Fast and kind. Thank you."})
-    call("responder_status", bike, "POST", f"/api/responders/{rid}/status", {"status": "OFFLINE"})
-    call("responder_status_back", bike, "POST", f"/api/responders/{rid}/status", {"status": "AVAILABLE"})
+    call("responder_status_no_note", bike, "POST", f"/api/responders/{rid}/status", {"status": "OFFLINE"}, expect=409)
+    call("responder_status", bike, "POST", f"/api/responders/{rid}/status",
+         {"status": "OFFLINE", "note": "Two cases today, fuel is low", "lat": 12.9301, "lng": 77.5812, "accuracy_m": 8})
+    call("responder_status_back", bike, "POST", f"/api/responders/{rid}/status", {"status": "AVAILABLE", "lat": 12.9301, "lng": 77.5812, "accuracy_m": 8})
+    call("my_duty", bike, "GET", "/api/me/duty")
     call("beds", hosp, "POST", f"/api/hospitals/{hospital_id}/beds", {"beds_available": 6})
     call("hospital_cases", hosp, "GET", "/api/cases")
     call("me_hospital", hosp, "GET", "/api/me")
@@ -346,7 +349,7 @@ def run_script() -> Recording:
     call("crew_available", "crew", "POST", f"/api/responders/{amb['id']}/status", {"status": "AVAILABLE"})
     call("crew_shifts", "asha", "GET", "/api/crew/shifts?open_only=true")
     call("crew_checklist", "asha", "GET", f"/api/crew/checklists/{checked['id']}")
-    call("crew_end", "crew", "POST", "/api/crew/shift/end", {"odometer_km": 48262})
+    call("crew_end", "crew", "POST", "/api/crew/shift/end", {"odometer_km": 48262, "note": "Oxygen refilled at base", "lat": 12.9301, "lng": 77.5812})
 
     for name, sock in sockets.items():
         rec.ws[name] = sock.sent
@@ -463,14 +466,15 @@ def render(rec: Recording) -> str:
     x72 = _ep(rec, "GET", "/api/crew/checklist/template", "The vehicle check for this ambulance: each item's `key`, `label`, `group`, whether it is `required`, its `input` (`check`, `percent`, `number`) and `min_acceptable`. An ALS ambulance also checks its ventilator. `version` goes up when the list changes.", "crew_template")
     x73 = _ep(rec, "POST", "/api/crew/checklist", "Send the answers (`status` `ok`, `notOk` or `notApplicable`; `value` for levels; `note`). Every required item needs an answer (`400` names the missing ones); an old `template_version` is `409 VERSION_CONFLICT`. The server decides `readiness`: a required item not OK or under its minimum makes it `NOT_READY`, an optional item not OK `READY_WITH_WARNINGS`; `problems` lists the items. A `NOT_READY` check takes an available ambulance off the board. Repeat the check after fixing something.", "crew_check_bad", "crew_check")
     x74 = _ep(rec, "POST", "/api/responders/{responder_id}/status", "For crew signed in by phone, `AVAILABLE` needs an open shift and a latest check that is not `NOT_READY`:", "crew_not_on_duty", "crew_not_ready", "crew_available")
-    x75 = _ep(rec, "POST", "/api/crew/shift/end", "Go off duty. When nobody of the ambulance's crew is left on duty it goes `OFFLINE`. Refused during a trip (`409 ON_TRIP`): finish the trip first.", "crew_end")
+    x75 = _ep(rec, "POST", "/api/crew/shift/end", "Go off duty. `note` is required: a few words about the shift (`409 NOTE_NEEDED` without it); send `lat`, `lng` and `accuracy_m` too when the phone has a position. When nobody of the ambulance's crew is left on duty it goes `OFFLINE` and its shift record ends with this note and position. Refused during a trip (`409 ON_TRIP`): finish the trip first.", "crew_end")
     x76 = _ep(rec, "GET", "/api/crew/shifts", "For the dashboard (dispatch, operations, auditors), not the app: shifts newest first, each with its latest check (`?open_only=true`, `?responder_id=`). `GET /api/crew/checklists/{checklist_id}` gives one check's answers.", "crew_shifts", "crew_checklist")
     x23 = _ep(rec, "POST", "/api/auth/refresh", "Swap a still-valid token for a fresh one, for example every few hours or at the start of each shift. After it expires, sign in again with the password.")
     x24 = _ep(rec, "GET", "/api/me", "Who this token is. For a responder `responder_id` is the vehicle you act for.", "me_responder")
     x25 = _ep(rec, "POST", "/api/me/password", "Change your own password (required after the first sign-in or an admin reset). Minimum 12 characters, different from the current one. A wrong current password counts towards the lockout.", "change_password_bad")
     x26 = _ep(rec, "GET", "/api/meta", "Status and priority names and the lifecycle table.", "meta")
     x27 = _ep(rec, "POST", "/api/responders/{responder_id}/location", "Report this vehicle's position. Only your own `responder_id` is accepted. How often: see section 0.", "location")
-    x28 = _ep(rec, "POST", "/api/responders/{responder_id}/status", "Go on shift (`AVAILABLE`) or off shift (`OFFLINE`). Only your own vehicle. A vehicle on a case cannot go offline.", "responder_status", "responder_status_back")
+    x28 = _ep(rec, "POST", "/api/responders/{responder_id}/status", "Go on shift (`AVAILABLE`) or off shift (`OFFLINE`). Only your own vehicle. A vehicle on a case cannot go offline. The dashboard keeps a shift record of it for operations: send `lat`, `lng` and `accuracy_m` when the phone has a position (anywhere on earth; never refused for the place), and with `OFFLINE` a `note` of at least 3 characters about the shift, which the crew must write before they can end it (`409 NOTE_NEEDED` without it). The time is the server's.", "responder_status_no_note", "responder_status", "responder_status_back")
+    x28a = _ep(rec, "GET", "/api/me/duty", "This vehicle's shift records: `open` (null when offline) and the last 14, newest first. Each has `start` and `end` with the time, the position and its distance from the centre of the vehicle's area, the `hours` and the `note`. `end_reason` is `ENDED_BY_CREW`, or says who else took the vehicle offline (`SET_OFFLINE_BY_STAFF`, `VEHICLE_DEACTIVATED`, `APP_DISCONNECTED`, `VEHICLE_NOT_READY`).", "my_duty")
     x29 = _ep(rec, "GET", "/api/responders", "A responder device gets a list holding only its own record (position, status, current case).", "responders_list")
     x30 = _ep(rec, "GET", "/api/hospitals", "The hospitals, their beds and specialties (read only), for showing where a patient is going.", "hospitals_list")
     x30a = _ep(rec, "GET", "/api/announcements", "The current announcements the admin sent to your kind of app (a bike sees those for the biker app, an ambulance those for the ambulance app), newest first. Read it when the app opens. While the live feed is open a new one arrives as `{\"type\": \"announcement\", \"action\": \"new\", \"announcement\": {...}}`, and `\"action\": \"withdrawn\"` with only the `id` means: stop showing it.", "announcements")
@@ -728,6 +732,8 @@ Not for bike riders: `GET /api/crew/me`, `POST /api/crew/shift/start`, `POST /ap
 {x26}
 {x27}
 {x28}
+
+{x28a}
 {x29}
 {x30}
 {x30a}
@@ -806,6 +812,7 @@ same locations as section 0. The endpoints it may call are exactly the rider app
 | `GET /api/responders/{{responder_id}}/sos` | Its SOS history and whether each was acknowledged |
 | `POST /api/responders/{{responder_id}}/sos/{{sos_id}}/cancel` | The crew is safe: closes its SOS |
 | `GET /api/responders/{{responder_id}}/assignments` | Its mission history: times and how each case ended (see 2.3) |
+| `GET /api/me/duty` | Its shift records: when and where it went online and offline (see 2.3) |
 | `GET /api/me/attendance` | The signed-in person's attendance and missing details (see 2.3) |
 | `POST /api/me/attendance/check-in`, `POST /api/me/attendance/check-out` | Start and end the working day with a photo and position (see 2.3) |
 | `GET /api/responders` | Its own record only |

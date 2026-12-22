@@ -385,6 +385,14 @@ export type IdType = "AADHAAR" | "PAN" | "VOTER_ID" | "PASSPORT";
 
 export interface AttendanceSide { at: string; lat: number | null; lng: number | null; accuracy_m: number | null; distance_km: number | null }
 
+/** One period on duty of a vehicle, from going online to going offline (GET /duty). */
+export interface DutyRecord {
+  id: number; responder_id: number; responder_code: string; responder_type: "BIKE" | "AMBULANCE"; area: string;
+  rider_id: number | null; person: string | null; crew_role: CrewRole | null; day: string;
+  start: AttendanceSide & { by: string }; end: (AttendanceSide & { by: string }) | null;
+  open: boolean; hours: number; end_reason: string | null; note: string | null;
+}
+
 /** One person's working day (GET /attendance). */
 export interface AttendanceRecord {
   id: number; rider_id: number; name: string; crew_role: CrewRole; responder_id: number; responder_code: string;

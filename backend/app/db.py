@@ -577,10 +577,25 @@ CREATE TABLE IF NOT EXISTS crew_shifts (
     ended_at TEXT,
     odometer_end_km INTEGER,
     ended_by TEXT,
-    end_reason TEXT
+    end_reason TEXT,
+    end_note TEXT  -- what the crew member wrote to end the shift
 );
 CREATE UNIQUE INDEX IF NOT EXISTS ux_crew_shifts_open ON crew_shifts(rider_id) WHERE ended_at IS NULL;
 CREATE INDEX IF NOT EXISTS ix_crew_shifts_vehicle ON crew_shifts(responder_id, id);
+-- One period on duty of a bike or ambulance, from going online to going offline (duty.py). The position at each end is
+-- the phone's; NULL when it had none or when someone else changed the status. end_note: what the crew wrote to end it.
+CREATE TABLE IF NOT EXISTS duty_logs (
+    id INTEGER PRIMARY KEY,
+    responder_id INTEGER NOT NULL REFERENCES responders(id),
+    rider_id INTEGER REFERENCES riders(id),  -- the person, when they signed in with their phone number
+    day TEXT NOT NULL,  -- the India-time date it started
+    started_at TEXT NOT NULL, started_by TEXT NOT NULL,
+    start_lat REAL, start_lng REAL, start_accuracy_m REAL,
+    ended_at TEXT, ended_by TEXT, end_reason TEXT, end_note TEXT,
+    end_lat REAL, end_lng REAL, end_accuracy_m REAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_duty_logs_open ON duty_logs(responder_id) WHERE ended_at IS NULL;
+CREATE INDEX IF NOT EXISTS ix_duty_logs_day ON duty_logs(day);
 -- The vehicle check a crew member did during a shift. items: JSON list of the answers as sent (key, status, value, note);
 -- readiness is computed by the server (crew.readiness), problems: JSON list of the item keys that are not right.
 CREATE TABLE IF NOT EXISTS vehicle_checklists (
@@ -868,7 +883,7 @@ def lock_conn():
 
 # Bump when SCHEMA / AUTH_SCHEMA / migrate() change. A PostgreSQL database that already carries this version skips the DDL at
 # start-up (a serverless function cold-starts often, and 60 CREATE statements per start is wasted work and a race).
-SCHEMA_VERSION = "12"  # 12: app_disconnects, app_connection_log (10 on main before the rider work was merged); 11: attendance, pay rates and bonus, person details, responder_assignments.pushed_at; 10: riders and crew, push, responder SOS, shifts; 9: cases.deleted_at (admin delete); 8: role_permission_overrides; 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case; 6: user_profiles, rented vehicles; 7: announcements
+SCHEMA_VERSION = "13"  # 13: duty_logs, crew_shifts.end_note; 12: app_disconnects, app_connection_log (10 on main before the rider work was merged); 11: attendance, pay rates and bonus, person details, responder_assignments.pushed_at; 10: riders and crew, push, responder SOS, shifts; 9: cases.deleted_at (admin delete); 8: role_permission_overrides; 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case; 6: user_profiles, rented vehicles; 7: announcements
 _PG_LOCK = 7_243_001  # advisory-lock key that serialises schema creation between instances starting at the same time
 
 
@@ -992,7 +1007,7 @@ def reset_db() -> None:
     c.executescript(
         "DROP TABLE IF EXISTS file_deletions; DROP TABLE IF EXISTS patient_access_log; DROP TABLE IF EXISTS customer_items; DROP TABLE IF EXISTS customer_consent; DROP TABLE IF EXISTS customer_consent_log; DROP TABLE IF EXISTS customer_records; DROP TABLE IF EXISTS record_access_log; DROP TABLE IF EXISTS booking_events; DROP TABLE IF EXISTS bookings; DROP TABLE IF EXISTS customer_notifications; DROP TABLE IF EXISTS customer_devices; DROP TABLE IF EXISTS case_photos; DROP TABLE IF EXISTS case_patient_photos; DROP TABLE IF EXISTS customer_patient_photos; DROP TABLE IF EXISTS customer_accounts;"
         "DROP TABLE IF EXISTS service_prices;"
-        "DROP TABLE IF EXISTS pay_bonuses; DROP TABLE IF EXISTS pay_rates; DROP TABLE IF EXISTS attendance; DROP TABLE IF EXISTS vehicle_checklists; DROP TABLE IF EXISTS crew_shifts; DROP TABLE IF EXISTS responder_sos; DROP TABLE IF EXISTS push_tokens; DROP TABLE IF EXISTS rider_codes; DROP TABLE IF EXISTS riders; DROP TABLE IF EXISTS install_sos; DROP TABLE IF EXISTS app_installs; DROP TABLE IF EXISTS app_config; DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS responder_assignments; DROP TABLE IF EXISTS coverage_gaps; DROP TABLE IF EXISTS chat_reads; DROP TABLE IF EXISTS case_messages; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS case_body_marks; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS user_profiles; DROP TABLE IF EXISTS app_disconnects; DROP TABLE IF EXISTS app_connection_log; DROP TABLE IF EXISTS announcements; DROP TABLE IF EXISTS role_permission_overrides; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
+        "DROP TABLE IF EXISTS pay_bonuses; DROP TABLE IF EXISTS pay_rates; DROP TABLE IF EXISTS attendance; DROP TABLE IF EXISTS duty_logs; DROP TABLE IF EXISTS vehicle_checklists; DROP TABLE IF EXISTS crew_shifts; DROP TABLE IF EXISTS responder_sos; DROP TABLE IF EXISTS push_tokens; DROP TABLE IF EXISTS rider_codes; DROP TABLE IF EXISTS riders; DROP TABLE IF EXISTS install_sos; DROP TABLE IF EXISTS app_installs; DROP TABLE IF EXISTS app_config; DROP TABLE IF EXISTS case_duplicate_links; DROP TABLE IF EXISTS hospital_prealerts; DROP TABLE IF EXISTS responder_assignments; DROP TABLE IF EXISTS coverage_gaps; DROP TABLE IF EXISTS chat_reads; DROP TABLE IF EXISTS case_messages; DROP TABLE IF EXISTS case_vitals; DROP TABLE IF EXISTS case_guidance; DROP TABLE IF EXISTS case_body_marks; DROP TABLE IF EXISTS treatment_updates; DROP TABLE IF EXISTS alerts; DROP TABLE IF EXISTS case_tried_responders; DROP TABLE IF EXISTS case_events; DROP TABLE IF EXISTS user_profiles; DROP TABLE IF EXISTS app_disconnects; DROP TABLE IF EXISTS app_connection_log; DROP TABLE IF EXISTS announcements; DROP TABLE IF EXISTS role_permission_overrides; DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS responders;"
         "DROP TABLE IF EXISTS cases; DROP TABLE IF EXISTS doctors; DROP TABLE IF EXISTS hospital_specialties;"
         "DROP TABLE IF EXISTS hospitals; DROP TABLE IF EXISTS specialties; DROP TABLE IF EXISTS ambulance_partners;"
         "DROP TABLE IF EXISTS wards; DROP TABLE IF EXISTS areas; DROP TABLE IF EXISTS divisions;"
@@ -1140,6 +1155,7 @@ def _migrate(c: sqlite3.Connection) -> None:
         for column in ("id_type", "id_number", "licence_no", "licence_expiry"):
             _add_column(c, "riders", column, "TEXT")
         _add_column(c, "responder_assignments", "pushed_at", "TEXT")
+        _add_column(c, "crew_shifts", "end_note", "TEXT")
         if "crew_role" not in _columns(c, "attendance"):
             _add_column(c, "attendance", "crew_role", "TEXT CHECK (crew_role IN ('RIDER', 'DRIVER', 'PARAMEDIC'))")
             c.execute("UPDATE attendance SET crew_role = (SELECT d.crew_role FROM riders d WHERE d.id = attendance.rider_id)")

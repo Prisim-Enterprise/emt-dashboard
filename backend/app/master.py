@@ -13,7 +13,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import config, crew
+from . import config, crew, duty
 from . import customer
 from .db import ALERT_DEFAULTS, now_iso
 from .geo import BoundaryError, validate_boundary
@@ -214,6 +214,7 @@ def set_active(spec: Spec, row_id: int, active: bool, actor: str) -> tuple[dict,
         conn().execute(f"UPDATE {spec.table} SET active = ? WHERE id = ?", (int(active), row_id))
         if spec is RESPONDER and not active:
             conn().execute("UPDATE responders SET status = 'OFFLINE' WHERE id = ?", (row_id,))
+            duty.end(row_id, actor, duty.DEACTIVATED)
         after = _snapshot(spec, row_id)
         audit(actor, spec.entity, row_id, "activate" if active else "deactivate", current, after)
         if spec is RESPONDER and not active:
@@ -1313,6 +1314,7 @@ def disconnect_app(user_id: int, reason: str, actor: str) -> tuple[dict, int | N
                 "AND u.id NOT IN (SELECT user_id FROM app_disconnects)", (row["responder_id"], user_id))["n"]
             if not others:  # nobody is left to answer for this vehicle: dispatch must not be offered it
                 conn().execute("UPDATE responders SET status = 'OFFLINE' WHERE id = ? AND status = 'AVAILABLE'", (row["responder_id"],))
+                duty.end(row["responder_id"], actor, duty.DISCONNECTED)
                 offline = row["responder_id"]
         _connection_logged(actor, row, "DISCONNECT", reason, {"connected": True}, {"connected": False, "reason": reason})
     return _app_out(_app_row(user_id)), offline
