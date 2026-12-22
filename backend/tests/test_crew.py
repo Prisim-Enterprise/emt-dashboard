@@ -113,12 +113,12 @@ def test_a_whole_shift(c):
         ("Demo Driver", "DRIVER", "AMB-02", "READY")
     ]
 
-    ended = c.post("/api/crew/shift/end", json={"odometer_km": 1265}, headers=h)
+    ended = c.post("/api/crew/shift/end", json={"odometer_km": 1265, "note": "Shift done"}, headers=h)
     assert ended.status_code == 200 and not ended.json()["open"] and ended.json()["odometer_end_km"] == 1265
     assert ended.json()["end_reason"] == "ENDED_BY_CREW"
     assert c.get("/api/responders").json()  # still readable
     assert {r["code"]: r["status"] for r in c.get("/api/responders").json()}["AMB-02"] == "OFFLINE"  # nobody left on duty
-    again = c.post("/api/crew/shift/end", json={}, headers=h)
+    again = c.post("/api/crew/shift/end", json={"note": "Shift done"}, headers=h)
     assert again.status_code == 409 and again.json()["code"] == "SHIFT_CLOSED"
 
 
@@ -154,7 +154,7 @@ def test_a_check_must_be_whole_current_and_for_the_open_shift(c):
     assert r.status_code == 400 and "aed" in r.json()["detail"]
     r = c.post("/api/crew/checklist", json={"shift_id": shift["id"], "template_version": tpl["version"] - 1, "items": answers(tpl)}, headers=h)
     assert r.status_code == 409 and r.json()["code"] == "VERSION_CONFLICT"
-    c.post("/api/crew/shift/end", json={}, headers=h)
+    c.post("/api/crew/shift/end", json={"note": "Shift done"}, headers=h)
     r = check(c, h, shift)
     assert r.status_code == 409 and r.json()["code"] == "SHIFT_CLOSED"
 
@@ -175,7 +175,7 @@ def test_driver_and_paramedic_share_the_ambulance(c):
     assert s1["id"] != s2["id"]
     assert check(c, driver, s1).json()["readiness"] == "READY"
     assert go(c, driver, amb).json()["status"] == "AVAILABLE"
-    c.post("/api/crew/shift/end", json={}, headers=medic)
+    c.post("/api/crew/shift/end", json={"note": "Shift done"}, headers=medic)
     assert {r["code"]: r["status"] for r in c.get("/api/responders").json()}["AMB-02"] == "AVAILABLE"  # the driver is still on duty
 
 
@@ -189,7 +189,7 @@ def test_no_shift_end_during_a_trip(c):
     case = case_in_state(c, "AMBULANCE_REQUESTED")
     assigned = c.post(f"/api/cases/{case['id']}/assign-ambulance", json={"responder_id": amb})
     assert assigned.status_code == 200 and assigned.json()["ambulance_code"] == "AMB-02"
-    r = c.post("/api/crew/shift/end", json={}, headers=h)
+    r = c.post("/api/crew/shift/end", json={"note": "Shift done"}, headers=h)
     assert r.status_code == 409 and r.json()["code"] == "ON_TRIP"
 
 

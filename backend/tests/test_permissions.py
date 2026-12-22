@@ -199,6 +199,8 @@ ROWS = [
     Row("GET /pay/rates", "NEW", "GET", lambda x: "/api/pay/rates", None, {R.ADMIN}),
     Row("PUT /pay/rates", "NEW", "PUT", lambda x: "/api/pay/rates/RIDER", {"rate_inr": 1, "from_day": "2099-01-01"}, {R.ADMIN}),
     Row("GET /attendance/week", "NEW", "GET", lambda x: "/api/attendance/week", None, {R.ADMIN, R.OPERATIONS}),
+    Row("GET /duty", "NEW", "GET", lambda x: "/api/duty", None, {R.ADMIN, R.OPERATIONS}),
+    Row("GET /me/duty", "NEW", "GET", lambda x: "/api/me/duty", None, {R.RESPONDER}),
     Row("GET /crew/shifts", "NEW", "GET", lambda x: "/api/crew/shifts", None, {R.ADMIN, R.DISPATCH, R.OPERATIONS, R.AUDITOR}),
     # The crew's own endpoints (crew.duty) answer 409 NOT_CREW to a vehicle's password sign-in, so they are checked in test_crew.py.
     Row("POST /admin/responders/{id}/login", "NEW", "POST", lambda x: f"/api/admin/responders/{x['spare']}/login", None, {R.ADMIN}),

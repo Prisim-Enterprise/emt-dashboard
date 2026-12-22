@@ -16,6 +16,7 @@ type Msg =
   | { type: "booking"; id: string }
   | { type: "patient" }
   | { type: "attendance"; id: number }
+  | { type: "duty"; responder_id: number }
   | { type: "reset" };
 
 export interface Live {
@@ -40,7 +41,7 @@ export interface Live {
   bookingsVersion: number;
   /** Bumps when a customer changes a family profile or a shared document; the Patients page refetches. */
   patientsVersion: number;
-  /** Bumps when someone checks in or out, or a record is reviewed; the Attendance page refetches. */
+  /** Bumps when someone checks in or out, a record is reviewed, or a vehicle goes online or offline; the Attendance page refetches. */
   attendanceVersion: number;
   /** Unread chat messages per case id (only cases with some). */
   unread: Map<number, number>;
@@ -206,7 +207,7 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
           setBookingsVersion((v) => v + 1);
         } else if (msg.type === "patient") {
           setPatientsVersion((v) => v + 1);
-        } else if (msg.type === "attendance") {
+        } else if (msg.type === "attendance" || msg.type === "duty") {
           setAttendanceVersion((v) => v + 1);
         } else if (msg.type === "reset") {
           loadAll().catch(() => undefined);

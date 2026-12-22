@@ -24,7 +24,9 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import auth, config, escalation, files, privacy, push
+from datetime import date as _date
+
+from . import auth, config, duty, escalation, files, privacy, push
 from . import customer
 from . import services as svc
 from .admin_api import router as admin_router
@@ -215,6 +217,11 @@ async def _un(request: Request, e: Exception):
 @app.exception_handler(svc.Conflict)
 async def _cf(_: Request, e: Exception):
     return JSONResponse(status_code=409, content={"detail": str(e), "code": e.code})
+
+
+@app.exception_handler(duty.NoteNeeded)
+async def _nn(_: Request, e: Exception):
+    return JSONResponse(status_code=409, content={"detail": str(e), "code": "NOTE_NEEDED"})
 
 
 @app.exception_handler(svc.BadRequest)
@@ -471,6 +478,12 @@ class SosResolveIn(BaseModel):
 
 class ResponderStatusIn(BaseModel):
     status: Literal["AVAILABLE", "OFFLINE"]
+    # From the vehicle's own app, for its shift record: where the phone is (anywhere on earth; leave both out without
+    # a fix), and with OFFLINE the crew's note about the shift.
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lng: float | None = Field(default=None, ge=-180, le=180)
+    accuracy_m: float | None = Field(default=None, ge=0, le=100_000)
+    note: str | None = Field(default=None, max_length=duty.NOTE_MAX)
 
 
 def _own_responder_only(user: User, responder_id: int) -> None:
@@ -1109,10 +1122,35 @@ async def responder_status(
             svc.check_details_complete(rider)
         if rider and rider["crew_role"] != "RIDER":  # ambulance crew: on duty, with a vehicle check that passed
             svc.check_crew_may_go_available(svc.crew_member(user.rider_id, user.responder_id))
-    r = svc.set_responder_status(responder_id, body.status)
+    if (body.lat is None) != (body.lng is None):
+        raise HTTPException(422, "Send lat and lng together, or neither")
+    by_crew = user.responder_id == responder_id  # the vehicle's own app: its position and note go on the shift record
+    r = svc.set_responder_status(
+        responder_id, body.status, user.actor, by_crew, user.rider_id,
+        *((body.lat, body.lng, body.accuracy_m, body.note) if by_crew else ()),
+    )
     await hub.broadcast({"type": "responder", "responder": r})
     await hub.broadcast({"type": "stats", "stats": svc.stats()})
+    await hub.broadcast({"type": "duty", "responder_id": responder_id})
     return r
+
+
+@app.get("/api/me/duty")
+async def my_duty(user: User = Depends(require("responders.self"))):
+    """The vehicle's own shift records: the open one (null when offline) and its last 14."""
+    if not user.responder_id:
+        raise HTTPException(403, "Only a bike or ambulance account has shift records")
+    return duty.mine(user.responder_id)
+
+
+@app.get("/api/duty")
+async def duty_day(day: str | None = None, _: User = Depends(require("attendance.view"))):
+    """Every vehicle's shift records of one India-time day (default today): when and where it went online and offline,
+    and the note the crew wrote to end the shift."""
+    try:
+        return duty.for_day(_date.fromisoformat(day) if day else duty.today())
+    except ValueError:
+        raise HTTPException(422, "Dates must look like 2026-12-31") from None
 
 
 # ---------------------------------------------------------------- SOS from a rider or crew in danger
@@ -1196,6 +1234,11 @@ async def resolve_sos(sos_id: int, body: SosResolveIn, user: User = Depends(requ
 
 class ShiftIn(BaseModel):
     odometer_km: int | None = Field(default=None, ge=0, le=10_000_000)
+    # Ending a shift needs the note; the position is where the phone is (leave both out without a fix).
+    note: str | None = Field(default=None, max_length=duty.NOTE_MAX)
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lng: float | None = Field(default=None, ge=-180, le=180)
+    accuracy_m: float | None = Field(default=None, ge=0, le=100_000)
 
 
 class ChecklistItemIn(BaseModel):
@@ -1247,9 +1290,10 @@ async def crew_shift_start(body: ShiftIn, response: Response, user: User = Depen
 
 @app.post("/api/crew/shift/end")
 async def crew_shift_end(body: ShiftIn, user: User = Depends(require("crew.duty"))):
-    """Go off duty. The ambulance goes offline when nobody of its crew is left on duty; refused during a trip (409 ON_TRIP)."""
-    shift, responder = svc.end_shift(_crew(user), user.actor, body.odometer_km)
+    """Go off duty, with a short note about the shift (409 NOTE_NEEDED without one). The ambulance goes offline when nobody of its crew is left on duty; refused during a trip (409 ON_TRIP)."""
+    shift, responder = svc.end_shift(_crew(user), user.actor, body.odometer_km, body.note, body.lat, body.lng, body.accuracy_m)
     await _crew_changed(shift, responder)
+    await hub.broadcast({"type": "duty", "responder_id": shift["responder_id"]})
     return shift
 
 

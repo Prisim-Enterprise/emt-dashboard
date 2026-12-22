@@ -82,7 +82,8 @@ ALL = "*"  # ADMIN holds every permission
 #                         a responder device only, and only when an ambulance DRIVER or PARAMEDIC signed in with a phone code
 #   crew.view             GET /crew/shifts and /crew/checklists/{id} (who is on duty in which ambulance, and their vehicle checks)
 #   attendance.self       GET /me/attendance, POST /me/attendance/check-in and /check-out: a person signed in with their phone
-#   attendance.view       GET /attendance, /attendance/week and the photos (personal data of staff)
+#   attendance.view       GET /attendance, /attendance/week and the photos (personal data of staff); GET /duty (shift
+#                         records: when and where each vehicle went online and offline, and the crew's note)
 #   attendance.review     POST /attendance/{id}/review: approve or reject a record
 #   pay.manage            GET /pay/week, GET and PUT /pay/rates and /pay/bonus: what each person earns (ADMIN only)
 #   cases.caller          POST /cases/{id}/caller-cancel, /caller-location and /photos: the user app, only for a case it raised

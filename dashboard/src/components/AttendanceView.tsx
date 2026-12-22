@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { blobUrl, http } from "../api";
 import { can } from "../auth";
 import { actorLabel } from "../format";
-import type { AttendanceRecord, AttendanceSide, AttendanceWeek, CrewRole, Me, PayBonus, PayRate, PayWeek } from "../types";
+import type { AttendanceRecord, AttendanceSide, AttendanceWeek, CrewRole, DutyRecord, Me, PayBonus, PayRate, PayWeek } from "../types";
 import { Field, FormErrors, Modal, matches, useHiddenErrors, useRemote, useSubmit } from "./admin/ui";
 import { istTime } from "./ReportsView";
 
@@ -24,11 +24,12 @@ const fleetText = (r: Who) => (isOwn(r) ? "Own" : r.partner_name ?? "Partner");
 
 /** Who worked, where they checked in and out, and the weekly totals that pay is based on. */
 export function AttendanceView({ user, refresh }: { user: Me; refresh: number }) {
-  const [tab, setTab] = useState<"day" | "week" | "pay">("day");
+  const [tab, setTab] = useState<"day" | "shifts" | "week" | "pay">("day");
   const [day, setDay] = useState(todayIst);
   const [fleet, setFleet] = useState<"" | "own" | "partner">("");
   const [search, setSearch] = useState("");
-  const step = tab === "day" ? 1 : 7;
+  const byDay = tab === "day" || tab === "shifts";
+  const step = byDay ? 1 : 7;
   const keep = (r: Who & { name: string; responder_code: string }) =>
     (!fleet || isOwn(r) === (fleet === "own")) && [r.name, r.responder_code, r.partner_name ?? ""].some((t) => matches(t, search));
   return (
@@ -36,19 +37,23 @@ export function AttendanceView({ user, refresh }: { user: Me; refresh: number })
       <div className="page-head"><h2>Attendance</h2></div>
       <div className="toolbar">
         <button className={tab === "day" ? "primary" : ""} aria-pressed={tab === "day"} onClick={() => setTab("day")}>Day</button>
+        <button className={tab === "shifts" ? "primary" : ""} aria-pressed={tab === "shifts"} onClick={() => setTab("shifts")}>Shifts</button>
         <button className={tab === "week" ? "primary" : ""} aria-pressed={tab === "week"} onClick={() => setTab("week")}>Week</button>
         {can(user, "pay.manage") && <button className={tab === "pay" ? "primary" : ""} aria-pressed={tab === "pay"} onClick={() => setTab("pay")}>Pay</button>}
-        <button onClick={() => setDay(addDays(day, -step))} aria-label={tab === "day" ? "Previous day" : "Previous week"}>‹</button>
+        <button onClick={() => setDay(addDays(day, -step))} aria-label={byDay ? "Previous day" : "Previous week"}>‹</button>
         <input type="date" value={day} onChange={(e) => e.target.value && setDay(e.target.value)} aria-label="Date" />
-        <button onClick={() => setDay(addDays(day, step))} aria-label={tab === "day" ? "Next day" : "Next week"}>›</button>
-        <select value={fleet} onChange={(e) => setFleet(e.target.value as typeof fleet)} aria-label="Fleet">
-          <option value="">Own and partner fleet</option>
-          <option value="own">Own fleet</option>
-          <option value="partner">Partner fleet</option>
-        </select>
+        <button onClick={() => setDay(addDays(day, step))} aria-label={byDay ? "Next day" : "Next week"}>›</button>
+        {tab !== "shifts" && (
+          <select value={fleet} onChange={(e) => setFleet(e.target.value as typeof fleet)} aria-label="Fleet">
+            <option value="">Own and partner fleet</option>
+            <option value="own">Own fleet</option>
+            <option value="partner">Partner fleet</option>
+          </select>
+        )}
         <input className="search" type="search" placeholder="Search name, vehicle or partner…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search" />
       </div>
       {tab === "day" && <Day key={day} day={day} refresh={refresh} keep={keep} canReview={can(user, "attendance.review")} />}
+      {tab === "shifts" && <Shifts key={day} day={day} refresh={refresh} search={search} />}
       {tab === "week" && <Week key={day} day={day} refresh={refresh} keep={keep} onDay={(d) => { setDay(d); setTab("day"); }} />}
       {tab === "pay" && <Pay key={day} day={day} refresh={refresh} keep={keep} />}
     </div>
@@ -89,6 +94,58 @@ function Day({ day, refresh, keep, canReview }: { day: string; refresh: number; 
       </div>
       <p className="muted small">Times are India time. A night shift counts for the day it started.</p>
       {open && <RecordDialog r={open} canReview={canReview} onClose={() => setOpenId(null)} onSaved={() => { setOpenId(null); list.reload(); }} />}
+    </>
+  );
+}
+
+const ENDED: Record<string, string> = {
+  SET_OFFLINE_BY_STAFF: "Set offline from the dashboard", VEHICLE_DEACTIVATED: "Vehicle deactivated",
+  APP_DISCONNECTED: "App disconnected by an admin", VEHICLE_NOT_READY: "Vehicle check failed",
+};
+
+/** Where the phone was, as a link to the map, and how far that is from the centre of the vehicle's area. */
+function Place({ at }: { at: AttendanceSide }) {
+  if (at.lat === null || at.lng === null) return <span className="muted">No location</span>;
+  return (
+    <a href={`https://www.google.com/maps?q=${at.lat},${at.lng}`} target="_blank" rel="noreferrer">
+      {at.distance_km === null ? "Map" : `${at.distance_km} km from area`}
+    </a>
+  );
+}
+
+/** Each time a bike or ambulance went online that day: when and where, when and where it ended, and the crew's note. */
+function Shifts({ day, refresh, search }: { day: string; refresh: number; search: string }) {
+  const list = useRemote<DutyRecord[]>(`/duty?day=${day}`, refresh);
+  const shown = (list.data ?? []).filter((r) => [r.responder_code, r.person ?? "", r.area, r.note ?? ""].some((t) => matches(t, search)));
+  return (
+    <>
+      {list.error && <div className="login-msg error">{list.error}</div>}
+      <div className="table-scroll">
+        <table className="table">
+          <thead><tr><th>Vehicle</th><th>Who</th><th>Area</th><th>Online</th><th>Where</th><th>Offline</th><th>Where</th><th>Hours</th><th>Note</th></tr></thead>
+          <tbody>
+            {shown.map((r) => (
+              <tr key={r.id}>
+                <td><b>{r.responder_code}</b></td>
+                <td>{r.person ? `${r.person}${r.crew_role ? `, ${ROLE[r.crew_role]}` : ""}` : actorLabel(r.start.by)}</td>
+                <td>{r.area}</td>
+                <td className="num">{r.day === day ? clock(r.start.at) : `${dayText(r.day, { day: "numeric", month: "short" })}, ${clock(r.start.at)}`}</td>
+                <td className="small"><Place at={r.start} /></td>
+                <td className="num">{r.end ? clock(r.end.at) : "Online now"}</td>
+                <td className="small">{r.end && (r.end_reason === "ENDED_BY_CREW" ? <Place at={r.end} /> : <span className="muted">–</span>)}</td>
+                <td className="num">{r.hours}</td>
+                <td className="small">{r.note ?? (r.end_reason ? <span className="muted">{ENDED[r.end_reason] ?? r.end_reason}</span> : "")}</td>
+              </tr>
+            ))}
+            {list.data && !shown.length && <tr><td colSpan={9} className="muted">No vehicle went online on {dayText(day, { day: "numeric", month: "long" })}.</td></tr>}
+            {!list.data && !list.error && <tr><td colSpan={9} className="muted">Loading…</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      <p className="muted small">
+        A shift starts when the crew go online in their app and ends when they go offline, which needs a note from them.
+        Times are India time. A shift counts for the day it started.
+      </p>
     </>
   );
 }
