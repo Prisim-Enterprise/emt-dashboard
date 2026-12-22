@@ -3,7 +3,7 @@ import { api } from "../api";
 import { can } from "../auth";
 import { BACK_REGIONS, FINDING_LABEL, FRONT_ONLY, REGION_LABEL, URGENT_FINDINGS } from "../body";
 import { liveSla } from "../flow";
-import { AVPU_LABEL, EMERGENCY_LABEL, SEX_LABEL, STATUS_LABEL, actorLabel, clock, since } from "../format";
+import { AVPU_LABEL, EMERGENCY_LABEL, SEX_LABEL, STATUS_LABEL, actorLabel, caseClock, clock } from "../format";
 import { href } from "../router";
 import type { BodyFinding, BodyMark, BodyRegion, Case, HistoryItem, Me, Status, Vitals } from "../types";
 import type { Live } from "../useLive";
@@ -308,8 +308,8 @@ export function PatientView({ user, caseId, live, now, onError }: Props) {
                   <span className="l">{c.emergency_type ? EMERGENCY_LABEL[c.emergency_type] ?? c.emergency_type : "Priority"}</span>
                 </div>
                 <div className="pv-stat" style={{ marginTop: 12 }}>
-                  <span className="v">{since(c.created_at, now)}</span>
-                  <span className="l">Since SOS</span>
+                  <span className="v">{caseClock(c, now)}</span>
+                  <span className="l">{c.closed_at ? "From SOS until it was closed" : "Since SOS"}</span>
                 </div>
               </div>
 

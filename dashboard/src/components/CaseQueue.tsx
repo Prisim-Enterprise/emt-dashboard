@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { liveSla } from "../flow";
-import { PRIORITY_RANK, STATUS_LABEL, since } from "../format";
+import { PRIORITY_RANK, STATUS_LABEL, caseClock, since } from "../format";
 import type { AlertItem, Area, Case, Responder } from "../types";
 import { AmbulanceBoard, ambulanceStep } from "./AmbulanceBoard";
 
@@ -97,8 +97,8 @@ export function CaseQueue({ cases, cancelled = [], areas, selectedId, onSelect, 
                 {c.status === "TRIAGED" && !!c.doctor_decision && <span className="dup-badge" title="The doctor's decision">Doctor: {c.doctor_decision === "BIKE" ? "bike" : "ambulance"}</span>}
                 {needsGuidance(c) && <span className="dup-badge" title="No doctor has given guidance on this case yet">No guidance</span>}
                 {!!c.duplicate_suggestions && <span className="dup-badge" title="Another open case is close by and recent. Open this case to compare.">Possible duplicate</span>}
-                <span className={`timer ${breached ? "bad" : ""}`} title="Time since SOS">
-                  {since(c.created_at, now)}
+                <span className={`timer ${breached ? "bad" : ""}`} title={c.closed_at ? "From SOS until it was closed" : "Time since SOS"}>
+                  {caseClock(c, now)}
                 </span>
               </div>
               <div className="desc">{c.description || "No description"}</div>

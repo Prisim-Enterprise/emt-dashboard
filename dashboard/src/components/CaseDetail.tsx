@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { ApiError, api, blobUrl } from "../api";
 import { liveSla, overrideTargets } from "../flow";
-import { AVPU_LABEL, DECLINE_LABEL, EMERGENCY_LABEL, OUTCOME_LABEL, SEX_LABEL, STATUS_LABEL, TREATMENT_LABEL, actorLabel, ageLabel, clock, since } from "../format";
+import { AVPU_LABEL, DECLINE_LABEL, EMERGENCY_LABEL, OUTCOME_LABEL, SEX_LABEL, STATUS_LABEL, TREATMENT_LABEL, actorLabel, ageLabel, caseClock, clock, since } from "../format";
 import { http } from "../api";
 import { CloseCaseDialog } from "./CloseCaseDialog";
 import { ChatPanel } from "./ChatPanel";
@@ -367,7 +367,7 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
             <h2>{c.code}</h2>
           </div>
           <div className="muted small">
-            {STATUS_LABEL[st]} · {c.area}{c.ward ? ` · ward ${c.ward_number} ${c.ward}` : ""} · SOS {since(c.created_at, now)} ago · via {c.source === "CALL" ? "phone" : "app"}
+            {STATUS_LABEL[st]} · {c.area}{c.ward ? ` · ward ${c.ward_number} ${c.ward}` : ""} · {c.closed_at ? `lasted ${caseClock(c, now)}` : `SOS ${since(c.created_at, now)} ago`} · via {c.source === "CALL" ? "phone" : "app"}
             {c.source !== "CALL" && can(user, "patients.view") && <> · <a href={href("patients", `case-${c.id}`)}>Patient profiles and documents</a></>}
           </div>
           {c.cancelled_by_caller && (
