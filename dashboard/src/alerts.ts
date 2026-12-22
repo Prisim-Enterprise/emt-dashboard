@@ -15,6 +15,7 @@ export const ALERT_LABEL: Record<string, string> = {
   DOCTOR_DECISION_NEEDED: "New case: call the caller and decide",
   DOCTOR_NO_RESPONSE: "Doctor did not respond: dispatch decides",
   RESPONDER_SOS: "Rider / crew SOS: in danger",
+  BIKE_DECLINED: "Bike declined the case",
 };
 
 /** Alerts that also sound the alarm: a person must act on them right away. */

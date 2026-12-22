@@ -1092,6 +1092,13 @@ def alert_setting(alert_type: str) -> dict | None:
     }
 
 
+def other_open_case_of_bike(bike_id: int, case_id: int) -> bool:
+    """Is this bike on another case that is still open?"""
+    marks = ",".join("?" * len(TERMINAL))
+    return bool(_one(f"SELECT 1 AS x FROM cases WHERE bike_id = ? AND id <> ? AND status NOT IN ({marks})",
+                     (bike_id, case_id, *(s.value for s in TERMINAL))))
+
+
 def create_alert(alert_type: str, case_id: int | None, stage: int, severity: str, message: str, roles: list[str], at: str) -> dict | None:
     """Insert an alert unless one with the same (type, case, stage) already exists, open or resolved. Returns the new
     alert, or None when it was a duplicate: this is what makes the loop safe to run again and again."""

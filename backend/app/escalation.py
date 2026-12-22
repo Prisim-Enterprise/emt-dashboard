@@ -38,6 +38,7 @@ SEVERITY = {
     "HOSPITAL_NO_RESPONSE": "WARNING",
     "SOS_RATE_EXCEEDED": "WARNING",
     "RESPONDER_SOS": "CRITICAL",
+    "BIKE_DECLINED": "WARNING",
     "SLA_ASSIGN_BREACH": "WARNING",
     "SLA_ON_SCENE_BREACH": "WARNING",
     "DOCTOR_DECISION_NEEDED": "CRITICAL",
@@ -155,6 +156,25 @@ def _alert(alert_type: str, case: dict, stage: int, message: str, now: datetime,
         changes.alerts.append(("created", created))
 
 
+# The reason a rider may give only while the dashboard has them on another case. A bike that is offered a case is
+# free, so the alert says when the dashboard knows of no such case.
+BUSY_REASON = "Handling another incident"
+
+
+def bike_declined(before: dict, reason: str | None, at: str) -> dict | None:
+    """The alert that tells dispatch a rider declined an offer, with the reason they gave. `before`: the case while it
+    was still offered to that bike. None when this alert type is switched off."""
+    setting = svc.alert_setting("BIKE_DECLINED")
+    if not setting or not setting["enabled"] or not setting["roles"]:
+        return None
+    reason = " ".join((reason or "").split())
+    message = f"{before['bike_code']} declined {before['code']} in {before['area']}: {reason or 'no reason given'}"
+    if reason.lower() == BUSY_REASON.lower() and not svc.other_open_case_of_bike(before["bike_id"], before["id"]):
+        message += ". The dashboard shows no other case for this bike."
+    stage = len(svc.tried_responders(before["id"]))  # each decline of the same case is its own alert
+    return svc.create_alert("BIKE_DECLINED", before["id"], stage, SEVERITY["BIKE_DECLINED"], message, setting["roles"], at)
+
+
 def _needs_responder(case: dict) -> list[str]:
     """Responder types a case is waiting for, or [] if it is not waiting for one."""
     if case["status"] == S.TRIAGED.value:
@@ -237,6 +257,8 @@ def _still_true(alert: dict, case: dict | None, available: dict) -> bool:
     if case is None or not case["is_active"]:
         return False
     kind, status = alert["alert_type"], Status(case["status"])
+    if kind == "BIKE_DECLINED":  # something to read, not a state of the case: open until a dispatcher has seen it
+        return not alert["acknowledged_at"]
     if kind == "NEW_CRITICAL_SOS":
         return case["priority"] == "CRITICAL" and status in (S.NEW, S.TRIAGED)
     if kind == "DOCTOR_DECISION_NEEDED":
