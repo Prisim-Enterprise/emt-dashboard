@@ -16,6 +16,10 @@ interface Props {
   onLogout: () => void;
 }
 
+const TAB_ICON: Record<string, IconName> = {
+  ops: "layers", bookings: "calendar", patients: "users", attendance: "calcheck", admin: "shield", reports: "chart", audit: "doc",
+};
+
 /** Brand, view tabs (only the ones this user may open), live status and the user menu. */
 export function TopBar({ user, tabs, connected, liveError, extra, onChangePassword, onLogout }: Props) {
   const [open, setOpen] = useState(false);
@@ -29,6 +33,7 @@ export function TopBar({ user, tabs, connected, liveError, extra, onChangePasswo
 
   return (
     <header className="topbar">
+      <div className="topbar-main">
       <div className="brand">
         <span className="brand-logo"><BrandMark /></span>
         <div>
@@ -40,9 +45,12 @@ export function TopBar({ user, tabs, connected, liveError, extra, onChangePasswo
       </div>
       <nav className="tabs main-tabs" aria-label="Views">
         {tabs.map((t) => (
-          <a key={t.key} href={t.href} className={t.active ? "tab on" : "tab"} aria-current={t.active ? "page" : undefined}>{t.label}</a>
+          <a key={t.key} href={t.href} className={t.active ? "tab on" : "tab"} aria-current={t.active ? "page" : undefined}>
+            <Icon name={TAB_ICON[t.key] ?? "layers"} size={17} /><span>{t.label}</span>
+          </a>
         ))}
       </nav>
+      </div>
       <DatePill />
       {extra && <div className="topbar-extra">{extra}</div>}
       <div className="user-box" ref={box}>
@@ -120,7 +128,7 @@ export function KpiBar({ stats, onNewCall }: { stats: Stats | null; onNewCall?: 
       ) : (
         <div className="kpis" />
       )}
-      {onNewCall && <button className="primary" onClick={onNewCall}>+ New call</button>}
+      {onNewCall && <button className="primary new-call" onClick={onNewCall}>+ New call</button>}
     </div>
   );
 }

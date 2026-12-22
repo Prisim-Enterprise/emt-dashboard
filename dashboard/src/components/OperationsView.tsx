@@ -1,3 +1,4 @@
+import { Icon } from "./icons";
 import { useEffect, useState } from "react";
 import { api, http } from "../api";
 import { can } from "../auth";
@@ -94,8 +95,14 @@ export function OperationsView({ user, live, notify, selectedId, onSelect: setSe
           />
         ) : (
           <aside className="detail empty">
-            <p>Select a case from the queue or the map.</p>
-            {canCall && <p className="muted">Phone call? Use <b>+ New call</b> to log it and place the caller on the map.</p>}
+            <span className="empty-ico round" aria-hidden><Icon name="pin" size={30} stroke={1.6} /></span>
+            <p className="empty-title">Select a case from the queue or the map.</p>
+            {canCall && (
+              <p className="muted empty-hint">
+                <span className="hint-ico" aria-hidden><Icon name="phone" size={16} /></span>
+                <span>Phone call? Use <b>+ New call</b> to log it and place the caller on the map.</span>
+              </p>
+            )}
           </aside>
         )}
       </div>
