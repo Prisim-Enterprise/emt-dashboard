@@ -63,12 +63,16 @@ export function OperationsView({ user, live, notify, selectedId, onSelect: setSe
   return (
     <>
       <KpiBar stats={live.stats} onNewCall={canCall ? () => { setPicking(true); setSelectedId(null); } : undefined} />
-      <div className="main">
+      {/* An opened request takes the page: the queue steps aside, the map stays beside it. */}
+      <div className={selected ? "main request-open" : "main"}>
         <CaseQueue
           cases={[...live.cases.values()]} cancelled={[...live.cancelled.values()]} areas={live.areas} selectedId={selectedId} onSelect={setSelectedId} now={now} actionable={canTriage} alertsByCase={alertsByCase} guidanceDesk={user.role === "DOCTOR"} unreadByCase={live.unread}
           ambulances={[...live.responders.values()].filter((r) => r.type === "AMBULANCE")}
         />
         <div className="map-wrap">
+          {selected && (
+            <button className="back-all" onClick={() => setSelectedId(null)}><Icon name="back" size={15} /> All requests</button>
+          )}
           {picking && (
             <div className="pick-banner">
               Click the caller's location on the map
