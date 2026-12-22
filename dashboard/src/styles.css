@@ -989,3 +989,7 @@ h3 { font-size: 13px; font-weight: 700; color: #22332a; letter-spacing: 0.06em; 
 .pill.overduepill { background: #fde3e3; color: #a3161b; font-weight: 600; }
 .booking-pop.nag { border-left-color: var(--crit); background: #fff6f6; }
 .booking-pop.nag .booking-pop-title { color: #a3161b; }
+
+/* a login with only a few tabs (a doctor has two): the bar is as wide as its tabs and they sit together, not at opposite ends */
+.topbar-main:not(:has(.main-tabs .tab:nth-child(5))) { flex: 0 1 auto; margin-right: auto; }
+.topbar-main:not(:has(.main-tabs .tab:nth-child(5))) .main-tabs { flex: 0 1 auto; justify-content: flex-start; gap: 14px; padding-right: 8px; }
