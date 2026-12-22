@@ -1,3 +1,4 @@
+import { Icon } from "./icons";
 import { useState } from "react";
 import { liveSla } from "../flow";
 import { PRIORITY_RANK, STATUS_LABEL, caseClock, since } from "../format";
@@ -72,7 +73,12 @@ export function CaseQueue({ cases, cancelled = [], areas, selectedId, onSelect, 
         )}
       </div>
       <div className="queue-list">
-        {sorted.length === 0 && <p className="muted pad">No active cases.</p>}
+        {sorted.length === 0 && (
+          <div className="empty-state">
+            <span className="empty-ico" aria-hidden><Icon name="triage" size={34} stroke={1.5} /></span>
+            <p className="muted">No active cases.</p>
+          </div>
+        )}
         {sorted.map((c) => {
           const sla = liveSla(c, now);
           const breached = (!sla.assignDone && sla.assignBreached) || (!sla.onSceneDone && sla.onSceneBreached);
