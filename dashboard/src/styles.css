@@ -1011,3 +1011,74 @@ h3 { font-size: 13px; font-weight: 700; color: #22332a; letter-spacing: 0.06em; 
   .main.request-open > .detail .desc-lg { font-size: 19px; }
   .main.request-open > .detail textarea, .main.request-open > .detail input, .main.request-open > .detail select, .main.request-open > .detail button { font-size: 15px; }
 }
+
+/* ---------------------------------------------------------------- bigger, clearer text */
+:root { font-size: 15px; --muted: #47574b; }
+.small { font-size: 13.5px; }
+.detail { font-size: 15px; }
+.detail .muted, .detail .small { color: #3d4c41; }
+@media (min-width: 1181px) {
+  .main.request-open > .detail { font-size: 16.5px; }
+  .main.request-open > .detail .small { font-size: 14.5px; }
+  .main.request-open > .detail h3 { font-size: 15px; }
+  .main.request-open > .detail > .detail-head h2 { font-size: 28px; }
+  .main.request-open > .detail .desc-lg { font-size: 21px; }
+}
+.theme-switch { display: grid; place-items: center; color: var(--brand-ink); }
+
+/* ---------------------------------------------------------------- dark theme
+   Chosen with the moon button in the top bar. Dark green-black panels, light text; the coloured labels (priority,
+   status, pills) keep their light chips so urgency reads the same. The map tiles are darkened too. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #0d1310; --panel: #17201b; --panel-2: #1d2822; --soft: #25322b;
+  --line: rgba(196, 226, 206, 0.14); --line-2: rgba(196, 226, 206, 0.26);
+  --text: #f1f6f2; --muted: #b4c3b8;
+  --brand: #62c789; --brand-ink: #9be0b5; --brand-2: #4fc47a; --brand-soft: #21382b;
+  --glass: rgba(26, 37, 31, 0.66); --glass-strong: rgba(34, 47, 40, 0.86); --glass-line: rgba(255, 255, 255, 0.1);
+  --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 10px 30px rgba(0, 0, 0, 0.5);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 10px 28px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 22px 60px rgba(0, 0, 0, 0.65);
+}
+[data-theme="dark"] body, [data-theme="dark"] .app {
+  background:
+    radial-gradient(620px 460px at 96% 6%, rgba(46, 110, 70, 0.35), transparent 66%),
+    radial-gradient(700px 520px at 0% 100%, rgba(36, 92, 60, 0.3), transparent 64%),
+    linear-gradient(160deg, #0e1512 0%, #0a100d 50%, #101914 100%);
+  background-attachment: fixed;
+}
+[data-theme="dark"] h3, [data-theme="dark"] .table th, [data-theme="dark"] .chart figcaption, [data-theme="dark"] .reports .tabs .tab:not(.on),
+[data-theme="dark"] .main-tabs .tab:not(.on), [data-theme="dark"] .tab:not(.on), [data-theme="dark"] .date-pill .d1 { color: #dbe7de; }
+[data-theme="dark"] h2, [data-theme="dark"] .detail .muted, [data-theme="dark"] .detail .small { color: var(--text); }
+[data-theme="dark"] .detail .muted { color: var(--muted); }
+[data-theme="dark"] .tab:hover:not(.on) { background: rgba(255, 255, 255, 0.08); }
+[data-theme="dark"] .warn { color: #f3bb55; }
+[data-theme="dark"] .bad { color: #ff8f93; }
+[data-theme="dark"] button.danger { color: #ff9a9e; border-color: #8a3a3d; }
+[data-theme="dark"] button.dark, [data-theme="dark"] .booking-pop a.button { background: #33473b; border-color: #4d6657; color: #fff; }
+[data-theme="dark"] button:hover:not(:disabled):not(.primary):not(.crit):not(.high) { background: #2a3830; }
+[data-theme="dark"] .case-card:hover:not(:disabled), [data-theme="dark"] .case-card.selected, [data-theme="dark"] .timer, [data-theme="dark"] .cand,
+[data-theme="dark"] .timeline li::before, [data-theme="dark"] .alert-toast, [data-theme="dark"] .jdot, [data-theme="dark"] .pv-guide .g-item,
+[data-theme="dark"] .body-years b, [data-theme="dark"] .body-years button.on, [data-theme="dark"] .mark-pop, [data-theme="dark"] .booking-pop,
+[data-theme="dark"] .booking-pop-more, [data-theme="dark"] .main.request-open .back-all, [data-theme="dark"] .date-pill .ico,
+[data-theme="dark"] .empty-ico, [data-theme="dark"] .kpi-ico, [data-theme="dark"] .detail.empty .hint-ico, [data-theme="dark"] .announce-app.on,
+[data-theme="dark"] .layer-toggle, [data-theme="dark"] .actions-box { background: #222e27; color: var(--text); border-color: var(--line-2); }
+[data-theme="dark"] .booking-pop.nag { background: #3a1f20; }
+[data-theme="dark"] .booking-pop.nag .booking-pop-title { color: #ff9a9e; }
+[data-theme="dark"] .case-card.selected { border-color: var(--brand); }
+[data-theme="dark"] .kpi.bad { background: linear-gradient(180deg, rgba(70, 28, 30, 0.7), rgba(50, 22, 24, 0.7)); border-color: #7a3033; }
+[data-theme="dark"] .kpi.bad .kpi-value { color: #ff8f93; }
+[data-theme="dark"] .kpi.warn .kpi-value { color: #f3bb55; }
+[data-theme="dark"] .pv-guide { background: linear-gradient(160deg, #1b2a21 0%, #17201b 55%); }
+[data-theme="dark"] .body-card { background: radial-gradient(90% 70% at 50% 38%, rgba(60, 84, 68, 0.55) 0%, rgba(20, 30, 24, 0.6) 70%); }
+[data-theme="dark"] .body-years button { color: var(--muted); }
+[data-theme="dark"] .modal-backdrop { background: rgba(0, 0, 0, 0.6); }
+[data-theme="dark"] .cal-item.overdue, [data-theme="dark"] .cal-item.overdue.booking-completed, [data-theme="dark"] .cal-item.overdue.booking-confirmed { background: #4a1d1f; color: #ffb3b6; }
+[data-theme="dark"] .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(0.92) contrast(0.9) saturate(0.7); }
+[data-theme="dark"] .leaflet-container { background: #10171a; }
+[data-theme="dark"] .theme-switch { color: #f3d26b; }
+[data-theme="dark"] ::selection { background: #2f5a40; }
+[data-theme="dark"] .pv-frame { background: rgba(20, 29, 24, 0.6); border-color: rgba(255, 255, 255, 0.1); }
+[data-theme="dark"] .leaflet-bar a, [data-theme="dark"] .leaflet-control-attribution a { color: #1c2a22; }
+[data-theme="dark"] .pv-stat .v.HIGH { color: #f3bb55; }
+[data-theme="dark"] .jstep.now .jdot { background: #21382b; }

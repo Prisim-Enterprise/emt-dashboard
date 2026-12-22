@@ -16,6 +16,28 @@ interface Props {
   onLogout: () => void;
 }
 
+/** Light or dark look, remembered on this computer (a display choice only, nothing about the user). */
+const THEME_KEY = "emt.theme";
+function savedTheme(): "light" | "dark" {
+  try { return localStorage.getItem(THEME_KEY) === "dark" ? "dark" : "light"; } catch { return "light"; }
+}
+document.documentElement.dataset.theme = savedTheme(); // before the first paint, so the page does not flash light
+
+function ThemeSwitch() {
+  const [theme, setTheme] = useState(savedTheme);
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem(THEME_KEY, theme); } catch { /* the choice lasts until the page is closed */ }
+  }, [theme]);
+  const dark = theme === "dark";
+  return (
+    <button className="bell theme-switch" role="switch" aria-checked={dark} onClick={() => setTheme(dark ? "light" : "dark")}
+      title={dark ? "Switch to the light theme" : "Switch to the dark theme"} aria-label="Dark theme">
+      <Icon name={dark ? "sun" : "moon"} size={19} />
+    </button>
+  );
+}
+
 const TAB_ICON: Record<string, IconName> = {
   ops: "layers", bookings: "calendar", patients: "users", attendance: "calcheck", admin: "shield", reports: "chart", audit: "doc",
 };
@@ -52,6 +74,7 @@ export function TopBar({ user, tabs, connected, liveError, extra, onChangePasswo
       </nav>
       </div>
       <DatePill />
+      <ThemeSwitch />
       {extra && <div className="topbar-extra">{extra}</div>}
       <div className="user-box" ref={box}>
         <button className="user-btn" onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open}>
