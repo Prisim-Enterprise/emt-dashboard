@@ -153,6 +153,13 @@ deadline (90 s) < pass lock idle (120 s); dev reset 180 s.
 
 The 5-second cron job is about 518,000 function invocations a month.
 
+**Database egress.** Supabase bills what the database sends out, and the API on Vercel is outside it, so every row a pass reads counts.
+A pass therefore asks first whether any case is open or any alert unresolved (`services.anything_to_watch`, one row of two numbers) and
+reads nothing else when there is neither; the coverage check reads a few numbers per area that is below its minimum, and the chores
+read one column. Before this (December 2026) every pass read all open cases twice, all vehicles, all areas with their boundaries and all
+open alerts, which came to 400-580 MB a day on an idle test system (17,280 passes). `tests/test_idle_pass.py` keeps the idle pass
+small. While cases are open the pass reads what it always did. If egress climbs again, look at what runs on this schedule first.
+
 ## 9. Deployment steps (done by the owner in the Supabase and Vercel dashboards)
 
 The first production deploy waits for the owner's go. Order:

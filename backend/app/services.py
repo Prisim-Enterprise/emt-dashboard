@@ -398,23 +398,58 @@ def _start_assignment(responder_id: int, case_id: int) -> None:
     conn().execute("INSERT INTO responder_assignments (responder_id, case_id, started_at) VALUES (?, ?, ?)", (responder_id, case_id, now_iso()))
 
 
+def anything_to_watch() -> bool:
+    """Is there an open case or an unresolved alert? Asked first by every escalation pass: when there is neither, the pass
+    has nothing to time out, raise, resolve or escalate, and reads nothing else. One row of two numbers, because the
+    hosted pass runs every 5 seconds and every row it reads is paid for (database egress)."""
+    marks = ",".join("?" * len(TERMINAL))
+    row = _one(
+        f"SELECT (SELECT COUNT(*) FROM cases WHERE deleted_at IS NULL AND status NOT IN ({marks})) AS cases, "
+        "(SELECT COUNT(*) FROM alerts WHERE resolved_at IS NULL) AS alerts",
+        tuple(s.value for s in TERMINAL),
+    )
+    return bool(row["cases"] or row["alerts"])
+
+
+def _coverage_now(minimum: int) -> list[dict]:
+    """The active areas that are below the minimum of available bikes or still have an open gap: a few numbers each
+    (not the areas themselves, whose boundaries are large). Empty when every area is covered and no gap is open."""
+    return _all(
+        "SELECT x.area_id, x.available, x.gap_id, x.lowest FROM ("
+        "SELECT a.id AS area_id, g.id AS gap_id, g.lowest_available AS lowest, "
+        "(SELECT COUNT(*) FROM responders r WHERE r.area_id = a.id AND r.type = 'BIKE' AND r.active = 1 AND r.status = 'AVAILABLE') AS available "
+        "FROM areas a LEFT JOIN coverage_gaps g ON g.area_id = a.id AND g.ended_at IS NULL WHERE a.active = 1"
+        ") x WHERE x.available < ? OR x.gap_id IS NOT NULL ORDER BY x.area_id, x.gap_id",
+        (minimum,),
+    )
+
+
+def _coverage_changes(rows: list[dict], minimum: int) -> list[tuple[str, tuple]]:
+    """What record_coverage has to write for these rows, as (sql, args)."""
+    ts = now_iso()
+    out: list[tuple[str, tuple]] = []
+    for r in rows:
+        if r["available"] < minimum:
+            if r["gap_id"] is None:
+                out.append(("INSERT INTO coverage_gaps (area_id, started_at, min_required, lowest_available) VALUES (?, ?, ?, ?)",
+                            (r["area_id"], ts, minimum, r["available"])))
+            elif r["available"] < r["lowest"]:
+                out.append(("UPDATE coverage_gaps SET lowest_available = ? WHERE id = ?", (r["available"], r["gap_id"])))
+        elif r["gap_id"] is not None:
+            out.append(("UPDATE coverage_gaps SET ended_at = ? WHERE id = ?", (ts, r["gap_id"])))
+    return out
+
+
 def record_coverage() -> None:
     """Open a coverage_gaps row when an active area drops below the minimum number of available bikes, track the lowest
-    count while it lasts, and close it when the area is back at the minimum. Called by every escalation pass."""
+    count while it lasts, and close it when the area is back at the minimum. Called by every escalation pass, so the
+    usual case (nothing changed since the last pass) is one small read and no transaction."""
     minimum = min_bikes_per_area()
-    ts = now_iso()
+    if not _coverage_changes(_coverage_now(minimum), minimum):
+        return
     with _tx():
-        open_gaps = {g["area_id"]: g for g in _all("SELECT * FROM coverage_gaps WHERE ended_at IS NULL")}
-        for a in list_areas():
-            gap = open_gaps.get(a["id"])
-            if a["bikes_available"] < minimum:
-                if gap is None:
-                    conn().execute("INSERT INTO coverage_gaps (area_id, started_at, min_required, lowest_available) VALUES (?, ?, ?, ?)",
-                                   (a["id"], ts, minimum, a["bikes_available"]))
-                elif a["bikes_available"] < gap["lowest_available"]:
-                    conn().execute("UPDATE coverage_gaps SET lowest_available = ? WHERE id = ?", (a["bikes_available"], gap["id"]))
-            elif gap is not None:
-                conn().execute("UPDATE coverage_gaps SET ended_at = ? WHERE id = ?", (ts, gap["id"]))
+        for sql, args in _coverage_changes(_coverage_now(minimum), minimum):  # read again, now that nobody else can write
+            conn().execute(sql, args)
 
 
 def _move(case: dict, target: Status, actor: str, note: str | None = None, *, event_kind: str | None = None,
