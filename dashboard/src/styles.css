@@ -531,14 +531,27 @@ ul.history { list-style: none; margin: 0; padding: 0; display: flex; flex-direct
 .region.marked.linked .hl, .region.marked.selected .hl { fill: #e5484d; opacity: 0.8; }
 .region:focus { outline: none; }
 @keyframes mark-glow { 50% { opacity: 0.32; } }
-.pin-ring { fill: white; stroke: var(--brand); stroke-width: 3; }
-.pin-core { fill: var(--brand); }
-.pin.crit .pin-ring { stroke: var(--crit); }
-.pin.crit .pin-core { fill: var(--crit); }
-.pin-label rect { fill: rgba(255, 255, 255, 0.96); stroke: var(--line); }
-.pin-label text { font-size: 11.5px; fill: var(--text); font-family: inherit; }
-.pin-label .dotc { fill: var(--crit); }
-.pin.active .pin-label rect { stroke: var(--crit); stroke-width: 1.5; }
+.pin { cursor: pointer; }
+.pin:focus { outline: none; }
+.pin-dot { fill: #3aa935; stroke: #ffffff; stroke-width: 2.5; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.35)); }
+.pin-halo { fill: #3aa935; opacity: 0.25; }
+.pin.active .pin-halo, .pin:hover .pin-halo, .pin:focus .pin-halo { opacity: 0.5; }
+.body-stage { position: relative; width: 100%; max-width: 380px; }
+.body-years { position: absolute; left: 18px; top: 52px; z-index: 2; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding-left: 12px; border-left: 3px solid var(--line); }
+.body-years b { font-size: 12.5px; margin: 0 0 6px -12px; padding: 2px 8px; background: #ffffff; border-radius: 6px; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); }
+.body-years button { position: relative; border: 0; background: none; padding: 3px 6px; font: inherit; font-size: 12px; color: var(--muted); cursor: pointer; border-radius: 6px; }
+.body-years button::before { content: ""; position: absolute; left: -19px; top: 50%; width: 9px; height: 9px; margin-top: -5px; border-radius: 50%; background: #c9d2ce; border: 2px solid #ffffff; }
+.body-years button.on { color: var(--text); font-weight: 600; background: #ffffff; }
+.body-years button.on::before { background: #1b1b1b; }
+.mark-pop { position: absolute; z-index: 5; width: 240px; margin-top: 14px; transform: translateX(-12%); padding: 10px 12px 12px; border-radius: 10px; background: #ffffff; border: 1px solid var(--line); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22); font-size: 12.5px; display: flex; flex-direction: column; gap: 4px; text-align: left; }
+.mark-pop.left { transform: translateX(-88%); }
+.mark-pop.up { margin-top: -14px; transform: translate(-12%, -100%); }
+.mark-pop.up.left { transform: translate(-88%, -100%); }
+.mark-pop .where { font-weight: 600; padding-right: 22px; }
+.mark-pop .x { position: absolute; right: 6px; top: 6px; width: 22px; height: 22px; padding: 0; border: 0; background: none; color: var(--muted); cursor: pointer; display: grid; place-items: center; }
+.mark-pop ul { list-style: none; margin: 4px 0 0; padding: 6px 0 0; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; max-height: 180px; overflow: auto; }
+.mark-pop .show { align-self: center; margin-top: 8px; padding: 9px 22px; border: 0; border-radius: 4px; background: #3aa935; color: #ffffff; font: inherit; font-weight: 600; cursor: pointer; }
+.mark-pop .show:hover { background: #2f8f2c; }
 @media (prefers-reduced-motion: reduce) { .region.marked .hl, .region.vital-crit .hl, .live.on::before, .heart-beat { animation: none !important; } }
 
 /* mark form + list under the figure */

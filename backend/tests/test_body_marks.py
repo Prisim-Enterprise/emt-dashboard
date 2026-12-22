@@ -101,3 +101,18 @@ def test_a_new_mark_is_pushed_live_to_the_dispatcher():
         c.post(marks_url(cid), json={"region": "FOOT_L", "finding": "WOUND"}, headers=H(c, "dr.rao"))
         msg = _next_case_message(ws)
     assert [m["region"] for m in msg["case"]["body_marks"]] == ["FOOT_L"]
+
+
+def test_earlier_requests_from_the_same_number_carry_their_marked_areas():
+    c = fresh_client()
+    old = case_in_state(c, "BIKE_ON_SCENE", sos={"lat": 12.9716, "lng": 77.5946, "caller_phone": "9845011111"})
+    c.post(marks_url(old["id"]), json={"region": "LOWER_LEG_L", "finding": "SUSPECTED_FRACTURE", "note": "Fell from a ladder"}, headers=H(c, "dr.rao"))
+    gone = c.post(marks_url(old["id"]), json={"region": "HEAD", "finding": "PAIN"}, headers=H(c, "dr.rao")).json()["body_marks"][-1]["id"]
+    c.delete(f"{marks_url(old['id'])}/{gone}", headers=H(c, "dr.rao"))
+    now = c.post("/api/cases", json={"lat": 12.9716, "lng": 77.5946, "caller_phone": "+91 98450 11111"}, headers=H(c, "asha")).json()
+    rows = c.get(f"/api/cases/{now['id']}/history", headers=H(c, "dr.rao")).json()
+    assert [r["id"] for r in rows] == [old["id"]]
+    marks = rows[0]["body_marks"]                                                # the removed mark is not repeated
+    assert [(m["region"], m["finding"], m["note"]) for m in marks] == [("LOWER_LEG_L", "SUSPECTED_FRACTURE", "Fell from a ladder")]
+    assert marks[0]["at"] and marks[0]["actor"].endswith("dr.rao")
+    assert c.get(f"/api/cases/{now['id']}/history", headers=H(c, "auditor")).status_code == 403
