@@ -376,6 +376,9 @@ class SOSIn(BaseModel):
     patient: PatientIn | None = None
     # Customer app: the id of the family member in the app's profile. Their profile photo is copied onto the case.
     patient_ref: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    # Where the patient is hurt, as the caller chose it on the app's body picture (left/right are the patient's own).
+    # Each area shows on the dashboard's body figure as "Reported by the caller" until a doctor confirms or removes it.
+    injured_regions: list[Region] = Field(default_factory=list, max_length=12)
 
 
 class RegisterIn(BaseModel):
