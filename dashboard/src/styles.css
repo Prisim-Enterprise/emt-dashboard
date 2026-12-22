@@ -983,3 +983,9 @@ h3 { font-size: 13px; font-weight: 700; color: #22332a; letter-spacing: 0.06em; 
 
 /* the tabs spread across the whole bar, so no empty space is left at its right end */
 .topbar-main .main-tabs { flex: 1; margin: 0; justify-content: space-between; gap: 6px; }
+
+/* bookings: overdue (time has come, nobody assigned) in red; the repeating reminder */
+.cal-item.overdue, .cal-item.overdue.booking-completed, .cal-item.overdue.booking-confirmed { background: #fde3e3; color: #a3161b; border-color: var(--crit); font-weight: 600; }
+.pill.overduepill { background: #fde3e3; color: #a3161b; font-weight: 600; }
+.booking-pop.nag { border-left-color: var(--crit); background: #fff6f6; }
+.booking-pop.nag .booking-pop-title { color: #a3161b; }
