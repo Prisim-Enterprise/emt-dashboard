@@ -156,9 +156,17 @@ interface Props {
   vitalState: Map<BodyRegion, "warn" | "crit">;
   activeMark: number | null;
   onHoverMark: (id: number | null) => void;
+  /** The marked area whose details are open, and what a click on a dot does. */
+  openRegion?: BodyRegion | null;
+  onPickMark?: (r: BodyRegion) => void;
 }
 
-export function BodyFigure({ view, marks, canMark, selected, onSelect, linked, vitalState, activeMark, onHoverMark }: Props) {
+/** Where a point of the drawing sits inside its box, as CSS percentages. */
+export function figurePercent(at: [number, number]): { left: string; top: string } {
+  return { left: `${(at[0] / W) * 100}%`, top: `${(at[1] / 720) * 100}%` };
+}
+
+export function BodyFigure({ view, marks, canMark, selected, onSelect, linked, vitalState, activeMark, onHoverMark, openRegion, onPickMark }: Props) {
   const list = copies(view);
   const byRegion = new Map<BodyRegion, BodyMark[]>();
   for (const m of marks) byRegion.set(m.region, [...(byRegion.get(m.region) ?? []), m]);
@@ -167,17 +175,14 @@ export function BodyFigure({ view, marks, canMark, selected, onSelect, linked, v
     if (canMark && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onSelect(r); }
   };
 
-  // One pin per marked region visible on this view, with a label pill on the outer side.
+  // One dot per marked region visible on this view; a click opens its details.
   const pins = [...byRegion.entries()].flatMap(([region, ms]) => {
     const at = list.find((c) => c.region === region)?.anchor;
     if (!at) return [];
     const urgent = ms.some((m) => URGENT_FINDINGS.includes(m.finding));
-    const text = `${FINDING_LABEL[ms[0].finding]}${ms.length > 1 ? ` +${ms.length - 1}` : ""}`;
-    const w = text.length * 6.3 + 26;
-    const right = at[0] >= W / 2;
-    const lx = right ? at[0] + 16 : at[0] - 16 - w;
-    const active = ms.some((m) => m.id === activeMark);
-    return [{ region, at, urgent, text, w, lx, active, ids: ms.map((m) => m.id) }];
+    const text = `${REGION_LABEL[region]}: ${[...new Set(ms.map((m) => FINDING_LABEL[m.finding]))].join(", ")}`;
+    const active = region === openRegion || ms.some((m) => m.id === activeMark);
+    return [{ region, at, urgent, text, active, ids: ms.map((m) => m.id) }];
   });
 
   return (
@@ -305,15 +310,13 @@ export function BodyFigure({ view, marks, canMark, selected, onSelect, linked, v
 
       {pins.map((p) => (
         <g key={p.region} className={`pin ${p.urgent ? "crit" : ""} ${p.active ? "active" : ""}`}
+          role={onPickMark ? "button" : undefined} tabIndex={onPickMark ? 0 : undefined} aria-label={`${p.text}. Show details`}
+          onClick={onPickMark ? (e) => { e.stopPropagation(); onPickMark(p.region); } : undefined}
+          onKeyDown={onPickMark ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onPickMark(p.region); } } : undefined}
           onMouseEnter={() => onHoverMark(p.ids[0])} onMouseLeave={() => onHoverMark(null)}>
-          <line x1={p.at[0]} y1={p.at[1]} x2={p.lx + (p.at[0] >= W / 2 ? 0 : p.w)} y2={p.at[1]} stroke="#ffffff" strokeWidth="1.5" />
-          <circle className="pin-ring" cx={p.at[0]} cy={p.at[1]} r="8" />
-          <circle className="pin-core" cx={p.at[0]} cy={p.at[1]} r="3.5" />
-          <g className="pin-label" transform={`translate(${p.lx} ${p.at[1] - 12})`}>
-            <rect width={p.w} height="24" rx="12" />
-            <circle className="dotc" cx="13" cy="12" r="3.5" />
-            <text x="22" y="16">{p.text}</text>
-          </g>
+          <title>{p.text}</title>
+          <circle className="pin-halo" cx={p.at[0]} cy={p.at[1]} r="15" />
+          <circle className="pin-dot" cx={p.at[0]} cy={p.at[1]} r="9.5" />
         </g>
       ))}
     </svg>
