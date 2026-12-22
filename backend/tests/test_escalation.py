@@ -511,3 +511,44 @@ def test_every_open_case_is_listed_however_many_newer_ones_there_are():
         conn().execute(f"INSERT INTO cases ({','.join(new)}) VALUES ({','.join('?' * len(new))})", tuple(new.values()))
     listed = [x["id"] for x in c.get("/api/cases", headers=H(c, "asha")).json()]
     assert first in listed and len(listed) == 206
+
+
+# ---------------------------------------------------------------- dispatch reads why a bike declined
+
+def _declined_alerts(c):
+    return [a for a in c.get("/api/alerts", headers=H(c, "asha")).json() if a["alert_type"] == "BIKE_DECLINED"]
+
+
+def test_dispatch_is_told_why_a_bike_declined_until_someone_has_read_it():
+    c = admin()
+    first = case_in_state(c, "BIKE_ASSIGNED")
+    cid = first["id"]
+    c.post(f"/api/cases/{cid}/transition", json={"to": "TRIAGED", "note": "  Bike   fault "}, headers=H(c, first["bike_code"]))
+    (a,) = _declined_alerts(c)
+    assert a["message"] == f"{first['bike_code']} declined {first['code']} in {first['area']}: Bike fault"
+    assert a["roles"] == ["DISPATCH"] and a["severity"] == "WARNING" and a["case_id"] == cid
+
+    second = case(c, cid)  # handed to the next bike, which declines without saying why
+    c.post(f"/api/cases/{cid}/transition", json={"to": "TRIAGED"}, headers=H(c, second["bike_code"]))
+    assert [x["message"].split(": ")[1] for x in _declined_alerts(c)] == ["Bike fault", "no reason given"]
+
+    escalation.run_once()
+    assert len(_declined_alerts(c)) == 2  # the case moving on does not hide them
+    assert c.post(f"/api/alerts/{a['id']}/acknowledge", headers=H(c, "asha")).status_code == 200
+    escalation.run_once()
+    assert [x["message"].split(": ")[1] for x in _declined_alerts(c)] == ["no reason given"]
+
+
+def test_a_rider_who_says_they_are_on_another_incident_is_checked_against_the_dashboard():
+    c = admin()
+    first = case_in_state(c, "BIKE_ASSIGNED")
+    c.post(f"/api/cases/{first['id']}/transition", json={"to": "TRIAGED", "note": "Handling another incident"}, headers=H(c, first["bike_code"]))
+    (a,) = _declined_alerts(c)
+    assert a["message"].endswith(": Handling another incident. The dashboard shows no other case for this bike.")
+
+
+def test_a_dispatcher_taking_a_case_back_from_a_bike_is_not_a_decline():
+    c = admin()
+    first = case_in_state(c, "BIKE_ASSIGNED")
+    assert c.post(f"/api/cases/{first['id']}/transition", json={"to": "TRIAGED", "note": "Wrong bike"}, headers=H(c, "asha")).status_code == 200
+    assert _declined_alerts(c) == []
