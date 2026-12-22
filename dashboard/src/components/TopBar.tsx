@@ -46,7 +46,7 @@ export function TopBar({ user, tabs, connected, liveError, extra, onChangePasswo
       <nav className="tabs main-tabs" aria-label="Views">
         {tabs.map((t) => (
           <a key={t.key} href={t.href} className={t.active ? "tab on" : "tab"} aria-current={t.active ? "page" : undefined}>
-            <Icon name={TAB_ICON[t.key] ?? "layers"} size={17} /><span>{t.label}</span>
+            <Icon name={TAB_ICON[t.key] ?? "layers"} size={20} stroke={2} /><span>{t.label}</span>
           </a>
         ))}
       </nav>
@@ -75,20 +75,20 @@ export function TopBar({ user, tabs, connected, liveError, extra, onChangePasswo
 
 const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("") || "?";
 
-/** Today's date and the time in India, refreshed every half minute. */
+/** Today's date and the time in India, with the seconds running. */
 function DatePill() {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
-    const t = window.setInterval(() => setNow(new Date()), 30_000);
+    const t = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(t);
   }, []);
   const tz = { timeZone: "Asia/Kolkata" } as const;
   return (
     <div className="date-pill" aria-label="Date and time (IST)">
-      <span className="ico"><Icon name="calendar" size={15} /></span>
+      <span className="ico"><Icon name="calendar" size={18} stroke={2} /></span>
       <div>
         <div className="d1">{now.toLocaleDateString("en-IN", { ...tz, weekday: "long" })}</div>
-        <div className="d2">{now.toLocaleDateString("en-IN", { ...tz, day: "numeric", month: "short" })} · {now.toLocaleTimeString("en-IN", { ...tz, hour: "2-digit", minute: "2-digit" })}</div>
+        <div className="d2">{now.toLocaleDateString("en-IN", { ...tz, day: "numeric", month: "short" })} · {now.toLocaleTimeString("en-IN", { ...tz, hour: "2-digit", minute: "2-digit", second: "2-digit" })}</div>
       </div>
     </div>
   );
