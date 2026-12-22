@@ -841,6 +841,7 @@ def get_user_profile(user_id: int) -> dict:
     row = _one("SELECT * FROM user_profiles WHERE user_id = ?", (user_id,)) or {}
     vehicle = _one("SELECT code, type, registration_no FROM responders WHERE id = ?", (user["responder_id"],)) if user["responder_id"] else None
     return {"user": user, "vehicle": vehicle, "profile": {k: row.get(k) for k in PROFILE_FIELDS},
+            "photo_at": row.get("photo_at"),  # when the person added their photo in the app; None: no photo
             "updated_at": row.get("updated_at"), "updated_by": row.get("updated_by")}
 
 

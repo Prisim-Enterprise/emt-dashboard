@@ -201,6 +201,8 @@ ROWS = [
     Row("GET /attendance/week", "NEW", "GET", lambda x: "/api/attendance/week", None, {R.ADMIN, R.OPERATIONS}),
     Row("GET /duty", "NEW", "GET", lambda x: "/api/duty", None, {R.ADMIN, R.OPERATIONS}),
     Row("GET /me/duty", "NEW", "GET", lambda x: "/api/me/duty", None, {R.RESPONDER}),
+    # GET and POST /me/photo (responders.self) are the account's own photo: see test_profile_photo.py.
+    Row("GET /admin/users/{id}/photo", "NEW", "GET", lambda x: f"/api/admin/users/{x['ec1_user']}/photo", None, {R.ADMIN}),
     Row("GET /crew/shifts", "NEW", "GET", lambda x: "/api/crew/shifts", None, {R.ADMIN, R.DISPATCH, R.OPERATIONS, R.AUDITOR}),
     # The crew's own endpoints (crew.duty) answer 409 NOT_CREW to a vehicle's password sign-in, so they are checked in test_crew.py.
     Row("POST /admin/responders/{id}/login", "NEW", "POST", lambda x: f"/api/admin/responders/{x['spare']}/login", None, {R.ADMIN}),
@@ -234,8 +236,11 @@ def _prepare(c, setup):
     spare = c.post("/api/admin/responders", json={"type": "BIKE", "code": "B-NOLOGIN-1", "area_id": 1}, headers=H(c, USERS[R.ADMIN])).json()["id"]
     ec1 = responder_ids(c)["B-EC-1"]
     sos = c.post(f"/api/responders/{ec1}/sos", json={"lat": 12.85, "lng": 77.66}, headers=H(c, USERS[R.RESPONDER])).json()["id"]
+    photo = c.post("/api/me/photo", files={"photo": ("me.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 64)}, headers=H(c, USERS[R.RESPONDER]))
+    assert photo.status_code == 200, photo.text
+    ec1_user = c.get("/api/me", headers=H(c, USERS[R.RESPONDER])).json()["id"]
     return {"case": case, "jay2": responder_ids(c)["B-JAY-2"], "alert": alert, "install": install, "announcement": announcement, "spare": spare,
-            "ec1": ec1, "sos": sos}
+            "ec1": ec1, "sos": sos, "ec1_user": ec1_user}
 
 
 @pytest.mark.parametrize("row", ROWS, ids=[r.name for r in ROWS])

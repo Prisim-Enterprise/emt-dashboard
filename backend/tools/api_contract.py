@@ -288,6 +288,9 @@ def run_script() -> Recording:
         assert got.status_code in (200, 201), got.text
         rec.calls[f"check_{side}"] = Call(f"check_{side}", "rider", "POST", path, None, got.status_code, got.json())
     call("my_attendance", "rider", "GET", "/api/me/attendance")
+    got = c.post("/api/me/photo", files={"photo": ("me.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 64)}, headers={"Authorization": f"Bearer {tokens.get(bike) or login(bike)}"})
+    assert got.status_code == 200, got.text
+    rec.calls["my_photo"] = Call("my_photo", bike, "POST", "/api/me/photo", None, got.status_code, got.json())
     call("attendance_not_a_person", bike, "GET", "/api/me/attendance", expect=409)
     call("push_token", bike, "POST", "/api/me/push-token", {"token": "<the Firebase Installation ID>"})
     call("push_token_remove", bike, "POST", "/api/me/push-token/remove", {"token": "<the Firebase Installation ID>"})
@@ -461,6 +464,8 @@ def render(rec: Recording) -> str:
     x69 = _ep(rec, "GET", "/api/me/attendance", "Attendance belongs to a person, so it needs a phone sign-in; a vehicle's password gets `409 NOT_A_PERSON`. `missing_details` lists what the dashboard team must still enter (ID proof, and a valid driving licence for riders and drivers); while it is not empty, checking in and going `AVAILABLE` are refused with `409 DETAILS_MISSING`. `open` is the current check-in or `null`; `recent` the last 14 records, with `review` (`APPROVED`, `REJECTED` or `null`) and `review_note`.", "my_attendance", "attendance_not_a_person")
     x69a = _ep(rec, "POST", "/api/me/attendance/check-in", f"Start work. `multipart/form-data`: `photo` (a selfie, JPG or PNG, 5 MB) and, when the phone has a position, `lat`, `lng` and `accuracy_m`. Never refused for the place: more than {config.ATTENDANCE_FAR_KM:g} km from the vehicle's area, or no position, only adds to `flags` (`FAR_IN`, `NO_LOCATION_IN`, and the same with `_OUT`) for operations to review. Already checked in answers `200` with that record, so it is safe to repeat. `day` is the India-time date; a night shift belongs to the day it started.", "check_in")
     x69b = _ep(rec, "POST", "/api/me/attendance/check-out", f"End work: the same fields. `409 NOT_CHECKED_IN` when there is nothing open. A check-in left open for more than {config.ATTENDANCE_MAX_HOURS} hours counts as a forgotten check-out (`NO_CHECK_OUT`, `hours` `null`) and the next check-in starts a new record.", "check_out")
+    x69c = _ep(rec, "POST", "/api/me/photo", "Add or replace the profile photo of the signed-in bike or ambulance account, so the dashboard team can see who has the vehicle. `multipart/form-data` with one field, `photo` (JPG or PNG, 4 MB). Admins see it in the account's profile on the dashboard.", "my_photo")
+    x69d = _ep(rec, "GET", "/api/me/photo", "The photo itself, as the image file. `404` when the account has none yet.")
     x70 = _ep(rec, "GET", "/api/crew/me", "Who is signed in (`crew`: name and `crew_role`), their ambulance (`vehicle`) and their open shift (`shift`, `null` off duty).", "crew_me_off")
     x71 = _ep(rec, "POST", "/api/crew/shift/start", "Go on duty in your ambulance, with the odometer reading if the app has it. Pressing it again answers `200` with the same open shift. A crew member moved to another ambulance since gets a new shift there; the old one ends.", "crew_start")
     x72 = _ep(rec, "GET", "/api/crew/checklist/template", "The vehicle check for this ambulance: each item's `key`, `label`, `group`, whether it is `required`, its `input` (`check`, `percent`, `number`) and `min_acceptable`. An ALS ambulance also checks its ventilator. `version` goes up when the list changes.", "crew_template")
@@ -729,6 +734,8 @@ Not for bike riders: `GET /api/crew/me`, `POST /api/crew/shift/start`, `POST /ap
 {x69}
 {x69a}
 {x69b}
+{x69c}
+{x69d}
 {x26}
 {x27}
 {x28}
@@ -814,6 +821,7 @@ same locations as section 0. The endpoints it may call are exactly the rider app
 | `GET /api/responders/{{responder_id}}/assignments` | Its mission history: times and how each case ended (see 2.3) |
 | `GET /api/me/duty` | Its shift records: when and where it went online and offline (see 2.3) |
 | `GET /api/me/attendance` | The signed-in person's attendance and missing details (see 2.3) |
+| `POST /api/me/photo`, `GET /api/me/photo` | The account's profile photo, which admins see on the dashboard (see 2.3) |
 | `POST /api/me/attendance/check-in`, `POST /api/me/attendance/check-out` | Start and end the working day with a photo and position (see 2.3) |
 | `GET /api/responders` | Its own record only |
 | `GET /api/hospitals` | Destination hospital, beds and specialties (read only) |

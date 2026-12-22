@@ -407,6 +407,7 @@ CREATE TABLE IF NOT EXISTS user_profiles (
     licence_number TEXT, licence_class TEXT, licence_expires_on TEXT,
     certification TEXT, certification_expires_on TEXT,
     notes TEXT,
+    photo TEXT, photo_mime TEXT, photo_at TEXT,  -- the face photo the person added in their app (a file under profile/)
     updated_at TEXT NOT NULL,
     updated_by TEXT NOT NULL
 );
@@ -883,7 +884,7 @@ def lock_conn():
 
 # Bump when SCHEMA / AUTH_SCHEMA / migrate() change. A PostgreSQL database that already carries this version skips the DDL at
 # start-up (a serverless function cold-starts often, and 60 CREATE statements per start is wasted work and a race).
-SCHEMA_VERSION = "13"  # 13: duty_logs, crew_shifts.end_note; 12: app_disconnects, app_connection_log (10 on main before the rider work was merged); 11: attendance, pay rates and bonus, person details, responder_assignments.pushed_at; 10: riders and crew, push, responder SOS, shifts; 9: cases.deleted_at (admin delete); 8: role_permission_overrides; 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case; 6: user_profiles, rented vehicles; 7: announcements
+SCHEMA_VERSION = "14"  # 14: user_profiles.photo; 13: duty_logs, crew_shifts.end_note; 12: app_disconnects, app_connection_log (10 on main before the rider work was merged); 11: attendance, pay rates and bonus, person details, responder_assignments.pushed_at; 10: riders and crew, push, responder SOS, shifts; 9: cases.deleted_at (admin delete); 8: role_permission_overrides; 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case; 6: user_profiles, rented vehicles; 7: announcements
 _PG_LOCK = 7_243_001  # advisory-lock key that serialises schema creation between instances starting at the same time
 
 
@@ -1156,6 +1157,8 @@ def _migrate(c: sqlite3.Connection) -> None:
             _add_column(c, "riders", column, "TEXT")
         _add_column(c, "responder_assignments", "pushed_at", "TEXT")
         _add_column(c, "crew_shifts", "end_note", "TEXT")
+        for column in ("photo", "photo_mime", "photo_at"):
+            _add_column(c, "user_profiles", column, "TEXT")
         if "crew_role" not in _columns(c, "attendance"):
             _add_column(c, "attendance", "crew_role", "TEXT CHECK (crew_role IN ('RIDER', 'DRIVER', 'PARAMEDIC'))")
             c.execute("UPDATE attendance SET crew_role = (SELECT d.crew_role FROM riders d WHERE d.id = attendance.rider_id)")
