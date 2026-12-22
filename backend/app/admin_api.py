@@ -10,10 +10,10 @@ import secrets
 from datetime import date
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, Response, UploadFile
 from pydantic import BaseModel, Field
 
-from . import customer, master, config
+from . import customer, master, config, profile_photo
 from . import services as svc
 from .auth import User, require
 from .emergency import EmergencyType
@@ -456,6 +456,30 @@ async def patch_user(user_id: int, body: UserPatch, user: User = Depends(users_m
 async def get_user_profile(user_id: int, _: User = Depends(users_manage)):
     """The account with its personal, employment, licence and certification details."""
     return master.get_user_profile(user_id)
+
+
+@router.get("/api/admin/users/{user_id}/photo")
+async def get_user_photo(user_id: int, _: User = Depends(users_manage)):
+    """The photo the person added in their app (404 when they have not)."""
+    data, mime = await profile_photo.load(user_id)
+    return Response(content=data, media_type=mime, headers={"Cache-Control": "private, no-store"})
+
+
+my_vehicle = require("responders.self")
+
+
+@router.post("/api/me/photo")
+async def put_my_photo(background: BackgroundTasks, photo: UploadFile = File(...), user: User = Depends(my_vehicle)):
+    """A bike or ambulance account adds or replaces its profile photo (`multipart/form-data`, field `photo`, JPG or PNG,
+    4 MB). Admins see it in the account's profile."""
+    background.add_task(customer.purge_files)  # the photo it replaces
+    return await profile_photo.save(user.id, await photo.read(profile_photo.MAX_BYTES + 1), user.actor)
+
+
+@router.get("/api/me/photo")
+async def get_my_photo(user: User = Depends(my_vehicle)):
+    data, mime = await profile_photo.load(user.id)
+    return Response(content=data, media_type=mime, headers={"Cache-Control": "private, no-store"})
 
 
 @router.get("/api/admin/users/{user_id}/requests")

@@ -811,6 +811,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .profile { display: flex; flex-direction: column; gap: 16px; }
 .profile section { background: var(--panel-2); border: 1px solid var(--line); border-radius: 16px; padding: 12px 14px; }
 .profile .facts div { grid-template-columns: 170px 1fr; }
+.profile-photo { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.profile-photo img { width: 96px; height: 96px; border-radius: 50%; object-fit: cover; border: 1px solid var(--line); }
 .pill.expired { background: var(--crit-soft); color: #b3262b; }
 .table.attended td { vertical-align: top; }
 .table.attended { background: transparent; }
