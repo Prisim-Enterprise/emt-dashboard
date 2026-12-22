@@ -537,6 +537,10 @@ ul.history { list-style: none; margin: 0; padding: 0; display: flex; flex-direct
 .pin-halo { fill: #3aa935; opacity: 0.25; }
 .pin.active .pin-halo, .pin:hover .pin-halo, .pin:focus .pin-halo { opacity: 0.5; }
 .body-stage { position: relative; width: 100%; max-width: 380px; }
+.body-stage.photo { max-width: 500px; }
+.body-stage.photo .body-svg { max-width: none; }
+.body-svg.photo image { filter: drop-shadow(0 18px 22px rgba(60, 20, 10, 0.28)); pointer-events: none; }
+.body-svg.photo .region .hl { stroke-linejoin: round; }
 .body-years { position: absolute; left: 18px; top: 52px; z-index: 2; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding-left: 12px; border-left: 3px solid var(--line); }
 .body-years b { font-size: 12.5px; margin: 0 0 6px -12px; padding: 2px 8px; background: #ffffff; border-radius: 6px; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); }
 .body-years button { position: relative; border: 0; background: none; padding: 3px 6px; font: inherit; font-size: 12px; color: var(--muted); cursor: pointer; border-radius: 6px; }

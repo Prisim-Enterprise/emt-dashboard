@@ -260,7 +260,8 @@ export function PatientView({ user, caseId, live, now, onError }: Props) {
   const onView = regionsOn(view);
   const hiddenMarks = shown.filter((m) => !onView.has(m.region)).length;
   const openMarks = openRegion ? shown.filter((m) => m.region === openRegion) : [];
-  const openAt = openRegion && openMarks.length ? regionAnchor(view, openRegion) : null;
+  const openAnchor = openRegion && openMarks.length ? regionAnchor(view, openRegion) : null;
+  const openAt = openAnchor ? figurePercent(view, openAnchor) : null;
   const pickYear = (y: number | null) => { setYear(y); setOpenRegion(null); setShowDetail(false); setSelected(null); };
   const active = marks.find((m) => m.id === activeMark);
   const linked = new Set<BodyRegion>(hoverVital ? VITAL_AREA[hoverVital] : active ? [active.region] : []);
@@ -369,14 +370,14 @@ export function PatientView({ user, caseId, live, now, onError }: Props) {
                   ))}
                   {pastYears.length === 0 && <span className="small muted">No earlier marks<br />from this number</span>}
                 </div>
-                <div className="body-stage">
+                <div className={`body-stage ${view === "front" ? "photo" : ""}`}>
                   <BodyFigure
                     view={view} marks={shown} canMark={canMark && year == null} selected={selected} onSelect={pick}
                     linked={linked} vitalState={year == null ? areaStates(rows) : new Map()} activeMark={activeMark} onHoverMark={setActiveMark}
                     openRegion={openRegion} onPickMark={(r) => { setShowDetail(false); setOpenRegion((p) => (p === r ? null : r)); }}
                   />
                   {openRegion && openAt && (
-                    <div className={`mark-pop ${openAt[0] >= 180 ? "left" : ""} ${openAt[1] > 400 ? "up" : ""}`} style={figurePercent(openAt)} role="dialog" aria-label={`${REGION_LABEL[openRegion]} details`}>
+                    <div className={`mark-pop ${openAt.rightHalf ? "left" : ""} ${openAt.lowerHalf ? "up" : ""}`} style={openAt.style} role="dialog" aria-label={`${REGION_LABEL[openRegion]} details`}>
                       <button className="x" aria-label="Close" onClick={() => setOpenRegion(null)}><Icon name="close" size={12} /></button>
                       <div className="where">{REGION_LABEL[openRegion]}</div>
                       <div><span className="muted">Complaint:</span> {[...new Set(openMarks.map((m) => FINDING_LABEL[m.finding]))].join(", ")}</div>
