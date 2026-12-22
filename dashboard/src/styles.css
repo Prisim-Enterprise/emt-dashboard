@@ -993,3 +993,21 @@ h3 { font-size: 13px; font-weight: 700; color: #22332a; letter-spacing: 0.06em; 
 /* a login with only a few tabs (a doctor has two): the bar is as wide as its tabs and they sit together, not at opposite ends */
 .topbar-main:not(:has(.main-tabs .tab:nth-child(5))) { flex: 0 1 auto; margin-right: auto; }
 .topbar-main:not(:has(.main-tabs .tab:nth-child(5))) .main-tabs { flex: 0 1 auto; justify-content: flex-start; gap: 14px; padding-right: 8px; }
+
+/* an opened request as a page: no queue, a narrower map, and the request wide with its sections in two columns */
+.back-all { display: none; }
+@media (min-width: 1181px) {
+  .main.request-open { grid-template-columns: minmax(340px, 30%) 1fr; }
+  .main.request-open > .queue { display: none; }
+  .main.request-open .back-all { display: inline-flex; align-items: center; gap: 6px; position: absolute; left: 60px; top: 12px; z-index: 1000; background: #fff; border: 1px solid var(--line-2); border-radius: 999px; padding: 8px 16px; font-weight: 600; box-shadow: var(--shadow); }
+  .main.request-open > .detail { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-content: start; font-size: 15px; }
+  .main.request-open > .detail > .detail-head, .main.request-open > .detail > .detail-tabs, .main.request-open > .detail > :not(section):not(.detail-head):not(.detail-tabs) { grid-column: 1 / -1; }
+  .main.request-open > .detail > .detail-head { padding: 22px 26px 16px; }
+  .main.request-open > .detail > .detail-head h2 { font-size: 26px; }
+  .main.request-open > .detail > section { padding: 18px 26px; border-right: 1px solid var(--line); }
+  .main.request-open > .detail > section:nth-of-type(even) { border-right: 0; }
+  .main.request-open > .detail > section.actions-box { grid-column: 1 / -1; border-right: 0; }
+  .main.request-open > .detail h3 { font-size: 14px; }
+  .main.request-open > .detail .desc-lg { font-size: 19px; }
+  .main.request-open > .detail textarea, .main.request-open > .detail input, .main.request-open > .detail select, .main.request-open > .detail button { font-size: 15px; }
+}
