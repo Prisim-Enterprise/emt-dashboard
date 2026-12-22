@@ -1936,10 +1936,22 @@ def case_history(case_id: int) -> list[dict]:
         "WHERE id != ? AND created_at < ? AND deleted_at IS NULL AND (caller_phone IS NOT NULL OR patient_phone IS NOT NULL) "
         "ORDER BY created_at DESC LIMIT 2000", (case_id, case["created_at"]),
     )
-    return [
+    out = [
         {k: r[k] for k in ("id", "code", "created_at", "priority", "status", "outcome")}
         for r in rows if phones & {_digits(r["caller_phone"]), _digits(r["patient_phone"])}
     ][:50]
+    # The areas the doctor marked on each earlier case, for the "diagnosis history" beside the body figure.
+    marks: dict[int, list[dict]] = {}
+    if out:
+        ids = [r["id"] for r in out]
+        for m in _all(
+            "SELECT id, case_id, region, finding, note, actor, at FROM case_body_marks "
+            f"WHERE removed_at IS NULL AND case_id IN ({', '.join('?' * len(ids))}) ORDER BY at, id", tuple(ids),
+        ):
+            marks.setdefault(m["case_id"], []).append({k: m[k] for k in ("id", "region", "finding", "note", "actor", "at")})
+    for r in out:
+        r["body_marks"] = marks.get(r["id"], [])
+    return out
 
 
 

@@ -930,7 +930,7 @@ async def chat_read(case_id: int, user: User = Depends(require("chat.view", "cha
 
 @app.get("/api/cases/{case_id}/history")
 async def history(case_id: int, _: User = Depends(require("clinical.view"))):
-    """Earlier cases from the same caller phone or patient phone."""
+    """Earlier cases from the same caller phone or patient phone, each with the body areas the doctor marked on it."""
     return svc.case_history(case_id)
 
 

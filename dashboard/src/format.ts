@@ -34,6 +34,11 @@ export function since(iso: string, now: number): string {
   return `${m}:${String(s % 60).padStart(2, "0")}`;
 }
 
+/** A request's clock: it runs from the SOS while the request is open and stops at the moment it was closed or cancelled. */
+export function caseClock(c: { created_at: string; closed_at?: string | null }, now: number): string {
+  return since(c.created_at, c.closed_at ? Date.parse(c.closed_at) : now);
+}
+
 export function minutesSince(iso: string, now: number): number {
   return (now - Date.parse(iso)) / 60000;
 }

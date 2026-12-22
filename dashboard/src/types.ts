@@ -269,7 +269,7 @@ export interface PatientInput {
 }
 
 /** An earlier case from the same caller or patient phone. */
-export interface HistoryItem { id: number; code: string; created_at: string; priority: Priority; status: Status; outcome: string | null }
+export interface HistoryItem { id: number; code: string; created_at: string; priority: Priority; status: Status; outcome: string | null; body_marks?: BodyMark[] }
 
 export interface TreatmentUpdate {
   id: number; hospital_id: number; hospital_name: string; status: "UNDER_TREATMENT" | "ADMITTED" | "ICU" | "REFERRED" | "DISCHARGED";
