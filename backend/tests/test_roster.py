@@ -20,6 +20,9 @@ def c():
     client = fresh_client()
     yield client
     client.__exit__(None, None, None)
+    # The sign-ins made while the clock was moved are stamped in the future, and the sign-in log survives a reset (it is
+    # an audit trail): left there, they would make later tests' sign-in limits count from 2027.
+    conn().execute("DELETE FROM auth_events WHERE at > ?", (datetime.now(timezone.utc).isoformat(timespec="milliseconds"),))
 
 
 def at(when: datetime):
