@@ -16,10 +16,12 @@ export const ALERT_LABEL: Record<string, string> = {
   DOCTOR_NO_RESPONSE: "Doctor did not respond: dispatch decides",
   RESPONDER_SOS: "Rider / crew SOS: in danger",
   BIKE_DECLINED: "Bike declined the case",
+  AMBULANCE_LOCATION_OFF: "Ambulance location turned off",
+  AMBULANCE_NOT_TRACKED: "Ambulance not being tracked",
 };
 
 /** Alerts that also sound the alarm: a person must act on them right away. */
-export const ALARM_TYPES = new Set(["NEW_CRITICAL_SOS", "AMBULANCE_NEEDED", "RESPONDER_SOS"]);
+export const ALARM_TYPES = new Set(["NEW_CRITICAL_SOS", "AMBULANCE_NEEDED", "RESPONDER_SOS", "AMBULANCE_LOCATION_OFF", "AMBULANCE_NOT_TRACKED"]);
 
 const SEVERITY_RANK = { CRITICAL: 0, WARNING: 1, INFO: 2 } as const;
 

@@ -133,7 +133,7 @@ BLOCKED = "This app install has been blocked"
 DISCONNECTED = "This app has been disconnected by the control room"
 
 
-async def current_user_any(creds: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> User:
+async def current_user_any(request: Request, creds: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> User:
     """The signed-in user, even if they still have to change a temporary password."""
     found = user_from_token(creds.credentials if creds else None)
     if not found:
@@ -142,7 +142,19 @@ async def current_user_any(creds: HTTPAuthorizationCredentials | None = Depends(
         raise HTTPException(403, DISCONNECTED if found[0].disconnected else BLOCKED)
     if found[0].role == Role.USER_APP:
         svc.touch_install(found[0].id)
+    if is_ambulance(found[0]):
+        request.state.crew_view = True  # main._crew_privacy takes the caller's and patient's identity out of the answer
     return found[0]
+
+
+def is_ambulance(user: User) -> bool:
+    """An ambulance's own app: it may not see who the caller and the patient are (privacy.redact_for_crew)."""
+    if user.role != Role.RESPONDER or user.responder_id is None:
+        return False
+    try:
+        return svc.get_responder(user.responder_id)["type"] == "AMBULANCE"
+    except svc.NotFound:
+        return False
 
 
 MUST_CHANGE = "You must change your temporary password before continuing"

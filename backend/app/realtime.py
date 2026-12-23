@@ -15,7 +15,7 @@ from fastapi import WebSocket
 
 from . import config
 from .permissions import DEVICE_ROLES, Role, has_permission
-from .privacy import redact_case, redact_chat_message
+from .privacy import redact_case, redact_chat_message, redact_for_crew
 
 log = logging.getLogger("emt.realtime")
 
@@ -169,6 +169,8 @@ class Hub:
                     allowed = on_case if on_case is not None else {case.get("bike_id"), case.get("ambulance_id")}
                     if responder_id not in allowed:
                         continue
+                    if responder_id == case.get("ambulance_id"):  # an ambulance crew: not who the caller and patient are
+                        payload = json.dumps(redact_for_crew(message), default=str)
                 elif kind == "sos":
                     if (message.get("sos") or {}).get("responder_id") != responder_id:
                         continue
@@ -262,8 +264,8 @@ def plan(message: dict, roles: list[str] | None = None, on_case: set[int] | None
     if kind == "case":
         case = message.get("case") or {}
         allowed = on_case if on_case is not None else {case.get("bike_id"), case.get("ambulance_id")}
-        for rid in sorted(i for i in allowed if i):
-            out.append((responder_topic(rid), message))
+        for rid in sorted(i for i in allowed if i):  # an ambulance crew: not who the caller and patient are
+            out.append((responder_topic(rid), redact_for_crew(message) if rid == case.get("ambulance_id") else message))
         if str(case.get("created_by") or "").startswith("user-app:"):  # raised from a customer app (not by a dispatcher)
             from . import services as svc  # imported here: services does not depend on the hub, and this keeps it that way
             out.append((install_topic(case["created_by"]), {"type": "case", "case": svc.customer_view(case)}))

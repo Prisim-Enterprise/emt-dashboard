@@ -1206,6 +1206,8 @@ ALERT_DEFAULTS = {
     "DOCTOR_NO_RESPONSE": ["DISPATCH"],    # no decision in time: the case is now dispatch's to decide
     "RESPONDER_SOS": ["DISPATCH", "OPERATIONS"],  # a rider or crew pressed SOS in their app: they are in danger
     "BIKE_DECLINED": ["DISPATCH"],  # a rider declined an offer: the alert carries the reason they gave
+    "AMBULANCE_LOCATION_OFF": ["DISPATCH", "OPERATIONS"],  # a crew member turned location off while the ambulance must be tracked
+    "AMBULANCE_NOT_TRACKED": ["DISPATCH", "OPERATIONS"],   # no position from an ambulance on a case for 2 minutes
 }
 # Escalation placeholders: an alert nobody acknowledges within this many minutes is also sent to these roles.
 ESCALATE_AFTER_MIN = 2

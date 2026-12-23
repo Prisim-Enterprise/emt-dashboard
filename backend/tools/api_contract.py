@@ -478,6 +478,7 @@ def render(rec: Recording) -> str:
     x25 = _ep(rec, "POST", "/api/me/password", "Change your own password (required after the first sign-in or an admin reset). Minimum 12 characters, different from the current one. A wrong current password counts towards the lockout.", "change_password_bad")
     x26 = _ep(rec, "GET", "/api/meta", "Status and priority names and the lifecycle table.", "meta")
     x27 = _ep(rec, "POST", "/api/responders/{responder_id}/location", "Report this vehicle's position. Only your own `responder_id` is accepted. How often: see section 0.", "location")
+    x27b = _ep(rec, "POST", "/api/responders/{responder_id}/location-status", 'Say whether this vehicle can be located: `{"state": "OFF"}` when location, or the app\'s permission to use it, is switched off on the phone; `NO_FIX` when it is on but has no position; `OK` when it works again. Send it when the state changes. Only your own `responder_id`. While an ambulance must be tracked (from accepting a case until the hospital takes the patient over), `OFF` raises the `AMBULANCE_LOCATION_OFF` alert for dispatch at once, naming the crew member, and `OFF` and `OK` go in the case\'s history. Separately, an ambulance that sends no position for 2 minutes in that time raises `AMBULANCE_NOT_TRACKED`. Answer: OKJSON.')
     x28 = _ep(rec, "POST", "/api/responders/{responder_id}/status", "Go on shift (`AVAILABLE`) or off shift (`OFFLINE`). Only your own vehicle. A vehicle on a case cannot go offline. The dashboard keeps a shift record of it for operations: send `lat`, `lng` and `accuracy_m` when the phone has a position (anywhere on earth; never refused for the place), and with `OFFLINE` a `note` of at least 3 characters about the shift, which the crew must write before they can end it (`409 NOTE_NEEDED` without it). The time is the server's.", "responder_status_no_note", "responder_status", "responder_status_back")
     x28a = _ep(rec, "GET", "/api/me/duty", "This vehicle's shift records: `open` (null when offline) and the last 14, newest first. Each has `start` and `end` with the time, the position and its distance from the centre of the vehicle's area, the `hours` and the `note`. `end_reason` is `ENDED_BY_CREW`, or says who else took the vehicle offline (`SET_OFFLINE_BY_STAFF`, `VEHICLE_DEACTIVATED`, `APP_DISCONNECTED`, `VEHICLE_NOT_READY`).", "my_duty")
     x29 = _ep(rec, "GET", "/api/responders", "A responder device gets a list holding only its own record (position, status, current case).", "responders_list")
@@ -738,6 +739,7 @@ Not for bike riders: `GET /api/crew/me`, `POST /api/crew/shift/start`, `POST /ap
 {x69d}
 {x26}
 {x27}
+{x27b}
 {x28}
 
 {x28a}
@@ -798,6 +800,8 @@ Close codes: **4401** (token missing, bad or expired), **4403** (not allowed: a 
 Same account type, same sign-in and token refresh as section 2.1 (the username is the ambulance code, for example `{f['ambulance']}`), same live feed as 2.5,
 same locations as section 0. The endpoints it may call are exactly the rider app's, listed here; the descriptions and examples are in section 2.3.
 
+**What a crew does not get (decided 23 Dec 2026).** Every answer and live message to an ambulance has the caller's and the patient's identity blanked: `caller_name`, `caller_phone`, `patient_name`, `patient_phone` and `patient_photo` are `null` (also in duplicate links and merged cases), an additional caller's history line reads "Additional caller (name and phone hidden)", and `GET /api/cases/{{id}}/patient-photo` is `403`. The medical details stay (age, sex, conditions, allergies, vitals, notes, the caller's photos) and so does the exact pickup place. The bike rider on scene briefs the crew. Chat text is not filtered: staff must not type phone numbers there.
+
 | Endpoint | Used for |
 |---|---|
 | `POST /api/auth/login` | Sign in (section 2.1) |
@@ -811,6 +815,7 @@ same locations as section 0. The endpoints it may call are exactly the rider app
 | `GET /api/meta` | Status names, the lifecycle and `control_room_phone` |
 | `GET /api/health` | Is the API up |
 | `POST /api/responders/{{responder_id}}/location` | Position, every 5 s while en route |
+| `POST /api/responders/{{responder_id}}/location-status` | Location switched off on the phone, no fix, or working again: while on a case, off alerts dispatch |
 | `POST /api/responders/{{responder_id}}/status` | On or off the board; crew signed in by phone only during their shift and after a passed vehicle check |
 | `GET /api/crew/me` | The crew member, their ambulance and their open shift (section 3.4) |
 | `POST /api/crew/shift/start`, `POST /api/crew/shift/end` | Start and end the shift (section 3.4) |

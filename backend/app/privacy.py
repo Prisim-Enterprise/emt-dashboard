@@ -1,4 +1,4 @@
-"""What a role without the clinical-view permission may see of a case (the Auditor).
+"""What a role without the clinical-view permission may see of a case (the Auditor), and what an ambulance crew may not.
 
 Pure functions, no database and no web framework. `redact_case` returns a copy of a case with the caller's and the
 patient's name and phone masked and every clinical field removed. It is applied to REST reads and to the live
@@ -125,4 +125,43 @@ def redact_chat_message(message: dict) -> dict:
     for key in ("text", "call_with"):  # call_with is typed too ("the patient's son")
         if out.get(key):
             out[key] = HIDDEN_TEXT
+    return out
+
+
+# ---------------------------------------------------------------- ambulance crews
+#
+# Decided 23 Dec 2026: an ambulance crew is told nothing about who the caller and the patient are. They keep the medical
+# details (age, sex, conditions, allergies, vitals, notes) to treat the patient on the way, and the exact pickup place.
+# The bike rider on scene, who sees everything, briefs them in person. Bikes, staff and hospitals are not affected.
+CREW_HIDDEN_KEYS = (
+    "caller_name", "caller_phone", "patient_name", "patient_phone", "other_caller_name", "other_caller_phone", "patient_photo",
+)
+CREW_HIDDEN_CALLER = "Additional caller (name and phone hidden)"
+
+
+def redact_for_crew(value):
+    """A copy of `value` (any JSON: a case, a list of cases, a live message) without the caller's and patient's identity,
+    wherever it sits. Keys are blanked rather than removed, so the apps see "not known" instead of a missing field."""
+    if isinstance(value, list):
+        return [redact_for_crew(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    out = {}
+    for key, v in value.items():
+        if key in CREW_HIDDEN_KEYS:
+            out[key] = None
+        elif key == "events" and isinstance(v, list):
+            out[key] = [_crew_event(e) for e in v]
+        else:
+            out[key] = redact_for_crew(v)
+    return out
+
+
+def _crew_event(event):
+    """A case event: the note of an additional caller holds their name and phone number."""
+    if not isinstance(event, dict):
+        return event
+    out = redact_for_crew(event)
+    if out.get("kind") == "ADDITIONAL_CALLER" and out.get("note"):
+        out["note"] = CREW_HIDDEN_CALLER
     return out

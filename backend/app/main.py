@@ -5,6 +5,7 @@ Docs: http://127.0.0.1:8000/docs   (use "Authorize" with the token from POST /ap
 """
 
 import asyncio
+import json
 import threading
 import hmac
 import logging
@@ -165,6 +166,23 @@ async def _security_headers(request: Request, call_next):
     if not config.is_dev():  # hosted: browsers must use https for this API from now on
         response.headers.setdefault("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
     return response
+
+
+@app.middleware("http")
+async def _crew_privacy(request: Request, call_next):
+    """An ambulance's app never receives who the caller and the patient are (privacy.redact_for_crew), whatever endpoint
+    answers: auth.current_user_any marks its requests, and every JSON answer to them is filtered here, in one place."""
+    response = await call_next(request)
+    if not getattr(request.state, "crew_view", False) or not response.headers.get("content-type", "").startswith("application/json"):
+        return response
+    body = b"".join([chunk async for chunk in response.body_iterator])
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return Response(body, status_code=response.status_code, headers=dict(response.headers))
+    headers = {k: v for k, v in response.headers.items() if k.lower() != "content-length"}
+    return Response(json.dumps(privacy.redact_for_crew(data), default=str), status_code=response.status_code, headers=headers,
+                    media_type="application/json", background=response.background)
 
 
 # Register the admin routes directly on the app instead of include_router(): newer FastAPI keeps an included router
@@ -465,6 +483,11 @@ class FeedbackIn(BaseModel):
 class LocationIn(BaseModel):
     lat: float = Field(**LAT)
     lng: float = Field(**LNG)
+
+
+class LocationStatusIn(BaseModel):
+    # OFF: location, or the app's permission to use it, is switched off on the phone. NO_FIX: on, but no position.
+    state: Literal["OFF", "NO_FIX", "OK"]
 
 
 class SosIn(BaseModel):
@@ -1043,8 +1066,8 @@ async def case_patient_photo(case_id: int, user: User = Depends(require("cases.v
     """The patient's photo from the caller's family profile, copied when the SOS was raised. Health data: staff with
     clinical view, and the responder or hospital on the case."""
     case = svc.get_case(case_id, include_events=False)
-    if not auth.can_view_case(user, case) or not auth.clinical_view(user, case):
-        raise HTTPException(403, "Your role is not allowed to see this case's photos")
+    if not auth.can_view_case(user, case) or not auth.clinical_view(user, case) or auth.is_ambulance(user):
+        raise HTTPException(403, "Your role is not allowed to see this case's photos")  # the patient's face: not for ambulance crews
     data, mime = await customer.case_patient_photo(case_id)
     return Response(data, media_type=mime, headers={"Cache-Control": "private, no-store"})
 
@@ -1131,6 +1154,18 @@ async def location(responder_id: int, body: LocationIn, user: User = Depends(req
     r = svc.update_location(responder_id, body.lat, body.lng)
     await hub.broadcast({"type": "responder", "responder": r})
     return r
+
+
+@app.post("/api/responders/{responder_id}/location-status")
+async def location_status(responder_id: int, body: LocationStatusIn, user: User = Depends(require("responders.self"))):
+    """The vehicle's app says whether it can be located. While an ambulance must be tracked (from accepting a case until
+    the hospital takes the patient over), OFF raises an alert for dispatch at once, naming who turned it off."""
+    _own_responder_only(user, responder_id)
+    who = f"{user.rider_name} ({svc.get_rider(user.rider_id)['crew_role'].lower()})" if user.rider_id else user.username
+    told = escalation.location_report(responder_id, body.state, who, user.actor, svc.now_iso())
+    if told:
+        await escalation.publish(escalation.Changes(alerts=[("created", told)]))
+    return {"ok": True}
 
 
 @app.post("/api/responders/{responder_id}/status")

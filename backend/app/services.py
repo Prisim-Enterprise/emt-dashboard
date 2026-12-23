@@ -2408,3 +2408,53 @@ def check_crew_may_go_available(rider: dict) -> None:
         raise Conflict("CHECKLIST_INCOMPLETE", "Do the vehicle check first")
     if check["readiness"] == crew_rules.NOT_READY:
         raise Conflict("VEHICLE_NOT_READY", "The vehicle check did not pass: " + ", ".join(check["problems"]))
+
+
+# ---------------------------------------------------------------- ambulance tracking
+#
+# Decided 23 Dec 2026: from accepting a case until the hospital takes the patient over, an ambulance must stay visible on
+# the dashboard, because every vehicle is tracked through its position. Its app reports at once when the crew turn
+# location off (POST /responders/{id}/location-status), and the escalation pass notices an ambulance that went quiet.
+TRACKED_STATUSES = (S.AMBULANCE_EN_ROUTE.value, S.PATIENT_PICKED_UP.value, S.AT_HOSPITAL.value)
+LOCATION_SILENCE_SEC = 120
+
+
+def is_tracked(case: dict) -> bool:
+    """Must this case's ambulance be visible right now?"""
+    return bool(case.get("ambulance_id")) and case["status"] in TRACKED_STATUSES
+
+
+def tracked_case_of(responder_id: int) -> dict | None:
+    """The case this ambulance must be visible for right now, or None."""
+    r = get_responder(responder_id)
+    if r["type"] != "AMBULANCE" or not r["current_case_id"]:
+        return None
+    case = get_case(r["current_case_id"], include_events=False)
+    return case if case["ambulance_id"] == responder_id and is_tracked(case) else None
+
+
+def tracked_since(case_id: int) -> str | None:
+    """When the ambulance accepted the case (the last time, if it was reassigned): silence is counted from then at most."""
+    row = _one("SELECT MAX(at) AS at FROM case_events WHERE case_id = ? AND to_status = ?", (case_id, S.AMBULANCE_EN_ROUTE.value))
+    return row["at"] if row else None
+
+
+def crew_on(responder_id: int) -> str:
+    """Who is on duty in this ambulance, for an alert: "Ravi Kumar (driver), Asha (paramedic)", or "" when unknown."""
+    rows = _all(
+        "SELECT d.name, d.crew_role FROM crew_shifts s JOIN riders d ON d.id = s.rider_id "
+        "WHERE s.responder_id = ? AND s.ended_at IS NULL ORDER BY d.crew_role, d.name",
+        (responder_id,),
+    )
+    return ", ".join(f"{r['name']} ({r['crew_role'].lower()})" for r in rows)
+
+
+def alerts_of(alert_type: str, case_id: int) -> list[dict]:
+    """Every alert of this type on this case, open or resolved, oldest first."""
+    return [_alert(r) for r in _all(_ALERT_SELECT + " WHERE al.alert_type = ? AND al.case_id = ? ORDER BY al.id", (alert_type, case_id))]
+
+
+def note_location(case: dict, actor: str, note: str) -> None:
+    """Puts a line about the ambulance's location in the case's history."""
+    with _tx():
+        _event(case["id"], case["status"], case["status"], actor, note, now_iso(), "LOCATION")

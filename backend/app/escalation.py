@@ -43,6 +43,8 @@ SEVERITY = {
     "SLA_ON_SCENE_BREACH": "WARNING",
     "DOCTOR_DECISION_NEEDED": "CRITICAL",
     "DOCTOR_NO_RESPONSE": "CRITICAL",
+    "AMBULANCE_LOCATION_OFF": "CRITICAL",
+    "AMBULANCE_NOT_TRACKED": "CRITICAL",
 }
 # The accept timer has been won once the responder is moving: these statuses end an ACCEPT_TIMEOUT alert.
 _ACCEPTED = {
@@ -162,6 +164,53 @@ def _alert(alert_type: str, case: dict, stage: int, message: str, now: datetime,
         changes.alerts.append(("created", created))
 
 
+def location_report(responder_id: int, state: str, who: str, actor: str, at: str) -> dict | None:
+    """The ambulance's app says its location is off on the phone (OFF), has no fix (NO_FIX) or works again (OK). While the
+    ambulance must be tracked, OFF raises AMBULANCE_LOCATION_OFF at once, naming who turned it off; OFF and OK also go in
+    the case's history. Returns the new alert, if any (None when this alert type is switched off)."""
+    case = svc.tracked_case_of(responder_id)
+    if case is None or state == "NO_FIX":  # a lost signal is caught by the silence check (AMBULANCE_NOT_TRACKED)
+        return None
+    if state == "OK":
+        if any(not a["resolved_at"] for a in svc.alerts_of("AMBULANCE_LOCATION_OFF", case["id"])):
+            svc.note_location(case, actor, f"{case['ambulance_code']}: location is on again ({who})")
+        return None
+    earlier = svc.alerts_of("AMBULANCE_LOCATION_OFF", case["id"])
+    if any(not a["resolved_at"] and not a["acknowledged_at"] for a in earlier):
+        return None  # already told, and nobody has read it yet
+    svc.note_location(case, actor, f"{case['ambulance_code']}: location turned off ({who})")
+    setting = svc.alert_setting("AMBULANCE_LOCATION_OFF")
+    if not setting or not setting["enabled"] or not setting["roles"]:
+        return None
+    message = (f"{who} turned off location on {case['ambulance_code']} during {case['code']}: "
+               "the ambulance cannot be tracked until it is on again")
+    return svc.create_alert("AMBULANCE_LOCATION_OFF", case["id"], len(earlier), SEVERITY["AMBULANCE_LOCATION_OFF"], message,
+                            setting["roles"], at)
+
+
+def _silent_for(c: dict, now: datetime) -> float | None:
+    """Seconds since this case's ambulance was last heard of, or None when it is not being tracked right now."""
+    if not svc.is_tracked(c):
+        return None
+    heard = [parse_iso(t) for t in (svc.get_responder(c["ambulance_id"]).get("last_seen"), svc.tracked_since(c["id"])) if t]
+    return (now - max(heard)).total_seconds() if heard else None
+
+
+def _tracking_alert(now: datetime, c: dict, changes: Changes) -> None:
+    """No position from the ambulance for LOCATION_SILENCE_SEC while it must be tracked: phone off, app closed, location
+    off, or no signal. Raised again after it was resolved, if the ambulance goes quiet again."""
+    silent = _silent_for(c, now)
+    if silent is None or silent < svc.LOCATION_SILENCE_SEC:
+        return
+    earlier = svc.alerts_of("AMBULANCE_NOT_TRACKED", c["id"])
+    if any(not a["resolved_at"] for a in earlier):
+        return
+    crew = svc.crew_on(c["ambulance_id"])
+    _alert("AMBULANCE_NOT_TRACKED", c, len(earlier),
+           f"No position from {c['ambulance_code']} for {int(silent // 60)} min during {c['code']}{f' (crew: {crew})' if crew else ''}: "
+           "it cannot be tracked. Call the crew", now, changes)
+
+
 # The reason a rider may give only while the dashboard has them on another case. A bike that is offered a case is
 # free, so the alert says when the dashboard knows of no such case.
 BUSY_REASON = "Handling another incident"
@@ -219,6 +268,7 @@ def _raise_alerts(now: datetime, cases: dict[int, dict], available: dict, change
             _alert("POSSIBLE_DUPLICATE", c, 0,
                    f"{c['code']} may be the same incident as {best['other_code']} ({best['distance_m']:g} m, {best['minutes_apart']:g} min apart){more}", now, changes)
         _hospital_alerts(now, c, changes)
+        _tracking_alert(now, c, changes)
         sla = c["sla"]
         if sla["assign_breached"] and sla["assigned_at"] is None:
             _alert("SLA_ASSIGN_BREACH", c, 0, f"{c['code']} has waited {sla['assign_min']:g} min for a responder (target {sla['assign_target_min']:g})", now, changes)
@@ -256,7 +306,7 @@ def _hospital_alerts(now: datetime, c: dict, changes: Changes) -> None:
                    f"{pre['hospital_name']} has not answered the pre-alert for {c['code']} after {limit:g} min", now, changes)
 
 
-def _still_true(alert: dict, case: dict | None, available: dict) -> bool:
+def _still_true(alert: dict, case: dict | None, available: dict, now: datetime | None = None) -> bool:
     """Is the condition behind an open alert still true? A closed or missing case clears everything."""
     if alert["alert_type"] == "RESPONDER_SOS":  # a person in danger: open until resolved, whatever the case does
         return svc.sos_is_open(alert["stage"])
@@ -265,6 +315,11 @@ def _still_true(alert: dict, case: dict | None, available: dict) -> bool:
     kind, status = alert["alert_type"], Status(case["status"])
     if kind == "BIKE_DECLINED":  # something to read, not a state of the case: open until a dispatcher has seen it
         return not alert["acknowledged_at"]
+    if kind == "AMBULANCE_LOCATION_OFF":  # who turned it off: open until a dispatcher has seen it, or the patient is handed over
+        return svc.is_tracked(case) and not alert["acknowledged_at"]
+    if kind == "AMBULANCE_NOT_TRACKED":  # over once positions come in again, or the patient is handed over
+        silent = _silent_for(case, now or clock())
+        return silent is not None and silent >= svc.LOCATION_SILENCE_SEC
     if kind == "NEW_CRITICAL_SOS":
         return case["priority"] == "CRITICAL" and status in (S.NEW, S.TRIAGED)
     if kind == "DOCTOR_DECISION_NEEDED":
@@ -297,7 +352,7 @@ def _resolve_alerts(now: datetime, alerts: list[dict], cases: dict[int, dict], a
         case = cases.get(a["case_id"]) if a["case_id"] else None
         if a["case_id"] and case is None:  # not active any more (closed, cancelled)
             case = None
-        if not _still_true(a, case, available):
+        if not _still_true(a, case, available, now):
             changes.alerts.append(("resolved", svc.resolve_alert(a["id"], _iso(now))))
 
 
