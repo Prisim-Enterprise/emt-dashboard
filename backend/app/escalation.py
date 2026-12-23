@@ -85,8 +85,14 @@ def _pass(now: datetime, guard) -> Changes:
 
 
 def _phases(now: datetime, guard, changes: Changes) -> None:
-    _expire_unaccepted(now, changes, guard)
-    svc.record_coverage()  # for the coverage-gap report
+    # No open case and no open alert: nothing can time out, be raised, resolved or escalated, so nothing more is read.
+    # Hosted, the pass runs every 5 seconds around the clock, and what it reads from the database is paid for.
+    watching = svc.anything_to_watch()
+    if watching:
+        _expire_unaccepted(now, changes, guard)
+    svc.record_coverage()  # for the coverage-gap report; it follows the vehicles, so it runs with no case open too
+    if not watching:
+        return
     # Read before the cases: an alert another instance raises in between must not be judged against an older case list.
     open_before = svc.open_alerts()
     cases = {c["id"]: c for c in svc.list_cases("active", limit=1000)}

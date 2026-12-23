@@ -773,10 +773,10 @@ def give_booking_feedback(install_id: int, booking_id: str, rating: int, comment
     return _booking_out(_booking(install_id, booking_id))
 
 
-def _feedback_due() -> list[dict]:
+def _feedback_due(columns: str = "b.*") -> list[dict]:
     now = _now()
     due = _all(
-        "SELECT b.* FROM bookings b JOIN users u ON u.id = b.install_id WHERE b.status = 'confirmed' AND u.active = 1 "
+        f"SELECT {columns} FROM bookings b JOIN users u ON u.id = b.install_id WHERE b.status = 'confirmed' AND u.active = 1 "
         "AND b.feedback_asked_at IS NULL AND b.feedback_rating IS NULL AND b.slot_end < ? AND b.slot_end > ?",
         (_iso(now), _iso(now - timedelta(hours=config.FEEDBACK_ASK_WITHIN_HOURS))),
     )
@@ -786,7 +786,8 @@ def _feedback_due() -> list[dict]:
 def ask_for_feedback() -> int:
     """One "How was our service?" inbox entry per visit that has just ended and is not rated yet. Returns how many.
     Funeral services are never prompted; the customer can still rate one on the booking's page."""
-    if not _feedback_due():  # the usual case: nothing to ask, so don't take the write lock
+    # The usual case: nothing to ask, so don't take the write lock. Asked every few seconds: only the column it needs.
+    if not _feedback_due("b.option"):
         return 0
     with _tx():
         due = _feedback_due()
