@@ -621,8 +621,8 @@ def audit_feed(date_from: str | None, date_to: str | None, actor: str | None, ki
     if kind in (None, "LOGIN", "LOGIN_FAILED") and case_id is None:
         a_sql, a_args = actor_sql("username")
         flt = {"LOGIN": " AND success = 1", "LOGIN_FAILED": " AND success = 0"}.get(kind or "", "")
-        # The throttle-reset marker (dev reset) is bookkeeping for the registration limit, not a sign-in: it stays in the table only.
-        where = f"at >= ? AND at < ?{a_sql}{flt} AND reason <> 'REGISTRATION_THROTTLE_RESET'"
+        # Bookkeeping rows for the sign-in limits (reset markers, a code asked for) are not sign-ins: they stay in the table only.
+        where = f"at >= ? AND at < ?{a_sql}{flt} AND reason NOT IN ('REGISTRATION_THROTTLE_RESET', 'THROTTLE_RESET', 'CODE_ASKED')"
         run(f"SELECT COUNT(*) AS n FROM auth_events WHERE {where}",
             f"SELECT id, at, username, success, reason, ip FROM auth_events WHERE {where} ORDER BY at DESC, id DESC", [start, end, *a_args], _auth_item)
     for what, col in (("ALERT_ESCALATED", "escalated_at"), ("ALERT_ACKNOWLEDGED", "acknowledged_at")):

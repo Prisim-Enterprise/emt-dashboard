@@ -906,7 +906,7 @@ def reset_user_password(user_id: int, password_hash: str, actor: str) -> dict:
     with _tx():
         row = _user(user_id)
         before = public_user(row)
-        set_password(user_id, password_hash, must_change=row["role"] != Role.RESPONDER.value)
+        set_password(user_id, password_hash, must_change=row["role"] != Role.RESPONDER.value, end_sessions=True)
         after = public_user(_user(user_id))
         audit(actor, "user", user_id, "reset_password", before, after)
     return after

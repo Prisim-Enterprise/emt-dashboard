@@ -544,6 +544,13 @@ async def refresh(user: User = Depends(current_user)):
     return auth.refresh_token(user)
 
 
+@app.post("/api/auth/logout")
+async def logout(request: Request, user: User = Depends(current_user_any), token: str | None = Depends(auth.bearer_token)):
+    """Sign out: the token this was sent with stops working at once (the app forgets it too). Allowed with a temporary
+    password still to change."""
+    return auth.sign_out(token, user, auth.client_ip(request))
+
+
 @app.get("/api/me")
 async def me(user: User = Depends(current_user_any)):
     return user.public()  # works even while a temporary password is still to be changed
@@ -903,7 +910,10 @@ async def chat_unread(user: User = Depends(require("chat.view"))):
 @app.get("/api/cases/{case_id}/chat")
 async def chat_thread(case_id: int, user: User = Depends(require("chat.view", "chat.scoped"))):
     case = _chat_case(user, case_id)
-    return {"messages": svc.chat_messages(case_id), "last_read_id": svc.chat_last_read(case_id, user.actor),
+    messages = svc.chat_messages(case_id)
+    if not auth.clinical_view(user, case):  # the Auditor: who wrote and when, not what (the thread is about the patient)
+        messages = [privacy.redact_chat_message(m) for m in messages]
+    return {"messages": messages, "last_read_id": svc.chat_last_read(case_id, user.actor),
             "can_post": auth.chat_access(user, case) == "rw" and (user.can("chat.post") or user.can("chat.scoped"))}
 
 

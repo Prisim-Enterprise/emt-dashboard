@@ -15,7 +15,7 @@ from fastapi import WebSocket
 
 from . import config
 from .permissions import DEVICE_ROLES, Role, has_permission
-from .privacy import redact_case
+from .privacy import redact_case, redact_chat_message
 
 log = logging.getLogger("emt.realtime")
 
@@ -182,9 +182,9 @@ class Hub:
                     continue
                 if roles is not None and role not in roles:
                     continue
-                if message.get("type") == "case" and "case" in message and not can("clinical.view"):
+                if not can("clinical.view") and (masked_message := _masked(message)) is not None:
                     if masked is None:
-                        masked = json.dumps({**message, "case": redact_case(message["case"])}, default=str)
+                        masked = json.dumps(masked_message, default=str)
                     payload = masked
             try:
                 await ws.send_text(payload)
@@ -195,6 +195,15 @@ class Hub:
 
 
 hub = Hub()
+
+
+def _masked(message: dict) -> dict | None:
+    """`message` as a staff role without clinical view receives it, or None when nothing in it is hidden."""
+    if message.get("type") == "case" and "case" in message:
+        return {**message, "case": redact_case(message["case"])}
+    if message.get("type") == "chat" and isinstance(message.get("message"), dict):
+        return {**message, "message": redact_chat_message(message["message"])}
+    return None
 
 
 # ---------------------------------------------------------------- hosted: Supabase Realtime Broadcast on private channels
@@ -245,9 +254,9 @@ def plan(message: dict, roles: list[str] | None = None, on_case: set[int] | None
         if roles is not None and role.value not in roles:
             continue
         payload = message
-        if kind == "case" and "case" in message and not has_permission(role, "clinical.view"):
+        if not has_permission(role, "clinical.view") and (masked_message := _masked(message)) is not None:
             if masked is None:
-                masked = {**message, "case": redact_case(message["case"])}
+                masked = masked_message
             payload = masked
         out.append((staff_topic(role.value), payload))
     if kind == "case":

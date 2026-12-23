@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { ALARM_TYPES, ALERT_LABEL, isMuted, playAlarm } from "./alerts";
-import { can, logout } from "./auth";
+import { can, signOut } from "./auth";
 import { AdminView, adminPages } from "./components/admin/AdminView";
 import { AlertBell, AlertToasts, type AlertToast } from "./components/AlertBell";
 import { AttendanceView } from "./components/AttendanceView";
@@ -96,7 +96,7 @@ export default function App({ user }: { user: Me }) {
       <TopBar
         user={user} tabs={tabs} connected={live.connected} liveError={live.liveError}
         extra={can(user, "alerts.view") && <AlertBell alerts={[...live.alerts.values()]} now={now} canAck={can(user, "alerts.ack")} onAck={acknowledge} onOpenCase={openCase} />}
-        onChangePassword={() => setChangingPassword(true)} onLogout={() => logout()}
+        onChangePassword={() => setChangingPassword(true)} onLogout={() => signOut()}
       />
       {live.liveError && (
         <div className="banner warn" role="status">{live.liveError} The page shows what was loaded; reload it to refresh.</div>

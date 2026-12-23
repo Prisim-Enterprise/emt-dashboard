@@ -6,7 +6,6 @@ No SQL here (that is services.py) and no crypto primitives (that is security.py)
 import asyncio
 import os
 import secrets
-import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from functools import cache
@@ -18,7 +17,7 @@ from . import config, firebase_auth, sms
 from . import services as svc
 from .db import now_iso
 from .permissions import Role, has_permission, permissions_of
-from .security import code_hash, hash_password, make_token, read_claims, read_token, token_problem, verify_password
+from .security import code_hash, hash_password, make_token, phone_key, read_claims, read_token, token_problem, verify_password
 from .state_machine import Status
 
 S = Status
@@ -92,20 +91,31 @@ def _unauthorized(detail: str = "Not authenticated") -> HTTPException:
     return HTTPException(401, detail, headers={"WWW-Authenticate": "Bearer"})
 
 
+def issue_token(user_id: int, hours: float | None = None, rider_id: int | None = None) -> tuple[str, datetime]:
+    """A new token for this account, at its current token version."""
+    return make_token(user_id, hours, rider_id, svc.token_version(user_id))
+
+
 def user_from_token(token: str | None) -> tuple[User, datetime] | None:
     """The active user a valid token belongs to, plus the token's expiry. None otherwise."""
     parsed = read_claims(token) if token else None
     if not parsed:
         return None
-    row = svc.get_user(parsed[0])
+    row = svc.get_user_for_token(parsed.user_id, parsed.jti)
     if not row or not row["active"]:  # role and active flag are read fresh on every request
         return None
+    if row["token_revoked"]:  # signed out
+        return None
+    # A password reset by an admin ends the sessions signed in with the old password. A rider's phone-code sign-in does
+    # not use the vehicle's password, so a vehicle's reset does not take a rider off a mission.
+    if parsed.rider_id is None and parsed.version != row["token_version"]:
+        return None
     rider = None
-    if parsed[2] is not None:
-        rider = svc.get_rider(parsed[2])
+    if parsed.rider_id is not None:
+        rider = svc.get_rider(parsed.rider_id)
         if not rider or not rider["active"] or rider["responder_id"] != row["responder_id"]:  # left, or rides another bike now
             return None
-    return _to_user(row, rider), parsed[1]
+    return _to_user(row, rider), parsed.expires
 
 
 EXPIRED = "Your sign-in has expired"
@@ -319,7 +329,7 @@ async def login(username: str, password: str, ip: str | None) -> dict:
 
     svc.register_login_success(user["id"])
     svc.record_auth_event(username, user["id"], True, "OK", ip)
-    token, expires = make_token(user["id"])
+    token, expires = issue_token(user["id"])
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -332,33 +342,57 @@ async def login(username: str, password: str, ip: str | None) -> dict:
 # ---------------------------------------------------------------- riders: phone number and one-time code
 
 WRONG_CODE = "Wrong or expired code"
-_code_requests: dict[str, list[float]] = {}  # phone or address -> monotonic times of the codes asked for in the last hour
+CODE_ASKED = "CODE_ASKED"  # the auth-log reason that counts a code asked for, per number (as phone_key) and per address
 _sending: set[asyncio.Task] = set()
 
 
 def reset_code_throttle() -> None:
-    _code_requests.clear()
+    svc.reset_sign_in_throttles("code-throttle")
+
+
+def code_asker(phone: str) -> str:
+    """The sign-in log's name for whoever asks for a code for this number (the number itself is not stored)."""
+    return f"code:{phone_key(phone)}"
+
+
+def _seconds_since(at: str, now: datetime) -> float:
+    return (now - datetime.fromisoformat(at.replace("Z", "+00:00"))).total_seconds()
+
+
+def _too_many(seconds: float, text: str) -> HTTPException:
+    secs = int(seconds) + 1
+    wait = f"{secs} seconds" if secs < 90 else f"{-(-secs // 60)} minutes"
+    return HTTPException(429, f"{text} Try again in {wait}.", headers={"Retry-After": str(secs)})
 
 
 def _throttle_codes(phone: str, ip: str | None) -> None:
-    """Counts unknown numbers the same way, so a refusal says nothing about who is registered."""
-    now = time.monotonic()
-    for key in [k for k, times in _code_requests.items() if now - times[-1] >= 3600]:
-        del _code_requests[key]
-    by_ip = f"ip:{ip}"
+    """Counts unknown numbers the same way, so a refusal says nothing about who is registered. Counted in the shared
+    sign-in log, so every instance of the API (a hosted server runs several) keeps one limit."""
+    now = datetime.now(timezone.utc)
+    since = (now - timedelta(hours=1)).isoformat(timespec="milliseconds")
+    asker = code_asker(phone)
+    by_phone = svc.recent_auth_events(since, (CODE_ASKED,), username=asker)
+    by_ip = svc.recent_auth_events(since, (CODE_ASKED,), ip=ip)
     wait = 0.0
-    for key, limit in ((phone, config.OTP_PER_PHONE_PER_HOUR), (by_ip, config.OTP_PER_IP_PER_HOUR)):
-        recent = [t for t in _code_requests.get(key, []) if now - t < 3600]
+    for recent, limit in ((by_phone, config.OTP_PER_PHONE_PER_HOUR), (by_ip, config.OTP_PER_IP_PER_HOUR)):
         if len(recent) >= limit:
-            wait = max(wait, 3600 - (now - recent[-limit]))
-        if key == phone and recent:
-            wait = max(wait, config.OTP_RESEND_SEC - (now - recent[-1]))
+            wait = max(wait, 3600 - _seconds_since(recent[-limit], now))
+    if by_phone:
+        wait = max(wait, config.OTP_RESEND_SEC - _seconds_since(by_phone[-1], now))
     if wait > 0:
-        secs = int(wait) + 1
-        text = f"{secs} seconds" if secs < 90 else f"{-(-secs // 60)} minutes"
-        raise HTTPException(429, f"Too many codes asked for. Try again in {text}.", headers={"Retry-After": str(secs)})
-    for key in (phone, by_ip):
-        _code_requests.setdefault(key, []).append(now)
+        raise _too_many(wait, "Too many codes asked for.")
+    svc.record_auth_event(asker, None, True, CODE_ASKED, ip)
+
+
+def _throttle_wrong_codes(ip: str | None) -> None:
+    """Too many wrong codes from one address, across all numbers: refuse before the code is checked."""
+    now = datetime.now(timezone.utc)
+    since = (now - timedelta(hours=1)).isoformat(timespec="milliseconds")
+    recent = svc.recent_auth_events(since, ("BAD_CODE",), ip=ip)
+    limit = config.OTP_BAD_CODES_PER_IP_PER_HOUR
+    if len(recent) >= limit:
+        svc.record_auth_event("rider", None, False, "CODE_THROTTLED", ip)
+        raise _too_many(3600 - _seconds_since(recent[-limit], now), "Too many wrong codes from this network.")
 
 
 async def request_code(phone: str, ip: str | None) -> dict:
@@ -395,13 +429,14 @@ async def _send_code(rider: dict, code: str, ip: str | None) -> None:
 
 async def login_with_code(phone: str, code: str, ip: str | None) -> dict:
     """Signs the rider in as their bike. Same answer shape as login()."""
+    _throttle_wrong_codes(ip)
     rider = svc.find_rider(svc.normalize_phone(phone))
     name = f"rider:{rider['id']}" if rider else "rider"
     if not rider or not rider["active"] or rider["user_id"] is None or not svc.use_rider_code(rider["id"], code_hash(rider["id"], code)):
         svc.record_auth_event(name, rider["user_id"] if rider else None, False, "BAD_CODE", ip)
         raise _unauthorized(WRONG_CODE)
     svc.record_auth_event(name, rider["user_id"], True, "CODE_OK", ip)
-    token, expires = make_token(rider["user_id"], rider_id=rider["id"])
+    token, expires = issue_token(rider["user_id"], rider_id=rider["id"])
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -415,29 +450,29 @@ async def login_with_code(phone: str, code: str, ip: str | None) -> dict:
 
 FIREBASE_REFUSED = "Sign-in could not be confirmed. Ask for a new code."
 NOT_A_RIDER = "This phone number is not registered with EMT. Ask your supervisor to add you."
-_firebase_failures: dict[str, list[float]] = {}  # ip -> monotonic times of recent refused Firebase sign-ins
+# Refused Firebase sign-ins, counted per address in the shared sign-in log (FIREBASE_THROTTLED itself is not counted).
+_FIREBASE_FAILURES = ("FIREBASE_BAD_TOKEN", "FIREBASE_BAD_PHONE", "FIREBASE_REFUSED", "FIREBASE_UNKNOWN_PHONE")
 
 
 def reset_firebase_throttle() -> None:
-    _firebase_failures.clear()
+    svc.reset_sign_in_throttles("firebase-throttle")
 
 
 async def login_with_firebase(id_token: str, ip: str | None) -> dict:
     """Signs a rider or crew member in as their vehicle, from the ID token Firebase gave their phone after it
     checked the SMS code. Same answer shape as login(). Firebase proves the phone number; the riders table decides
     who may sign in. Only the number and the outcome are logged, never the token."""
-    now, where = time.monotonic(), ip or "?"
-    for key in [k for k, times in _firebase_failures.items() if now - times[-1] >= config.FIREBASE_WINDOW_MIN * 60]:
-        del _firebase_failures[key]
-    recent = [t for t in _firebase_failures.get(where, []) if now - t < config.FIREBASE_WINDOW_MIN * 60]
-    if len(recent) >= config.FIREBASE_FAILS_PER_IP:
+    now = datetime.now(timezone.utc)
+    window = config.FIREBASE_WINDOW_MIN * 60
+    recent = svc.recent_auth_events((now - timedelta(seconds=window)).isoformat(timespec="milliseconds"), _FIREBASE_FAILURES, ip=ip)
+    limit = config.FIREBASE_FAILS_PER_IP
+    if len(recent) >= limit:
         svc.record_auth_event("rider", None, False, "FIREBASE_THROTTLED", ip)
-        wait = max(1, int(config.FIREBASE_WINDOW_MIN * 60 - (now - recent[0])))
+        wait = max(1, int(window - _seconds_since(recent[-limit], now)) + 1)
         raise HTTPException(429, "Too many failed sign-ins. Try again later.", headers={"Retry-After": str(wait)})
 
     def refuse(error: HTTPException, name: str, user_id: int | None, reason: str) -> HTTPException:
-        _firebase_failures[where] = recent + [now]
-        svc.record_auth_event(name, user_id, False, reason, ip)
+        svc.record_auth_event(name, user_id, False, reason, ip)  # counted from the log, above
         return error
 
     try:
@@ -456,7 +491,7 @@ async def login_with_firebase(id_token: str, ip: str | None) -> dict:
         name, reason = (f"rider:{rider['id']}", "FIREBASE_REFUSED") if rider else ("rider", "FIREBASE_UNKNOWN_PHONE")
         raise refuse(HTTPException(403, NOT_A_RIDER), name, rider["user_id"] if rider else None, reason)
     svc.record_auth_event(f"rider:{rider['id']}", rider["user_id"], True, "FIREBASE_OK", ip)
-    token, expires = make_token(rider["user_id"], rider_id=rider["id"])
+    token, expires = issue_token(rider["user_id"], rider_id=rider["id"])
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -502,7 +537,7 @@ async def register_install(registration_key: str, ip: str | None) -> dict:
         raise HTTPException(403, "Registration is not open" if not stored else "Invalid registration key")
     row = svc.create_install(now_iso())
     svc.record_auth_event(row["username"], row["id"], True, "APP_REGISTERED", ip)
-    token, expires = make_token(row["id"], config.INSTALL_TOKEN_TTL_HOURS)
+    token, expires = issue_token(row["id"], config.INSTALL_TOKEN_TTL_HOURS)
     return {
         "install_id": row["id"], "access_token": token, "token_type": "bearer",
         "expires_at": expires.astimezone(timezone.utc).isoformat(timespec="milliseconds"),
@@ -512,8 +547,25 @@ async def register_install(registration_key: str, ip: str | None) -> dict:
 def refresh_token(user: User) -> dict:
     """A fresh token for a caller whose current one is still valid (an install keeps its long lifetime)."""
     hours = config.INSTALL_TOKEN_TTL_HOURS if user.role == Role.USER_APP else None
-    token, expires = make_token(user.id, hours, user.rider_id)
+    token, expires = issue_token(user.id, hours, user.rider_id)
     return {"access_token": token, "token_type": "bearer", "expires_at": expires.astimezone(timezone.utc).isoformat(timespec="milliseconds")}
+
+
+def bearer_token(creds: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> str | None:
+    """The token the request was sent with (FastAPI reads the header once for this and current_user)."""
+    return creds.credentials if creds else None
+
+
+def sign_out(token: str | None, user: User, ip: str | None) -> dict:
+    """End the token this request was sent with, on every instance at once. Other sessions of the account stay signed
+    in (a crew shares its vehicle's account). A token from before tokens were named cannot be ended one by one: it
+    runs out at its expiry, and the app forgets it either way."""
+    claims = read_claims(token) if token else None
+    revoked = bool(claims and claims.jti)
+    if revoked:
+        svc.revoke_token(claims.jti, claims.expires.isoformat(timespec="milliseconds"))
+    svc.record_auth_event(user.username, user.id, True, "SIGNED_OUT", ip)
+    return {"ok": True, "revoked": revoked}
 
 
 PASSWORD_TOO_SHORT = f"The new password must be at least {config.MIN_PASSWORD_LEN} characters"

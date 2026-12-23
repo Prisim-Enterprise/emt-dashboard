@@ -52,12 +52,13 @@ def test_staff_roles_read_and_post_and_the_sender_comes_from_the_login():
     assert r.json()["sender_name"] != "Someone Else" and r.json()["sender_role"] == "DISPATCH"
 
 
-def test_the_auditor_reads_but_cannot_post_or_log_calls():
+def test_the_auditor_sees_who_wrote_when_but_not_what_and_cannot_post_or_log_calls():
     c = fresh_client()
     cid, _, _ = scene(c)
-    say(c, cid, "asha", "visible to the auditor")
-    got = thread(c, cid, "auditor")
-    assert [m["text"] for m in got["messages"]] == ["visible to the auditor"] and got["can_post"] is False
+    say(c, cid, "asha", "patient is diabetic")
+    got = thread(c, cid, "auditor")  # no clinical view: the thread is about the patient
+    assert [(m["sender_role"], m["text"]) for m in got["messages"]] == [("DISPATCH", "(hidden)")] and got["can_post"] is False
+    assert thread(c, cid, "dr.rao")["messages"][0]["text"] == "patient is diabetic"
     assert say(c, cid, "auditor").status_code == 403
     assert c.post(f"/api/cases/{cid}/chat/call", json={"who": "X", "outcome": "BUSY"}, headers=H(c, "auditor")).status_code == 403
     assert len(thread(c, cid)["messages"]) == 1
@@ -204,9 +205,11 @@ def test_chat_is_delivered_live_to_the_thread_and_nobody_else():
                 m = ws.receive_json()
                 if m["type"] == "chat":
                     return m
-        for ws in (doc, mine, aud):
+        for ws in (doc, mine):
             m = first_chat(ws)
             assert m["case_id"] == cid and m["message"]["text"] == f"{SECRET}-live" and m["message"]["sender_role"] == "DISPATCH"
+        m = first_chat(aud)  # the auditor hears that a message came, not what it says
+        assert m["case_id"] == cid and m["message"]["text"] == "(hidden)" and m["message"]["sender_role"] == "DISPATCH"
 
 
 def test_the_hub_sends_chat_only_to_allowed_sockets():

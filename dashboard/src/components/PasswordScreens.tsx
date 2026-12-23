@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { http } from "../api";
-import { logout, updateUser } from "../auth";
+import { signOut, updateUser } from "../auth";
 import type { Me } from "../types";
 import { Modal } from "./admin/ui";
 import { BrandMark } from "./icons";
@@ -68,7 +68,7 @@ export function ForcedPasswordChange({ user }: { user: Me }) {
         <h2>Choose a new password</h2>
         <div className="login-msg info" role="status">Your password was set or reset by an administrator. You must choose your own before you can continue.</div>
         <ChangePasswordForm forced onDone={() => undefined} />
-        <button className="link" onClick={() => logout()}>Sign out instead</button>
+        <button className="link" onClick={() => signOut()}>Sign out instead</button>
       </div>
     </div>
   );

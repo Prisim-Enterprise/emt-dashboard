@@ -21,10 +21,9 @@ from . import customer as cus
 from . import services as svc
 from . import files
 from . import supabase_auth as supa
-from .auth import User, require
+from .auth import User, issue_token, require
 from .permissions import Role
 from .realtime import hub
-from .security import make_token
 from .services import BadRequest
 
 router = APIRouter()
@@ -423,7 +422,7 @@ async def supabase_sign_in(body: SupabaseIn, request: Request, user: User = Depe
         raise HTTPException(403, "Phone sign-in was not accepted. Please sign in again.")
     account = cus.sign_in(user.id, claims["sub"], claims.get("phone") or None)
     svc.record_auth_event(f"install-{account}", account, True, "SUPABASE_SIGN_IN", ip)
-    token, expires = make_token(account, config.INSTALL_TOKEN_TTL_HOURS)
+    token, expires = issue_token(account, config.INSTALL_TOKEN_TTL_HOURS)
     return {
         "install_id": account, "access_token": token, "token_type": "bearer",
         "expires_at": expires.astimezone(timezone.utc).isoformat(timespec="milliseconds"),

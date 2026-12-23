@@ -39,6 +39,12 @@ def test_dev_has_no_production_checks(monkeypatch):
     config.validate_production()  # EMT_ENV=dev in tests: nothing is checked
 
 
+def test_a_hosted_server_refuses_dev_mode(monkeypatch):
+    monkeypatch.setenv("VERCEL", "1")  # dev mode would skip every check above and send sign-in codes in replies
+    with pytest.raises(RuntimeError, match="EMT_ENV=dev"):
+        config.validate_production()
+
+
 def test_the_api_sends_security_headers_and_only_the_dashboard_origin_is_allowed():
     c = TestClient(app)
     r = c.get("/api/health")

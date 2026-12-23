@@ -156,6 +156,16 @@ An admin can **block** an install. From then on every call from it, including `r
 
 ### 1.3 Endpoints the customer app may call
 
+#### `POST /api/auth/logout`
+
+Sign out on the server: the token this is sent with stops working at once (`401` on its next use), on every server instance. The app then forgets the token as before (customer app: registers again as a fresh install). Answers `{"ok": true, "revoked": true}`; `revoked` is `false` for a token issued before tokens could be ended one by one, which simply runs out at its expiry.
+
+**Request**
+```http
+POST /api/auth/logout
+Authorization: Bearer <token>
+```
+
 #### `POST /api/cases`
 
 Raise an SOS. `source` must be `APP` and `priority` must be left out (the rules or the dispatcher set it). Only `lat` and `lng` are required. `emergency_type` is optional (see section 0: it sets the case's starting priority). `patient` may carry the patient details (same fields as the patient endpoint). `injured_regions` is optional: the body areas the caller picked as hurt, at most 12, from `HEAD`, `FACE`, `NECK`, `CHEST_R`, `CHEST_L`, `ABDOMEN_UPPER`, `ABDOMEN_LOWER`, `PELVIS`, `UPPER_BACK`, `LOWER_BACK` and, each with `_R` or `_L` for the patient's own right or left, `SHOULDER`, `UPPER_ARM`, `FOREARM`, `HAND`, `THIGH`, `KNEE`, `LOWER_LEG`, `FOOT` (for example `LOWER_LEG_L`). The control room sees them on the patient's body figure as reported by the caller; an unknown name is `422`. They are ignored when the SOS joins an open one. The response contains only what the customer screen needs. If the install already has an open SOS the response is `200` with `attached: true` instead of `201`: see 1.2 step 5. Sending more than the allowed number of SOS in an hour never refuses an SOS; the dashboard flags it for a dispatcher and the response looks the same.
@@ -911,6 +921,10 @@ Content-Type: application/json
 
 Swap a still-valid token for a fresh one, for example every few hours or at the start of each shift. After it expires, sign in again with the password.
 
+
+#### `POST /api/auth/logout`
+
+Sign out: this token stops working at once. Other phones signed in to the same vehicle stay signed in. An admin's password reset of the vehicle login ends the sessions signed in with the old password; a rider's phone-code sign-in is not ended by it.
 
 ### 2.2 Order of calls through a case
 
@@ -2760,6 +2774,7 @@ same locations as section 0. The endpoints it may call are exactly the rider app
 | `POST /api/auth/otp/request`, `POST /api/auth/otp/verify` | Sign-in by phone code: a DRIVER or PARAMEDIC an admin put on this ambulance (section 3.4) |
 | `POST /api/auth/firebase` | The same sign-in when Firebase sends the SMS and checks the code (section 2.1) |
 | `POST /api/auth/refresh` | Refresh the token |
+| `POST /api/auth/logout` | Sign out: this token stops working at once (section 2.1) |
 | `POST /api/me/push-token`, `POST /api/me/push-token/remove` | Push messages about offers on this phone |
 | `GET /api/me` | Who this token is; `responder_id` is the ambulance |
 | `GET /api/realtime/token` | Token and channels for the hosted live feed (section 2.5) |
@@ -3712,7 +3727,7 @@ apps above never call them.
 
 | Endpoint | Used for |
 |---|---|
-| `POST /api/auth/login`, `POST /api/auth/refresh`, `GET /api/me`, `POST /api/me/password`, `GET /api/meta`, `GET /api/health` | As for the other apps |
+| `POST /api/auth/login`, `POST /api/auth/refresh`, `POST /api/auth/logout`, `GET /api/me`, `POST /api/me/password`, `GET /api/meta`, `GET /api/health` | As for the other apps |
 | `GET /api/cases` | The cases routed to this hospital |
 | `GET /api/realtime/token` | Token and channels for the hosted live feed (its channel is `emt:hospital:<id>`; steps in section 2.5) |
 | `GET /api/cases/{case_id}` | One such case, in full (it receives the patient) |
