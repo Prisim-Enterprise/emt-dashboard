@@ -1025,6 +1025,10 @@ h3 { font-size: 13px; font-weight: 700; color: #22332a; letter-spacing: 0.06em; 
   .main.request-open > .detail .desc-lg { font-size: 21px; }
 }
 .theme-switch { display: grid; place-items: center; color: var(--brand-ink); }
+/* Back to Operations, at the top of an opened request. */
+.back-ops { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; margin-bottom: 4px; padding: 7px 14px; border-radius: 999px; font-weight: 600; color: var(--brand-ink); background: var(--panel); border: 1px solid var(--line-2); }
+.back-ops:hover:not(:disabled) { border-color: var(--brand); }
+.main.request-open > .detail > .back-ops { grid-column: 1 / -1; }
 /* Page content one step larger: tables, form labels, hints and small buttons have fixed sizes that the base size does not reach. */
 .page .table { font-size: 14px; }
 .page .table th { font-size: 12.5px; }
@@ -1125,6 +1129,13 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--brand); }
 [data-theme="dark"] .leaflet-bar a, [data-theme="dark"] .leaflet-bar a:hover { background: #222e27; color: var(--text); border-bottom-color: var(--line-2); }
 [data-theme="dark"] .leaflet-bar a.leaflet-disabled { background: #1a231e; color: #6d7d73; }
 [data-theme="dark"] .leaflet-bar { border-color: var(--line-2); }
+/* Boxes on soft amber or red backgrounds whose text is the page colour: dark tints in the dark theme, so the text stays readable. */
+[data-theme="dark"] .alert-banner, [data-theme="dark"] .warnings, [data-theme="dark"] .doctor-decision { background: #3a2c12; border-color: #7a5a1a; color: var(--text); }
+[data-theme="dark"] .alert-banner { border-left-color: var(--high); }
+[data-theme="dark"] .alert-banner.crit { background: #3a1f20; border-color: #7a3033; border-left-color: #e5484d; }
+[data-theme="dark"] .table.roles td.role.changed { background: #3a2c12; }
+[data-theme="dark"] .cancel-note { background: #3a1f20; color: #ffb3b6; }
+[data-theme="dark"] .banner.warn, [data-theme="dark"] .bell-hint { background: #3a2c12; color: #f3cf8a; }
 [data-theme="dark"] .login-msg.error { background: #3a1f20; border-color: #7a3033; color: #ffb3b6; }
 [data-theme="dark"] .login-msg.locked { background: #3a2c12; border-color: #7a5a1a; color: #f3cf8a; }
 [data-theme="dark"] .login-msg.info { background: #1b2a40; border-color: #2f4d75; color: #b6d0f5; }
