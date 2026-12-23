@@ -201,6 +201,10 @@ ROWS = [
     Row("PUT /pay/rates", "NEW", "PUT", lambda x: "/api/pay/rates/RIDER", {"rate_inr": 1, "from_day": "2099-01-01"}, {R.ADMIN}),
     Row("GET /attendance/week", "NEW", "GET", lambda x: "/api/attendance/week", None, {R.ADMIN, R.OPERATIONS}),
     Row("GET /duty", "NEW", "GET", lambda x: "/api/duty", None, {R.ADMIN, R.OPERATIONS}),
+    Row("GET /records", "NEW", "GET", lambda x: "/api/records", None, {R.ADMIN}),
+    Row("GET /records/{id}", "NEW", "GET", lambda x: f"/api/records/{x['case']}", None, {R.ADMIN}),
+    Row("GET /records/export", "NEW", "GET", lambda x: "/api/records/export", None, {R.ADMIN}),
+    Row("POST /records/{id}/printed", "NEW", "POST", lambda x: f"/api/records/{x['case']}/printed", None, {R.ADMIN}),
     Row("GET /roster/week", "NEW", "GET", lambda x: "/api/roster/week", None, {R.ADMIN, R.DISPATCH, R.OPERATIONS, R.AUDITOR}),
     Row("GET /roster/now", "NEW", "GET", lambda x: "/api/roster/now", None, {R.ADMIN, R.DISPATCH, R.OPERATIONS, R.AUDITOR}),
     Row("POST /roster/copy-week", "NEW", "POST", lambda x: "/api/roster/copy-week", {"day": "2099-01-05"}, {R.ADMIN, R.OPERATIONS}),
@@ -479,7 +483,7 @@ def test_every_admin_write_route_is_admin_only_and_every_master_read_needs_maste
 
 
 def test_new_permissions_belong_to_the_intended_roles_only():
-    for permission in ("master.manage", "rules.manage", "users.manage"):
+    for permission in ("master.manage", "rules.manage", "users.manage", "records.view"):
         holders = {role for role in Role if permission in PERMISSIONS[role]}
         assert holders == set(), f"{permission} must be reachable through ADMIN's '*' only, not granted to {holders}"
     assert {role for role in Role if "master.view" in PERMISSIONS[role]} == MASTER_VIEWERS - {R.ADMIN}

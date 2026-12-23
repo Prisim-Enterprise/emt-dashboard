@@ -430,6 +430,28 @@ export interface AttendanceWeek {
   }[];
 }
 
+/** One line of the admin's patient records (GET /records). */
+export interface RecordRow {
+  id: number; code: string; status: Status; priority: Priority; source: "APP" | "CALL"; created_at: string; closed_at: string | null;
+  outcome: string | null; description: string; emergency_type: string | null; emergency: string | null;
+  patient_name: string | null; patient_age: number | null; patient_age_approx: number | null; patient_sex: "M" | "F" | "OTHER" | null;
+  patient_phone: string | null; caller_name: string | null; caller_phone: string | null; area: string | null; ward: string | null;
+  bike_code: string | null; ambulance_code: string | null; hospital_name: string | null;
+  /** "Name (Role)" for staff, "Name (bike rider)" for the people on the vehicles that served the patient. */
+  handled_by: string[];
+}
+export interface RecordList { total: number; page: number; page_size: number; items: RecordRow[]; filters: Record<string, string | null> }
+
+/** Someone who did something on a request, and what (GET /records/{id}). */
+export interface RecordHandler { actor: string; role: string; name: string; did: string[]; first_at: string; last_at: string }
+export interface RecordVehicle {
+  code: string; type: "BIKE" | "AMBULANCE"; assigned_at: string; released_at: string | null;
+  /** True for the vehicle that stayed on the request (served the patient); false for one that was offered and did not take it. */
+  stayed: boolean; people: string[];
+}
+/** One whole patient record: the request as staff see it, with the chat, the vehicles and everyone who handled it. */
+export type PatientRecord = Case & { emergency: string | null; handlers: RecordHandler[]; vehicles: RecordVehicle[]; chat: ChatMessage[] };
+
 /** RIDER rides a bike; DRIVER and PARAMEDIC work on an ambulance. */
 export type CrewRole = "RIDER" | "DRIVER" | "PARAMEDIC";
 

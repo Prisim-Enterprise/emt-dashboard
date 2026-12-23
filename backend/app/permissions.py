@@ -106,6 +106,8 @@ ALL = "*"  # ADMIN holds every permission
 #   demo.remove           GET /admin/demo-data, POST /admin/demo-data/remove: delete the demo data and test requests (admin only, never grantable)
 #   apps.connect          GET /admin/connected-apps and /admin/connected-apps/{id} (who has the app, with their details), POST /admin/connected-apps/{id}/disconnect and /connect: see which field apps
 #                         are connected, disconnect one with a reason, connect it again (admin only, never grantable)
+#   records.view          GET /records, /records/{id}, /records/export (CSV), POST /records/{id}/printed: every patient record
+#                         with all its details and who handled it (admin only, never grantable; exports and printouts are logged)
 #   dev.reset             POST /dev/reset (also needs EMT_ENV=dev)
 PERMISSIONS: dict[Role, frozenset[str]] = {
     Role.ADMIN: frozenset({ALL}),

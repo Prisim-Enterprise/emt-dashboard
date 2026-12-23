@@ -5,6 +5,7 @@ import { can, signOut } from "./auth";
 import { AdminView, adminPages } from "./components/admin/AdminView";
 import { AlertBell, AlertToasts, type AlertToast } from "./components/AlertBell";
 import { AttendanceView } from "./components/AttendanceView";
+import { RecordsView } from "./components/RecordsView";
 import { AuditView } from "./components/AuditView";
 import { OperationsView } from "./components/OperationsView";
 import { PatientView } from "./components/PatientView";
@@ -70,12 +71,13 @@ export default function App({ user }: { user: Me }) {
     bookings: can(user, "bookings.view"),
     patients: can(user, "patients.view"),
     attendance: can(user, "attendance.view") || can(user, "roster.view"),
+    records: can(user, "records.view"),
     admin: adminPages(user).length > 0,
     reports: can(user, "reports.view"),
     audit: can(user, "audit.view"),
     case: can(user, "cases.view") && can(user, "clinical.view"),
   };
-  const first = (["ops", "bookings", "patients", "attendance", "admin", "reports", "audit"] as const).find((v) => allowed[v]);
+  const first = (["ops", "bookings", "patients", "attendance", "records", "admin", "reports", "audit"] as const).find((v) => allowed[v]);
   const view = allowed[route.view] ? route.view : first;
 
   // A view this user may not open (typed or bookmarked) falls back to their first allowed one.
@@ -88,6 +90,7 @@ export default function App({ user }: { user: Me }) {
     allowed.bookings && { key: "bookings", label: "Bookings", href: href("bookings"), active: view === "bookings" },
     allowed.patients && { key: "patients", label: "Patients", href: href("patients"), active: view === "patients" },
     allowed.attendance && { key: "attendance", label: can(user, "attendance.view") ? "Attendance" : "Roster", href: href("attendance"), active: view === "attendance" },
+    allowed.records && { key: "records", label: "Records", href: href("records"), active: view === "records" },
     allowed.admin && { key: "admin", label: "Admin", href: href("admin"), active: view === "admin" },
     allowed.reports && { key: "reports", label: "Reports", href: href("reports"), active: view === "reports" },
     allowed.audit && { key: "audit", label: "Audit log", href: href("audit"), active: view === "audit" },
@@ -108,6 +111,7 @@ export default function App({ user }: { user: Me }) {
       {view === "bookings" && <BookingsView user={user} refresh={live.bookingsVersion} open={route.page} />}
       {view === "patients" && <PatientsView page={route.page} refresh={live.patientsVersion} />}
       {view === "attendance" && <AttendanceView user={user} refresh={live.attendanceVersion} />}
+      {view === "records" && <RecordsView page={route.page} />}
       {view === "admin" && <AdminView user={user} page={route.page} refresh={live.configVersion} />}
       {view === "reports" && <ReportsView page={route.page} onOpenCase={openCase} />}
       {view === "audit" && <AuditView onOpenCase={openCase} />}

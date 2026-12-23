@@ -1186,3 +1186,32 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--brand); }
 .card.on-shift p { margin: 0; }
 [data-theme="dark"] .shift-btn.on { background: #2a7a4b; border-color: #358a57; color: #fff; }
 [data-theme="dark"] .cover-n.short, [data-theme="dark"] .on-shift .late-n { color: #ff8f93; }
+
+/* Patient records (admin): the list, and one record laid out to read and to print. */
+label.inline { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; color: var(--muted); }
+.records .table td { vertical-align: top; }
+.records .clip { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.records .prio { display: inline-block; margin-top: 4px; }
+a.button-link { display: inline-flex; align-items: center; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel);
+  color: var(--text); text-decoration: none; font-size: 14px; }
+a.button-link:hover { border-color: var(--brand); color: var(--brand-ink); }
+.record { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 22px 26px; display: flex; flex-direction: column; gap: 12px; }
+.record h3 { margin: 10px 0 0; }
+.record-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
+.record-head h2 { margin: 0; }
+.record-tags { display: flex; gap: 8px; align-items: center; }
+.record-tags .pill { margin: 0; }
+.record-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px 22px; }
+.record-label { font-size: 12.5px; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; margin-bottom: 2px; }
+.record-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.table.compact th, .table.compact td { padding: 6px 10px; font-size: 13.5px; }
+@media print {
+  .topbar, .no-print, .banner, .toast, .intro { display: none !important; }
+  .app { height: auto; background: #fff; }
+  .page { max-width: none; padding: 0; }
+  .record { border: none; padding: 0; background: #fff; color: #000; box-shadow: none; }
+  .record *, .record .muted, .record .record-label { color: #000 !important; }
+  .record .table th, .record .table td { background: #fff !important; border-color: #999 !important; }
+  .record h3 { break-after: avoid; }
+  .record tr { break-inside: avoid; }
+}

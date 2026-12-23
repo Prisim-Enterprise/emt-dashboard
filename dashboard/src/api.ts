@@ -128,6 +128,11 @@ const query = (params: Record<string, string | number | null | undefined>) => {
   return text ? `?${text}` : "";
 };
 
+/** Patient records (admin only). The CSV is built by the server and logged there. */
+export const recordsApi = {
+  csv: (params: Record<string, string | number | null | undefined>) => download(`/records/export${query(params)}`),
+};
+
 export const reportsApi = {
   get: (name: string, params: Record<string, string | number | null | undefined>) => get<Report>(`/reports/${name}${query(params)}`),
   csv: (name: string, params: Record<string, string | number | null | undefined>) => download(`/reports/${name}${query({ ...params, format: "csv" })}`),

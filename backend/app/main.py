@@ -33,6 +33,7 @@ from . import services as svc
 from .admin_api import router as admin_router
 from .attendance_api import router as attendance_router
 from .roster_api import router as roster_router
+from .records_api import router as records_router
 from .bookings_api import router as bookings_router
 from .patients_api import router as patients_router
 from .customer_api import P as CUSTOMER_PREFIX
@@ -188,7 +189,7 @@ async def _crew_privacy(request: Request, call_next):
 
 # Register the admin routes directly on the app instead of include_router(): newer FastAPI keeps an included router
 # as one opaque entry, which would hide these routes from the route-coverage tests (every route must need a token).
-for _route in [*admin_router.routes, *attendance_router.routes, *roster_router.routes, *reports_router.routes, *customer_router.routes, *bookings_router.routes, *patients_router.routes]:
+for _route in [*admin_router.routes, *attendance_router.routes, *roster_router.routes, *records_router.routes, *reports_router.routes, *customer_router.routes, *bookings_router.routes, *patients_router.routes]:
     app.router.add_api_route(_route.path, _route.endpoint, methods=sorted(_route.methods), status_code=_route.status_code, name=_route.name)
 
 
