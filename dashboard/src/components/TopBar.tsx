@@ -39,7 +39,7 @@ function ThemeSwitch() {
 }
 
 const TAB_ICON: Record<string, IconName> = {
-  ops: "layers", bookings: "calendar", patients: "users", attendance: "calcheck", admin: "shield", reports: "chart", audit: "doc",
+  ops: "layers", bookings: "calendar", patients: "users", attendance: "calcheck", admin: "shield", reports: "chart", audit: "doc", records: "folder",
 };
 
 /** Brand, view tabs (only the ones this user may open), live status and the user menu. */
