@@ -261,7 +261,9 @@ def delete_account(install_id: int) -> None:
             conn().execute(f"DELETE FROM {table} WHERE install_id = ?", (install_id,))
         # Bookings are business records: keep the booking, remove the personal details on it.
         conn().execute(
-            "UPDATE bookings SET patient_id = NULL, patient_name = 'Deleted', address = '{}', notes = NULL, feedback_comment = NULL WHERE install_id = ?",
+            "UPDATE bookings SET patient_id = NULL, patient_name = 'Deleted', address = '{}', notes = NULL, feedback_comment = NULL, "
+            # the customer's own words on why they cancelled go too; a reason staff wrote stays
+            "cancel_reason = CASE WHEN cancelled_by LIKE 'user-app:%' THEN NULL ELSE cancel_reason END WHERE install_id = ?",
             (install_id,),
         )
         conn().execute(
@@ -719,13 +721,36 @@ def reschedule_booking(install_id: int, booking_id: str, slot: dict, actor: str 
     return _booking_out(_booking(install_id, booking_id))
 
 
+# The reasons the customer app offers when it cancels. It sends the code as `reason`, and the customer's own words as `note`.
+SOS_CANCEL_REASONS = {
+    "noLongerNeeded": "Help is no longer needed", "sentByMistake": "Sent by mistake", "goingMyself": "Going to the hospital myself",
+    "helpFromOthers": "Someone else is helping", "takingTooLong": "Help is taking too long", "other": "Other reason",
+}
+BOOKING_CANCEL_REASONS = {
+    "plansChanged": "Plans changed", "noLongerNeeded": "The service is no longer needed", "bookedByMistake": "Booked by mistake",
+    "wrongDetails": "Wrong date, time or address", "arrangedElsewhere": "Arranged care elsewhere", "other": "Other reason",
+}
+
+
+def cancel_reason_text(reason: str | None, note: str | None, labels: dict[str, str]) -> str | None:
+    """What staff read: the label of a reason code, then the customer's own words. Text that is not a known code is kept
+    as it is (an app that sends its own wording). None when nothing was given."""
+    reason = " ".join((reason or "").split())
+    note = " ".join((note or "").split())
+    label = labels.get(reason, reason)
+    return (f"{label}: {note}" if label and note else label or note) or None
+
+
 @_atomic
-def cancel_booking(install_id: int, booking_id: str, actor: str = "customer") -> dict:
+def cancel_booking(install_id: int, booking_id: str, actor: str = "customer", reason: str | None = None, note: str | None = None) -> dict:
+    """The customer cancels. `reason` (a code from BOOKING_CANCEL_REASONS) and `note` (their own words) are optional; staff
+    see them on the booking. The history keeps the reason only, never the customer's words, so those can be erased."""
     b = _booking(install_id, booking_id)
     if b["status"] == "cancelled":
         return _booking_out(b)  # a repeat of a cancel that already went through
     _changeable(b)
-    _do_cancel(b, actor, None)
+    _do_cancel(b, actor, cancel_reason_text(reason, None, BOOKING_CANCEL_REASONS),
+               shown=cancel_reason_text(reason, note, BOOKING_CANCEL_REASONS), tell_customer=False)
     return _booking_out(_booking(install_id, booking_id))
 
 
@@ -771,9 +796,10 @@ def ask_for_feedback() -> int:
     return len(due)
 
 
-def _do_cancel(b: dict, actor: str, reason: str | None) -> None:
+def _do_cancel(b: dict, actor: str, reason: str | None, *, shown: str | None = None, tell_customer: bool = True) -> None:
     """Cancel, and start a full refund if it was paid online (test payments only for now). Cash marked paid by staff is
-    refunded by hand: the history says so."""
+    refunded by hand: the history says so. `reason` goes in the history; `shown` (default: the same) is kept on the booking
+    for staff to read. `tell_customer`: put the reason in the customer's inbox (not when it was their own)."""
     booking_id, install_id = b["id"], b["install_id"]
     ts = now_iso()
     payment = json.loads(b["payment"]) if b["payment"] else None
@@ -786,15 +812,15 @@ def _do_cancel(b: dict, actor: str, reason: str | None) -> None:
         pay_status = "refundInitiated"
     with _tx():
         conn().execute(
-            "UPDATE bookings SET status = 'cancelled', cancelled_at = ?, payment_status = ?, payment = ? WHERE id = ?",
-            (ts, pay_status, json.dumps(payment) if payment else None, booking_id),
+            "UPDATE bookings SET status = 'cancelled', cancelled_at = ?, cancel_reason = ?, cancelled_by = ?, payment_status = ?, payment = ? WHERE id = ?",
+            (ts, shown or reason, actor, pay_status, json.dumps(payment) if payment else None, booking_id),
         )
         _log(booking_id, "CANCELLED", actor, reason)
         if pay_status == "refundInitiated":
             _log(booking_id, "REFUND_STARTED", actor, payment["refundId"])
         elif by_hand and pay_status == "paid":
             _log(booking_id, "REFUND_BY_HAND", actor, f"Paid by {payment['method']}: refund it by hand")
-        body = f"{b['reference']} was cancelled" + (f": {reason}" if reason else "")
+        body = f"{b['reference']} was cancelled" + (f": {reason}" if reason and tell_customer else "")
         body += ". A full refund has been started." if pay_status == "refundInitiated" else "."
         notify(install_id, "booking", "Booking cancelled", body, f"/booking/{booking_id}")
 
@@ -1051,7 +1077,9 @@ OFFLINE_METHODS = ("cash", "upi", "card")  # collected at the visit and marked p
 def _staff_out(b: dict) -> dict:
     out = _booking_out(b)
     kind, *_ = config.SERVICE_CATALOG.get(b["option"], ("other",))
-    return {**out, "kind": kind, "contactPhone": b["contact_phone"], "assignedPhone": b["assigned_phone"]}
+    by = b["cancelled_by"]  # None on a booking cancelled before this was recorded
+    return {**out, "kind": kind, "contactPhone": b["contact_phone"], "assignedPhone": b["assigned_phone"],
+            "cancelReason": b["cancel_reason"], "cancelledBy": None if not by else "customer" if str(by).startswith("user-app:") else "staff"}
 
 
 def _any_booking(booking_id: str) -> dict:

@@ -981,14 +981,16 @@ def _own_case(case_id: int, user: User) -> dict:
 
 
 class CallerCancelIn(BaseModel):
-    reason: str | None = Field(default=None, max_length=200)
+    reason: str | None = Field(default=None, max_length=200)  # a code from customer.SOS_CANCEL_REASONS, or the caller's wording
+    note: str | None = Field(default=None, max_length=200)  # the caller's own words (the app asks for them with "other")
 
 
 @app.post("/api/cases/{case_id}/caller-cancel")
 async def caller_cancel(case_id: int, body: CallerCancelIn | None = None, user: User = Depends(require("cases.caller"))):
     """The caller cancels their own SOS from the app, until a responder has reached them. The dispatcher sees it at once,
-    with the reason the caller chose (`reason`, optional), and the request stays on the board marked as cancelled."""
-    reason = " ".join(((body.reason if body else None) or "").split())
+    with the reason the caller chose (`reason` and `note`, both optional), and the request stays on the board marked as
+    cancelled. A reason code from the app is shown as its label."""
+    reason = customer.cancel_reason_text(body.reason, body.note, customer.SOS_CANCEL_REASONS) if body else None
     with svc._tx():
         before = _own_case(case_id, user)
         customer.caller_can_cancel(before)

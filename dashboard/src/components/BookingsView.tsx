@@ -26,6 +26,8 @@ export interface Booking {
   assignedPhone: string | null;
   contactPhone: string | null;
   cancelledAt: string | null;
+  cancelReason: string | null;
+  cancelledBy: "customer" | "staff" | null;
   paymentMode: "payNow" | "payLater";
   paymentStatus: "pending" | "paid" | "refundInitiated" | "refunded";
   payment: { method?: string; receiptNumber?: string; paidAt?: string } | null;
@@ -33,6 +35,9 @@ export interface Booking {
   feedback: { rating: number; comment: string | null; at: string } | null;
   events?: { action: string; actor: string; note: string | null; at: string }[];
 }
+
+/** One line for the list: who cancelled and why. */
+const cancelledText = (b: Booking) => `By ${b.cancelledBy === "customer" ? "customer" : "staff"}: ${b.cancelReason ?? "no reason given"}`;
 
 export const SERVICE: Record<string, string> = {
   generalPhysician: "Doctor visit", doctorFollowUp: "Doctor follow-up", injection: "Injection", woundDressing: "Wound dressing",
@@ -178,7 +183,7 @@ export function BookingsView({ user, refresh, open = "" }: { user: Me; refresh: 
                   <td className="small">{b.address.addressLine ?? "–"}</td>
                   <td>{b.assignedTo ?? (isOverdue(b) ? <span className="pill overduepill">Overdue · not assigned</span> : b.status === "confirmed" ? <span className="pill warnpill">Not assigned</span> : <span className="muted">–</span>)}</td>
                   <td className="small nowrap">₹{b.priceInr} · {PAYMENT[b.paymentStatus]}</td>
-                  <td><span className={`pill booking-${b.status}`}>{b.status}</span>{b.status === "cancelled" && b.cancelledAt && <div className="small muted nowrap">{istTime(b.cancelledAt)}</div>}{b.feedback && <div className="small nowrap" aria-label={`Rated ${b.feedback.rating} of 5`}>★ {b.feedback.rating} of 5</div>}</td>
+                  <td><span className={`pill booking-${b.status}`}>{b.status}</span>{b.status === "cancelled" && b.cancelledAt && <div className="small muted nowrap">{istTime(b.cancelledAt)}</div>}{b.status === "cancelled" && b.cancelledBy && <div className="small muted">{cancelledText(b)}</div>}{b.feedback && <div className="small nowrap" aria-label={`Rated ${b.feedback.rating} of 5`}>★ {b.feedback.rating} of 5</div>}</td>
                 </tr>
               ))}
               {list && !shown.length && <tr><td colSpan={7} className="muted">No bookings match.</td></tr>}
@@ -244,6 +249,7 @@ function BookingPanel({ id, refresh, canManage, onClose }: { id: string; refresh
         <div><dt>Price</dt><dd>₹{b.priceInr} · {b.paymentMode === "payNow" ? "pay online" : "pay at the visit"} · {PAYMENT[b.paymentStatus]}{b.payment?.method ? ` (${b.payment.method})` : ""}</dd></div>
         <div><dt>Assigned</dt><dd>{b.assignedTo ? <>{b.assignedTo}{b.assignedPhone && <> · <a href={`tel:${b.assignedPhone}`}>{b.assignedPhone}</a></>}</> : <span className="muted">nobody yet</span>}</dd></div>
         <div><dt>Status</dt><dd>{b.status}{b.cancelledAt ? ` · ${istTime(b.cancelledAt)}` : ""}</dd></div>
+        {b.status === "cancelled" && b.cancelledBy && <div><dt>Cancelled by</dt><dd>{b.cancelledBy === "customer" ? "The customer in the app" : "EMT staff"} · {b.cancelReason ? <>Reason: <b>{b.cancelReason}</b></> : "No reason given"}</dd></div>}
         {b.feedback && <div><dt>Feedback</dt><dd><b>{b.feedback.rating} of 5</b>{b.feedback.comment ? ` · "${b.feedback.comment}"` : ""} <span className="muted">· {istTime(b.feedback.at)}</span></dd></div>}
       </dl>
       {error && <div className="login-msg error">{error}</div>}
