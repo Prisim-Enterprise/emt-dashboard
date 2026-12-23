@@ -829,7 +829,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .announce-app.on { border-color: #1f2a24; background: rgba(255,255,255,.9); }
 .announce-app input { width: auto; margin-top: 3px; }
 .announce-app span { display: grid; gap: 2px; }
-.announce-app small { color: var(--muted, #6b7a72); font-size: 11.5px; }
+.announce-app small { color: var(--muted, #6b7a72); font-size: 12.5px; }
 .announce-preview { white-space: pre-wrap; overflow-wrap: anywhere; }
 .table.announcements td { vertical-align: top; }
 .table.announcements .nowrap { white-space: nowrap; }
@@ -1013,9 +1013,9 @@ h3 { font-size: 13px; font-weight: 700; color: #22332a; letter-spacing: 0.06em; 
 }
 
 /* ---------------------------------------------------------------- bigger, clearer text */
-:root { font-size: 15px; --muted: #47574b; }
-.small { font-size: 13.5px; }
-.detail { font-size: 15px; }
+:root { font-size: 16px; --muted: #47574b; }
+.small { font-size: 14px; }
+.detail { font-size: 16px; }
 .detail .muted, .detail .small { color: #3d4c41; }
 @media (min-width: 1181px) {
   .main.request-open > .detail { font-size: 16.5px; }
@@ -1025,6 +1025,16 @@ h3 { font-size: 13px; font-weight: 700; color: #22332a; letter-spacing: 0.06em; 
   .main.request-open > .detail .desc-lg { font-size: 21px; }
 }
 .theme-switch { display: grid; place-items: center; color: var(--brand-ink); }
+/* Page content one step larger: tables, form labels, hints and small buttons have fixed sizes that the base size does not reach. */
+.page .table { font-size: 14px; }
+.page .table th { font-size: 12.5px; }
+.page h3 { font-size: 14px; }
+.page p.muted, .page .page-head + p { font-size: 15px; }
+.page .field > span:first-child, .page .announce-label { font-size: 14px; }
+.page .hint { font-size: 12.5px; }
+.page .row-actions button { font-size: 13.5px; }
+.page label.toggle, .page label.toggle.inline { font-size: 14px; }
+.page .announce-app b { font-size: 15px; }
 
 /* ---------------------------------------------------------------- dark theme
    Chosen with the moon button in the top bar. Dark green-black panels, light text; the coloured labels (priority,
@@ -1082,6 +1092,42 @@ h3 { font-size: 13px; font-weight: 700; color: #22332a; letter-spacing: 0.06em; 
 [data-theme="dark"] .leaflet-bar a, [data-theme="dark"] .leaflet-control-attribution a { color: #1c2a22; }
 [data-theme="dark"] .pv-stat .v.HIGH { color: #f3bb55; }
 [data-theme="dark"] .jstep.now .jdot { background: #21382b; }
+/* Checkboxes and radio buttons take the brand green in both themes. */
+input[type="checkbox"], input[type="radio"] { accent-color: var(--brand); }
+/* Dark theme, second pass (checked for contrast on every page): white text needs a deeper green and red than the light theme's. */
+[data-theme="dark"] { --green-grad: linear-gradient(135deg, #358a57 0%, #2a7a4b 55%, #21633d 100%); }
+[data-theme="dark"] button.primary:hover:not(:disabled) { background: linear-gradient(135deg, #2f7d4e 0%, #246b42 55%, #1c5536 100%); }
+[data-theme="dark"] button.crit, [data-theme="dark"] .prio.CRITICAL { background: #c9363b; border-color: #c9363b; }
+[data-theme="dark"] button.crit:hover:not(:disabled) { background: #b02e33; border-color: #b02e33; }
+[data-theme="dark"] .live.on { color: #62c789; }
+[data-theme="dark"] .live.off { color: #f3bb55; }
+[data-theme="dark"] .sla-flag { color: #ff8f93; }
+[data-theme="dark"] .announce-apps label.announce-app { background: var(--panel-2); border-color: var(--line-2); color: var(--text); }
+[data-theme="dark"] .announce-apps label.announce-app.on { background: #21382b; border-color: var(--brand); }
+[data-theme="dark"] .announce-app small { color: var(--muted); }
+[data-theme="dark"] .cal-item { background: #1d2e45; color: #c3d8f5; }
+[data-theme="dark"] .cal-item.booking-completed { background: #1e3a2a; color: #9be0b5; }
+[data-theme="dark"] .cal-item.booking-cancelled { background: #2a3330; color: #a9b8b0; }
+[data-theme="dark"] .cal-item.selected { border-color: var(--text); }
+/* Coloured labels: the same colour families as the light theme, as dark tints with light text. */
+[data-theme="dark"] .pill.on, [data-theme="dark"] .pill.booking-completed { background: #1e3a2a; color: #9be0b5; }
+[data-theme="dark"] .pill.off, [data-theme="dark"] .pill.type-case_event, [data-theme="dark"] .pill.type-login, [data-theme="dark"] .pill.type-alert_escalated,
+[data-theme="dark"] .pill.type-alert_acknowledged { background: #2a3330; color: #c4d0c9; }
+[data-theme="dark"] .pill.partner, [data-theme="dark"] .pill.type-config_change, [data-theme="dark"] .pill.booking-confirmed { background: #1d2e45; color: #b6d0f5; }
+[data-theme="dark"] .pill.warnpill, [data-theme="dark"] .pill.type-report_export { background: #3a2c12; color: #f3cf8a; }
+[data-theme="dark"] .pill.type-login_failed, [data-theme="dark"] .pill.expired, [data-theme="dark"] .pill.health, [data-theme="dark"] .pill.booking-cancelled,
+[data-theme="dark"] .pill.overduepill { background: #3a1f20; color: #ffb3b6; }
+[data-theme="dark"] .pill.rented { background: #2c2445; color: #cdbdf7; }
+/* Selected states drawn in near-black ink in the light theme: green in the dark one, so the choice stays visible. */
+[data-theme="dark"] .seg-toggle button.on, [data-theme="dark"] .vehicle-picker .seg button.on { background: #2a7a4b; border-color: #358a57; color: #fff; }
+[data-theme="dark"] .cal-cell.today { border-color: var(--brand); box-shadow: 0 0 0 2px rgba(98, 199, 137, 0.25); }
+[data-theme="dark"] .score .marker { background: var(--text); }
+[data-theme="dark"] .leaflet-bar a, [data-theme="dark"] .leaflet-bar a:hover { background: #222e27; color: var(--text); border-bottom-color: var(--line-2); }
+[data-theme="dark"] .leaflet-bar a.leaflet-disabled { background: #1a231e; color: #6d7d73; }
+[data-theme="dark"] .leaflet-bar { border-color: var(--line-2); }
+[data-theme="dark"] .login-msg.error { background: #3a1f20; border-color: #7a3033; color: #ffb3b6; }
+[data-theme="dark"] .login-msg.locked { background: #3a2c12; border-color: #7a5a1a; color: #f3cf8a; }
+[data-theme="dark"] .login-msg.info { background: #1b2a40; border-color: #2f4d75; color: #b6d0f5; }
 
 /* The sign-in page (and the password screens on it) always keeps the light look: its logo and artwork are made for it. */
 [data-theme="dark"] .login-page {
