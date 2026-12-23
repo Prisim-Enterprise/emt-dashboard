@@ -1066,6 +1066,8 @@ h3 { font-size: 13px; font-weight: 700; color: #22332a; letter-spacing: 0.06em; 
 [data-theme="dark"] h2, [data-theme="dark"] .detail .muted, [data-theme="dark"] .detail .small { color: var(--text); }
 [data-theme="dark"] .detail .muted { color: var(--muted); }
 [data-theme="dark"] .tab:hover:not(.on) { background: rgba(255, 255, 255, 0.08); }
+/* Table rows: the light theme's near-white hover made the light text unreadable. */
+[data-theme="dark"] .table tbody tr:hover td { background: #1f2b24; }
 [data-theme="dark"] .warn { color: #f3bb55; }
 [data-theme="dark"] .bad { color: #ff8f93; }
 [data-theme="dark"] button.danger { color: #ff9a9e; border-color: #8a3a3d; }
