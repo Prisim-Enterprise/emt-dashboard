@@ -433,6 +433,34 @@ export interface AttendanceWeek {
 /** RIDER rides a bike; DRIVER and PARAMEDIC work on an ambulance. */
 export type CrewRole = "RIDER" | "DRIVER" | "PARAMEDIC";
 
+/** The three shifts of the Rules page; a night shift belongs to the day it starts. */
+export type ShiftNo = 1 | 2 | 3;
+export interface RosterShift { n: ShiftNo; name: string; start: number; end: number }
+
+/** A person as the roster shows them (no ID numbers; only what is still missing before they can check in). */
+export interface RosterPerson {
+  rider_id: number; name: string; crew_role: CrewRole; active: number; responder_id: number; responder_code: string;
+  responder_type: "BIKE" | "AMBULANCE"; operator: string; partner_name: string | null; area: string; missing_details: string[];
+}
+
+/** The shift plan of one Monday-to-Sunday week (GET /roster/week). */
+export interface RosterWeek {
+  from: string; to: string; days: string[]; today: string; shifts: RosterShift[]; min_bikes_per_area: number;
+  people: (RosterPerson & { plan: Record<string, ShiftNo[]> })[];
+  /** Per day, per shift number: bikes and ambulances planned, and the areas with fewer bikes than the minimum. */
+  cover: Record<string, Record<string, { bikes: number; ambulances: number; short: { area: string; have: number; need: number }[] }>>;
+  /** Per day, the shifts that are over and can no longer change. */
+  over: Record<string, ShiftNo[]>;
+}
+
+/** The shift running now compared with check-ins, and who is planned next (GET /roster/now). */
+export interface RosterNow {
+  day: string; shift: RosterShift; starts: string; ends: string; late_after_min: number;
+  planned: (RosterPerson & { status: "CHECKED_IN" | "CHECKED_OUT" | "LATE" | "DUE"; since: string | null })[];
+  unplanned: (RosterPerson & { since: string })[];
+  next: { day: string; shift: RosterShift; starts: string; planned: RosterPerson[] };
+}
+
 export type Readiness = "READY" | "READY_WITH_WARNINGS" | "NOT_READY";
 
 /** An ambulance crew member's shift, with their latest vehicle check (GET /crew/shifts). */

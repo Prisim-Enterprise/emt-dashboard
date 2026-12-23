@@ -10,14 +10,14 @@ Build in milestone order; each numbered item is roughly one feature branch.
 | Business flow steps 1–7 (SOS → closure) | ✅ | Case state machine, every step logged |
 | Live operations (real-time) | ✅ | WebSocket push, live map, KPI bar |
 | Dispatch & allocation | ✅ | Nearest bike/ambulance by straight-line ETA, auto-reassign, duplicate detection |
-| Resource management | 🟡 | Availability + coverage gaps; no shifts, no fleet editing |
+| Resource management | ✅ | Availability + coverage gaps, fleet editing, and the shift roster (Attendance > Roster: plan per person and shift, cover per area, who is on shift now vs check-ins) |
 | Patient & case management | 🟡 | Case, caller, outcome and feedback; patient record, vitals and history in progress (item 6) |
 | Hospital & doctor coordination | ✅ | Pre-alerts, beds, specialty ranking, treatment updates; doctor view in item 6 |
 | Reports & analytics | 🟡 | Today's counts and average time to scene only |
 | SLA & response-time monitoring | 🟡 | Timers + breach flags; targets are placeholders |
 | Notifications & communication | 🟡 | Alerts and bell done; case chat not yet |
 | User roles & access | 🟡 | Backend login, roles and per-record device rules done; dashboard login screen not yet |
-| Master & configuration | 🟡 | Admin screens for hierarchy, hospitals, doctors, fleet, rules, alerts, users; roster/shifts not yet |
+| Master & configuration | ✅ | Admin screens for hierarchy, hospitals, doctors, fleet, rules (including the three shift times), alerts, users |
 | Data & audit logs | 🟡 | Case events and config audit recorded; no viewer yet (item 9) |
 
 ## Milestone 1: Identity and master data (foundation)

@@ -1156,3 +1156,33 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--brand); }
 [data-theme="dark"] .login-page button:hover:not(:disabled):not(.primary):not(.crit):not(.high) { background: var(--soft); }
 [data-theme="dark"] .login-page .warn { color: #a86a00; }
 [data-theme="dark"] .login-page .bad { color: #c2272d; }
+
+/* Shift roster (Attendance > Roster): a week grid with one button per shift and day, and the shift running now. */
+.roster-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.roster-head p { margin: 0; }
+.table.roster td.day, .table.roster th.today { white-space: nowrap; padding-left: 8px; padding-right: 8px; }
+.table.roster td b, .table.roster .pill { white-space: nowrap; }
+.table.roster th.today, .table.roster td.today { background: var(--brand-soft); }
+.table.roster tr.group td { font-weight: 700; font-size: 12.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); background: var(--panel-2); }
+.table.roster .pill { margin: 4px 0 0; }
+.shift-btn { box-sizing: border-box; width: 36px; padding: 3px 0; margin-right: 3px; font-size: 12.5px; text-align: center; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--panel); color: var(--muted); font-variant-numeric: tabular-nums; cursor: pointer; }
+.shift-btn:last-child { margin-right: 0; }
+.shift-btn:hover:not(:disabled) { border-color: var(--brand); color: var(--brand-ink); }
+.shift-btn.on { background: var(--brand); border-color: var(--brand); color: #fff; font-weight: 600; }
+.shift-btn:disabled { cursor: default; opacity: .5; }
+.shift-btn.on:disabled { opacity: .75; }
+.table.roster tfoot td { font-size: 13px; color: var(--muted); border-top: 1px solid var(--line); }
+.table.roster tr.cover td:first-child { font-weight: 600; color: var(--text); }
+.cover-n { display: inline-block; box-sizing: border-box; width: 36px; margin-right: 3px; text-align: center; font-variant-numeric: tabular-nums; }
+.cover-n:last-child { margin-right: 0; }
+.cover-n.short { color: #b3262b; font-weight: 700; cursor: help; }
+.card.on-shift { margin-bottom: 14px; }
+.on-shift-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.on-shift-head h3 { margin: 0; }
+.on-shift-list { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.on-shift-person { font-size: 14px; white-space: nowrap; }
+.on-shift .late-n { color: #b3262b; }
+.card.on-shift p { margin: 0; }
+[data-theme="dark"] .shift-btn.on { background: #2a7a4b; border-color: #358a57; color: #fff; }
+[data-theme="dark"] .cover-n.short, [data-theme="dark"] .on-shift .late-n { color: #ff8f93; }
