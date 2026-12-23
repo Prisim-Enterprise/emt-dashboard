@@ -289,7 +289,7 @@ export function PatientView({ user, caseId, live, now, onError }: Props) {
     <div className="pv">
       <div className="pv-frame">
         <div className="pv-crumbs">
-          <a href={href("ops")}><Icon name="back" size={14} /> Operations</a>
+          <a href={href("ops", String(c.id))}><Icon name="back" size={14} /> Operations</a>
           <span aria-hidden>‹</span>
           <b>{c.code}</b>
           <span className={`prio ${c.priority}`}>{c.priority}</span>

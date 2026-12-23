@@ -5,6 +5,7 @@ import { AVPU_LABEL, DECLINE_LABEL, EMERGENCY_LABEL, OUTCOME_LABEL, SEX_LABEL, S
 import { http } from "../api";
 import { CloseCaseDialog } from "./CloseCaseDialog";
 import { ChatPanel } from "./ChatPanel";
+import { Icon } from "./icons";
 import { can, canMoveTo } from "../auth";
 import { ALERT_LABEL } from "../alerts";
 import { href } from "../router";
@@ -360,6 +361,9 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
 
   return (
     <aside className="detail">
+      <button className="back-ops" onClick={onClose}>
+        <Icon name="back" size={16} /> Back to Operations
+      </button>
       <div className="detail-head">
         <div>
           <div className="row">
