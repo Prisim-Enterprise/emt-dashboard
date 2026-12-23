@@ -2,6 +2,7 @@
 
 import json
 import time
+from datetime import datetime, timezone
 
 import httpx
 import pytest
@@ -104,10 +105,31 @@ def test_codes_are_limited_the_same_way_for_known_and_unknown_numbers(c):
         assert ask(c, phone).status_code == 200
         again = ask(c, phone)
         assert again.status_code == 429 and 0 < int(again.headers["Retry-After"]) <= config.OTP_RESEND_SEC
-        key = auth.svc.normalize_phone(phone)
-        auth._code_requests[key] = [time.monotonic() - 100] * config.OTP_PER_PHONE_PER_HOUR
+        asker = auth.code_asker(auth.svc.normalize_phone(phone))  # earlier codes this hour, as another instance logged them
+        at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")  # after the fixture's reset marker
+        for _ in range(config.OTP_PER_PHONE_PER_HOUR):
+            conn().execute("INSERT INTO auth_events (at, username, user_id, success, reason, ip) VALUES (?, ?, NULL, 1, ?, ?)",
+                           (at, asker, auth.CODE_ASKED, "10.0.0.9"))
         late = ask(c, phone)
         assert late.status_code == 429 and int(late.headers["Retry-After"]) > 3000
+
+
+def test_the_sign_in_log_counts_codes_without_keeping_the_number(c):
+    assert ask(c, "9000000001").status_code == 200  # nobody has this number: it may be a stranger's
+    names = [r["username"] for r in conn().execute("SELECT username FROM auth_events").fetchall()]
+    assert auth.code_asker(auth.svc.normalize_phone("9000000001")) in names and not any("9000000001" in n for n in names)
+
+
+def test_many_wrong_codes_from_one_network_are_refused_for_every_number(c, monkeypatch):
+    add_rider(c)
+    monkeypatch.setattr(config, "OTP_BAD_CODES_PER_IP_PER_HOUR", 3)
+    code = ask(c).json()["dev_code"]
+    for number in ("9000000001", "9000000002", "9000000003"):  # guessing across numbers, one try each
+        assert verify(c, "000000", number).status_code == 401
+    r = verify(c, code)  # even the right code: the address is refused before any code is checked
+    assert r.status_code == 429 and int(r.headers["Retry-After"]) > 3000
+    auth.reset_code_throttle()
+    assert verify(c, code).status_code == 200
 
 
 def test_without_sms_only_dev_shows_the_code(c, monkeypatch):

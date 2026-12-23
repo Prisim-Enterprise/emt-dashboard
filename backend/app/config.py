@@ -73,6 +73,9 @@ def validate_production() -> None:
     """Refuse to start a production server that is misconfigured: no wildcard or plain-http origin, a database that is not a local
     file on a read-only host. Called at start-up; the message names the setting, never a value."""
     if is_dev():
+        if os.environ.get("VERCEL"):
+            # Dev mode turns off the production checks and hands out sign-in codes in replies: never on a hosted server.
+            raise RuntimeError("EMT_ENV=dev is not allowed on a hosted server: set EMT_ENV=prod")
         return
     if not CORS_ORIGINS:
         raise RuntimeError("EMT_CORS_ORIGINS is not set: give the dashboard's https address")
@@ -164,6 +167,7 @@ OTP_MAX_TRIES = 5            # wrong entries before a code stops working
 OTP_RESEND_SEC = 30          # between two codes for one number
 OTP_PER_PHONE_PER_HOUR = 5
 OTP_PER_IP_PER_HOUR = 60     # several riders may share one address (a mobile network, a depot)
+OTP_BAD_CODES_PER_IP_PER_HOUR = 30  # wrong codes from one address across all numbers, then 429 (each code also has OTP_MAX_TRIES)
 
 # SMS for those codes (sms.py). Without the first two, phone sign-in is off, except in dev, where the API shows the code itself.
 MSG91_AUTH_KEY = os.environ.get("EMT_MSG91_AUTH_KEY", "")

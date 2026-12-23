@@ -1369,13 +1369,32 @@ def create_user(
     return get_user(cur.lastrowid)
 
 
-def set_password(user_id: int, password_hash: str, must_change: bool) -> None:
-    """Replace a user's password hash. Clears any lockout; `must_change` forces a new password at next use."""
+def set_password(user_id: int, password_hash: str, must_change: bool, end_sessions: bool = False) -> None:
+    """Replace a user's password hash. Clears any lockout; `must_change` forces a new password at next use.
+    `end_sessions`: every token signed in with the old password stops working (an admin reset)."""
     conn().execute(
         "UPDATE users SET password_hash = ?, must_change_password = ?, password_changed_at = ?, "
-        "failed_attempts = 0, locked_until = NULL WHERE id = ?",
-        (password_hash, int(must_change), now_iso(), user_id),
+        "failed_attempts = 0, locked_until = NULL, token_version = token_version + ? WHERE id = ?",
+        (password_hash, int(must_change), now_iso(), int(end_sessions), user_id),
     )
+
+
+def get_user_for_token(user_id: int, jti: str | None) -> dict | None:
+    """As get_user, plus `token_revoked` (1 when this token was signed out), in one round trip: it runs on every request."""
+    select = _USER_SELECT.replace(" FROM users u ", ", (SELECT COUNT(*) FROM revoked_tokens t WHERE t.jti = ?) AS token_revoked FROM users u ", 1)
+    return _one(select + " WHERE u.id = ?", (jti or "", user_id))
+
+
+def token_version(user_id: int) -> int:
+    row = _one("SELECT token_version FROM users WHERE id = ?", (user_id,))
+    return int(row["token_version"]) if row else 0
+
+
+def revoke_token(jti: str, expires_at: str) -> None:
+    """End one token before it expires (signing out). Rows of tokens that have expired anyway are removed here."""
+    c = conn()
+    c.execute("DELETE FROM revoked_tokens WHERE expires_at < ?", (now_iso(),))
+    c.execute("INSERT INTO revoked_tokens (jti, expires_at) VALUES (?, ?) ON CONFLICT (jti) DO NOTHING", (jti, expires_at))
 
 
 def record_auth_event(username: str, user_id: int | None, success: bool, reason: str, ip: str | None) -> None:
@@ -1417,6 +1436,33 @@ def recent_failed_logins(ip: str | None, since: str) -> list[str]:
         (ip, max(since, marker or ""), *_FAILED_LOGIN_REASONS),
     ).fetchall()
     return [r["at"] for r in rows]
+
+
+_ANY = object()
+
+
+def recent_auth_events(since: str, reasons: tuple[str, ...], *, ip=_ANY, username=_ANY) -> list[str]:
+    """Times (oldest first) of the logged sign-in events with one of `reasons` since `since`, after the latest throttle
+    reset, from this address and/or for this name (None matches a missing address). Read from the auth log, so every
+    instance of the API shares one limit."""
+    c = conn()
+    marker = c.execute("SELECT MAX(at) AS at FROM auth_events WHERE ip = ?", (_THROTTLE_RESET_IP,)).fetchone()["at"]
+    where = ["at > ?", f"reason IN ({', '.join('?' * len(reasons))})"]
+    args: list = [max(since, marker or ""), *reasons]
+    if ip is not _ANY:
+        where.append("ip IS NULL" if ip is None else "ip = ?")
+        args += [] if ip is None else [ip]
+    if username is not _ANY:
+        where.append("username = ?")
+        args.append(username)
+    rows = c.execute(f"SELECT at FROM auth_events WHERE {' AND '.join(where)} ORDER BY at", tuple(args)).fetchall()
+    return [r["at"] for r in rows]
+
+
+def reset_sign_in_throttles(what: str) -> None:
+    """Forget the earlier codes asked for and refused sign-ins (dev reset, tests). The log is kept; a marker row says
+    where counting starts again, for every limit read from the log."""
+    record_auth_event(what, None, True, "THROTTLE_RESET", _THROTTLE_RESET_IP)
 
 
 def reset_registration_throttle() -> None:

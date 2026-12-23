@@ -202,8 +202,11 @@ What does **not** fit a serverless function as it is, and needs either an always
   sends the message before it answers (`config.SERVERLESS`, set by Vercel's `VERCEL` variable), and "already told this vehicle" is written on the
   assignment (`responder_assignments.pushed_at`), so several instances never send twice. Sending adds the time of one call to Google to the request
   that offers the case. **Not yet seen on a real phone from Vercel.**
-* **Sign-in limits.** The limits on sign-in codes per number and per address, and on refused Firebase sign-ins per address, are counted in memory (`auth.py`), so each
-  instance counts on its own. The code itself (5 tries, 5 minutes) is in the database and is safe. Firebase applies its own SMS limits.
+* **Sign-in limits** are counted in the shared sign-in log (`auth_events`) since 23 December 2026, so every instance keeps one limit: codes per number
+  (the number is stored only as a keyed hash, `code:<hash>`) and per address, wrong codes per address, and refused Firebase sign-ins per address. The
+  code itself (5 tries, 5 minutes) is in the database. Firebase applies its own SMS limits.
+* **Signing out** (`POST /api/auth/logout`) ends the token on every instance at once (`revoked_tokens`, checked in the same query that reads the user),
+  and an admin's password reset ends the account's older password sessions (`users.token_version`). A server with `EMT_ENV=dev` refuses to start on Vercel.
 * **The SMS with a sign-in code** (`/api/auth/otp/request` with MSG91) is sent before the answer on a function, for the same reason. The answer for a
   registered number then takes longer than for an unknown one; the limits per number and per address still apply. Not used when the apps sign in through Firebase.
 * **The field apps' live feed.** The ambulance crew app connects to the API's own WebSocket (`/ws`) and also reads the server every 5 seconds. A function has no WebSocket,

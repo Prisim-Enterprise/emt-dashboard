@@ -8,6 +8,7 @@ import hmac
 import os
 import secrets
 from datetime import datetime, timedelta, timezone
+from typing import NamedTuple
 
 import jwt
 
@@ -87,18 +88,26 @@ def code_hash(rider_id: int, code: str) -> str:
     return hmac.new(jwt_secret().encode(), f"rider-code:{rider_id}:{code}".encode(), hashlib.sha256).hexdigest()
 
 
+def phone_key(phone: str) -> str:
+    """Stands for a phone number in the sign-in log, where codes asked for are counted: the number itself, which may be a
+    stranger's, is not stored. Keyed with the server's secret, so the log cannot be matched against a list of numbers."""
+    return hmac.new(jwt_secret().encode(), f"phone:{phone}".encode(), hashlib.sha256).hexdigest()[:20]
+
+
 # ---------------------------------------------------------------- tokens
 
 ALGORITHM = "HS256"
 
 
-def make_token(user_id: int, hours: float | None = None, rider_id: int | None = None) -> tuple[str, datetime]:
+def make_token(user_id: int, hours: float | None = None, rider_id: int | None = None, version: int = 0) -> tuple[str, datetime]:
     """Returns (token, expiry). The token carries only the user id; role and active flag are read from
     the database on every request, so a role change or deactivation takes effect immediately.
-    `rider_id`: the person who signed in for a bike with a phone code (checked on every request too)."""
+    `rider_id`: the person who signed in for a bike with a phone code (checked on every request too).
+    `jti` names this token, so signing out can revoke it; `ver` is the account's token version when it was issued
+    (an admin password reset raises it, which ends every older token of the account)."""
     now = datetime.now(timezone.utc)
     exp = now + timedelta(hours=hours or config.TOKEN_TTL_HOURS)
-    claims = {"sub": str(user_id), "iat": now, "exp": exp}
+    claims = {"sub": str(user_id), "iat": now, "exp": exp, "jti": secrets.token_urlsafe(16), "ver": version}
     if rider_id is not None:
         claims["rider"] = rider_id
     token = jwt.encode(claims, jwt_secret(), algorithm=ALGORITHM)
@@ -123,8 +132,16 @@ def read_token(token: str) -> tuple[int, datetime] | None:
     return claims[:2] if claims else None
 
 
-def read_claims(token: str) -> tuple[int, datetime, int | None] | None:
-    """As read_token, plus the rider id (None for a password sign-in)."""
+class Claims(NamedTuple):
+    user_id: int
+    expires: datetime
+    rider_id: int | None  # None for a password sign-in
+    jti: str | None       # None for a token issued before tokens were named (it cannot be revoked one by one)
+    version: int          # 0 for such an older token
+
+
+def read_claims(token: str) -> Claims | None:
+    """As read_token, plus the rider id, the token's id and the account's token version it was issued at."""
     try:
         claims = jwt.decode(
             token, jwt_secret(), algorithms=[ALGORITHM],
@@ -132,7 +149,8 @@ def read_claims(token: str) -> tuple[int, datetime, int | None] | None:
             # by another whose clock may be slightly behind, and "issued in the future" would sign the user out.
             options={"require": ["exp", "iat", "sub"], "verify_iat": False},
         )
-        rider = claims.get("rider")
-        return int(claims["sub"]), datetime.fromtimestamp(claims["exp"], timezone.utc), None if rider is None else int(rider)
+        rider, jti = claims.get("rider"), claims.get("jti")
+        return Claims(int(claims["sub"]), datetime.fromtimestamp(claims["exp"], timezone.utc), None if rider is None else int(rider),
+                      None if jti is None else str(jti), int(claims.get("ver") or 0))
     except (jwt.PyJWTError, ValueError, TypeError):
         return None

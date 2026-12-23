@@ -89,6 +89,7 @@ ROWS = [
     Row("GET audit-log", "NEW", "GET", lambda x: "/api/audit-log", None, {R.ADMIN, R.AUDITOR}),
     Row("GET audit-log csv", "NEW", "GET", lambda x: "/api/audit-log?format=csv", None, {R.ADMIN, R.AUDITOR}),
     Row("POST auth/refresh", "NEW", "POST", lambda x: "/api/auth/refresh", None, EVERYONE),
+    Row("POST auth/logout", "NEW", "POST", lambda x: "/api/auth/logout", None, EVERYONE),
     Row("POST me/push-token", "NEW", "POST", lambda x: "/api/me/push-token", {"token": "x" * 40}, {R.ADMIN, R.RESPONDER}),
     Row("POST me/push-token/remove", "NEW", "POST", lambda x: "/api/me/push-token/remove", {"token": "x" * 40}, {R.ADMIN, R.RESPONDER}),
     Row("GET admin/riders", "NEW", "GET", lambda x: "/api/admin/riders", None, {R.ADMIN}),

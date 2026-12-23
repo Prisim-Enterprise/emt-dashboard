@@ -422,8 +422,8 @@ def test_a_forged_client_address_header_is_ignored_outside_vercel(monkeypatch):
 
 
 def test_on_vercel_each_customer_address_has_its_own_limit_and_a_correct_key_works_from_another_address(monkeypatch):
-    monkeypatch.setenv("VERCEL", "1")
     c = fresh_client()
+    monkeypatch.setenv("VERCEL", "1")  # after start-up: a dev server refuses to start on Vercel (test_production_config.py)
     base = conn().execute("SELECT COALESCE(MAX(id), 0) AS n FROM auth_events").fetchone()["n"]  # the log outlives resets: look only at this test's rows
 
     def attempt(key, ip):
@@ -440,10 +440,12 @@ def test_on_vercel_each_customer_address_has_its_own_limit_and_a_correct_key_wor
 
 
 def test_the_throttle_reset_marker_never_appears_in_the_audit_feed_as_a_sign_in():
-    c = fresh_client()  # its dev reset writes the marker
-    assert conn().execute("SELECT COUNT(*) AS n FROM auth_events WHERE reason = 'REGISTRATION_THROTTLE_RESET'").fetchone()["n"] >= 1
+    c = fresh_client()  # its dev reset writes the markers
+    c.post("/api/auth/otp/request", json={"phone": "9000000001"}, headers={"Authorization": ""})  # counted as CODE_ASKED
+    for reason in ("REGISTRATION_THROTTLE_RESET", "THROTTLE_RESET", "CODE_ASKED"):
+        assert conn().execute("SELECT COUNT(*) AS n FROM auth_events WHERE reason = ?", (reason,)).fetchone()["n"] >= 1
     for kind in (None, "LOGIN", "LOGIN_FAILED"):
-        feed = c.get("/api/audit-log", params={"type": kind} if kind else {}, headers=H(c, "auditor")).json()
-        assert "REGISTRATION_THROTTLE_RESET" not in json.dumps(feed)
+        feed = json.dumps(c.get("/api/audit-log", params={"type": kind} if kind else {}, headers=H(c, "auditor")).json())
+        assert "THROTTLE_RESET" not in feed and "CODE_ASKED" not in feed
     shown = c.get("/api/audit-log", params={"type": "LOGIN", "actor": "app-register"}, headers=H(c, "auditor")).json()
     assert shown["total"] == 0 and shown["items"] == []  # the count leaves it out too

@@ -76,6 +76,16 @@ export function logout(notice: string | null = null): void {
   if (state.session || notice !== state.notice) set({ session: null, notice });
 }
 
+/** The person chose to sign out: the server ends the token at once (so a copy of it is useless), then the session is cleared.
+ * Does not wait for the answer; with no connection the token still runs out at its expiry. */
+export function signOut(): void {
+  const token = getToken();
+  if (token) {
+    fetch(`${API_BASE}/api/auth/logout`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, keepalive: true }).catch(() => {});
+  }
+  logout();
+}
+
 export async function login(username: string, password: string): Promise<void> {
   let res: Response;
   try {

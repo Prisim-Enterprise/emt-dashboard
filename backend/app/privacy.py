@@ -2,12 +2,33 @@
 
 Pure functions, no database and no web framework. `redact_case` returns a copy of a case with the caller's and the
 patient's name and phone masked and every clinical field removed. It is applied to REST reads and to the live
-WebSocket "case" messages, so there is one definition of what is hidden.
+WebSocket "case" messages, so there is one definition of what is hidden. Free text (the caller's description, notes
+someone typed, chat messages) is hidden too, and the location is rounded.
 """
 
 import copy
+import re
 
 MASK = "•••"
+HIDDEN_TEXT = "(hidden)"  # what is left of free text someone typed: the caller's words, a staff note, a chat message
+HIDDEN_NOTE = "Note hidden"
+# A case's place without clinical view: rounded to 2 decimals (about 1 km), enough to see the area, not the house.
+LOCATION_DECIMALS = 2
+CALLER_CANCEL_NOTE = "Cancelled by the caller in the app"  # services.CALLER_CANCEL_NOTE (a test keeps the two in step)
+# Notes the server writes itself on a status change. Any other note on a plain status change was typed by someone and
+# may name the patient or describe their condition, so it is hidden.
+_SYSTEM_NOTE = re.compile(
+    r"SOS via \w+"
+    r"|Priority \w+( \((confirms|changed from) auto \w+\))?"
+    r"|Priority changed to \w+( \(auto was \w+\))?"
+    r"|Assigned [\w-]+"
+    r"|Ambulance needed"
+    r"|[\w-]+: no answer, reassigning"
+    r"|[\w-]+ did not accept within [\d.]+ s; assignment withdrawn"
+    r"|Merged into [\w-]+: same incident"
+)
+# Event kinds whose note may be typed by a person: a plain status change, or a triage with the dispatcher's note.
+_TYPED_NOTE_KINDS = (None, "PRIORITY_CONFIRMED", "PRIORITY_OVERRIDE")
 
 # Fields that are health data (or free text about the patient). They are removed, not masked.
 CLINICAL_FIELDS = (
@@ -31,8 +52,21 @@ def mask_phone(phone: str | None) -> str | None:
     return "••••••" + "".join(digits[-2:]) if len(digits) > 2 else MASK
 
 
+def round_location(value):
+    return round(value, LOCATION_DECIMALS) if isinstance(value, (int, float)) else value
+
+
 def redact_case(case: dict) -> dict:
     out = copy.deepcopy(case)
+    if out.get("description"):
+        out["description"] = HIDDEN_TEXT  # the caller's own words about what happened
+    if out.get("cancel_reason"):
+        out["cancel_reason"] = HIDDEN_TEXT
+    for key in ("lat", "lng"):
+        if key in out:
+            out[key] = round_location(out[key])
+    if "patient_photo" in out:
+        out["patient_photo"] = None
     for key in ("caller_name", "patient_name"):
         if key in out:
             out[key] = mask_name(out[key])
@@ -55,9 +89,13 @@ def redact_case(case: dict) -> dict:
     for link in out.get("duplicate_links") or []:
         link["other_caller_name"] = mask_name(link.get("other_caller_name"))
         link["other_caller_phone"] = mask_phone(link.get("other_caller_phone"))
+        if link.get("other_description"):
+            link["other_description"] = HIDDEN_TEXT
     for merged in out.get("merged_cases") or []:
         merged["caller_name"] = mask_name(merged.get("caller_name"))
         merged["caller_phone"] = mask_phone(merged.get("caller_phone"))
+        if merged.get("description"):
+            merged["description"] = HIDDEN_TEXT
     for event in out.get("events") or []:
         event["note"] = redact_event_note(event.get("kind"), event.get("to_status"), event.get("note"), out.get("outcome"))
     return out
@@ -73,4 +111,18 @@ def redact_event_note(kind: str | None, to_status: str | None, note: str | None,
         return "Clinical details updated"
     if to_status in ("CLOSED", "CLOSED_NO_TRANSPORT") and outcome:
         return f"Outcome: {outcome.lower().replace('_', ' ')}"
+    if note and note.startswith(CALLER_CANCEL_NOTE):
+        return CALLER_CANCEL_NOTE  # the reason is in the caller's own words
+    if note and kind in _TYPED_NOTE_KINDS and not _SYSTEM_NOTE.fullmatch(note):
+        return HIDDEN_NOTE
     return note
+
+
+def redact_chat_message(message: dict) -> dict:
+    """A chat message as a role without clinical view sees it: who wrote it and when, not what it says (crews and
+    doctors talk about the patient there)."""
+    out = dict(message)
+    for key in ("text", "call_with"):  # call_with is typed too ("the patient's son")
+        if out.get(key):
+            out[key] = HIDDEN_TEXT
+    return out

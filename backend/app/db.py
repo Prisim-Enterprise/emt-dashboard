@@ -395,6 +395,7 @@ CREATE TABLE IF NOT EXISTS users (
     last_login_at TEXT,
     must_change_password INTEGER NOT NULL DEFAULT 0 CHECK (must_change_password IN (0, 1)),
     password_changed_at TEXT,
+    token_version INTEGER NOT NULL DEFAULT 0,        -- raised by an admin password reset: every older token stops working
     CHECK ((role = 'RESPONDER') = (responder_id IS NOT NULL)),
     CHECK ((role = 'HOSPITAL') = (hospital_id IS NOT NULL))
 );
@@ -466,6 +467,13 @@ CREATE TABLE IF NOT EXISTS auth_events (
 CREATE INDEX IF NOT EXISTS ix_auth_events_at ON auth_events(at);
 -- The registration limit counts wrong keys per address in a time window; every instance reads this same log.
 CREATE INDEX IF NOT EXISTS ix_auth_events_ip_at ON auth_events(ip, at);
+CREATE INDEX IF NOT EXISTS ix_auth_events_username_at ON auth_events(username, at);  -- codes asked for, counted per number
+-- Tokens ended by signing out before they expired (by their jti claim). A row can go once its token has expired.
+CREATE TABLE IF NOT EXISTS revoked_tokens (
+    jti TEXT PRIMARY KEY,
+    expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_revoked_tokens_expires ON revoked_tokens(expires_at);
 -- One customer-app install = one USER_APP account (no password) plus this row. Nothing about the phone is stored.
 CREATE TABLE IF NOT EXISTS app_installs (
     user_id INTEGER PRIMARY KEY REFERENCES users(id),
@@ -893,7 +901,7 @@ def lock_conn():
 
 # Bump when SCHEMA / AUTH_SCHEMA / migrate() change. A PostgreSQL database that already carries this version skips the DDL at
 # start-up (a serverless function cold-starts often, and 60 CREATE statements per start is wasted work and a race).
-SCHEMA_VERSION = "16"  # 16: riders.photo (one photo per person); 15: bookings.cancel_reason, cancelled_by; 14: user_profiles.photo; 13: duty_logs, crew_shifts.end_note; 12: app_disconnects, app_connection_log (10 on main before the rider work was merged); 11: attendance, pay rates and bonus, person details, responder_assignments.pushed_at; 10: riders and crew, push, responder SOS, shifts; 9: cases.deleted_at (admin delete); 8: role_permission_overrides; 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case; 6: user_profiles, rented vehicles; 7: announcements
+SCHEMA_VERSION = "17"  # 17: users.token_version, revoked_tokens, ix_auth_events_username_at; 16: riders.photo (one photo per person); 15: bookings.cancel_reason, cancelled_by; 14: user_profiles.photo; 13: duty_logs, crew_shifts.end_note; 12: app_disconnects, app_connection_log (10 on main before the rider work was merged); 11: attendance, pay rates and bonus, person details, responder_assignments.pushed_at; 10: riders and crew, push, responder SOS, shifts; 9: cases.deleted_at (admin delete); 8: role_permission_overrides; 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case; 6: user_profiles, rented vehicles; 7: announcements
 _PG_LOCK = 7_243_001  # advisory-lock key that serialises schema creation between instances starting at the same time
 
 
@@ -1161,6 +1169,7 @@ def _migrate(c: sqlite3.Connection) -> None:
             c.execute("DELETE FROM alert_settings WHERE alert_type = 'SLA_BREACH'")
         _add_column(c, "users", "must_change_password", "INTEGER NOT NULL DEFAULT 0")
         _add_column(c, "users", "password_changed_at", "TEXT")
+        _add_column(c, "users", "token_version", "INTEGER NOT NULL DEFAULT 0")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_responders_registration ON responders(registration_no) WHERE registration_no IS NOT NULL")
         c.execute("CREATE INDEX IF NOT EXISTS ix_wards_area ON wards(area_id)")
         # Ambulance crew sign in like bike riders, with a role saying what they are.
