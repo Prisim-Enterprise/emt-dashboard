@@ -201,6 +201,11 @@ ROWS = [
     Row("PUT /pay/rates", "NEW", "PUT", lambda x: "/api/pay/rates/RIDER", {"rate_inr": 1, "from_day": "2099-01-01"}, {R.ADMIN}),
     Row("GET /attendance/week", "NEW", "GET", lambda x: "/api/attendance/week", None, {R.ADMIN, R.OPERATIONS}),
     Row("GET /duty", "NEW", "GET", lambda x: "/api/duty", None, {R.ADMIN, R.OPERATIONS}),
+    Row("GET /roster/week", "NEW", "GET", lambda x: "/api/roster/week", None, {R.ADMIN, R.DISPATCH, R.OPERATIONS, R.AUDITOR}),
+    Row("GET /roster/now", "NEW", "GET", lambda x: "/api/roster/now", None, {R.ADMIN, R.DISPATCH, R.OPERATIONS, R.AUDITOR}),
+    Row("POST /roster/copy-week", "NEW", "POST", lambda x: "/api/roster/copy-week", {"day": "2099-01-05"}, {R.ADMIN, R.OPERATIONS}),
+    # PUT /roster/{day}/{rider_id} needs a person on a vehicle: its roles are checked in test_roster.py, and GET /me/roster
+    # (attendance.self) answers 409 NOT_A_PERSON to a vehicle's password like the other personal endpoints.
     Row("GET /me/duty", "NEW", "GET", lambda x: "/api/me/duty", None, {R.RESPONDER}),
     # GET and POST /me/photo (responders.self) are the account's own photo: see test_profile_photo.py.
     Row("GET /admin/users/{id}/photo", "NEW", "GET", lambda x: f"/api/admin/users/{x['ec1_user']}/photo", None, {R.ADMIN}),

@@ -47,6 +47,7 @@ SPEED_KMH = {"BIKE": 25.0, "AMBULANCE": 30.0}
 ATTENDANCE_FAR_KM = 5.0     # a check-in or check-out further than this from the vehicle's area is flagged for review
 PAY_BONUS_MIN_RATING = 4.5  # average rating of the week that earns the weekly bonus
 ATTENDANCE_MAX_HOURS = 16   # still checked in after this long: taken as a forgotten check-out
+ROSTER_LATE_MIN = 15        # a person on the roster not checked in this long after their shift starts is shown as late
 
 # A responder with no GPS ping for this long is shown as stale.
 STALE_LOCATION_SEC = 60

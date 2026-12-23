@@ -17,6 +17,7 @@ type Msg =
   | { type: "patient" }
   | { type: "attendance"; id: number }
   | { type: "duty"; responder_id: number }
+  | { type: "roster" }
   | { type: "reset" };
 
 export interface Live {
@@ -207,7 +208,7 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
           setBookingsVersion((v) => v + 1);
         } else if (msg.type === "patient") {
           setPatientsVersion((v) => v + 1);
-        } else if (msg.type === "attendance" || msg.type === "duty") {
+        } else if (msg.type === "attendance" || msg.type === "duty" || msg.type === "roster") {
           setAttendanceVersion((v) => v + 1);
         } else if (msg.type === "reset") {
           loadAll().catch(() => undefined);

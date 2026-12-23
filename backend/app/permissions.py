@@ -85,6 +85,10 @@ ALL = "*"  # ADMIN holds every permission
 #   attendance.view       GET /attendance, /attendance/week and the photos (personal data of staff); GET /duty (shift
 #                         records: when and where each vehicle went online and offline, and the crew's note)
 #   attendance.review     POST /attendance/{id}/review: approve or reject a record
+#   roster.view           GET /roster/week and /roster/now: the shift plan, its cover, and who is on shift now (names, roles,
+#                         vehicles; no ID numbers), WebSocket "roster"
+#   roster.manage         PUT /roster/{day}/{rider_id}, POST /roster/copy-week: plan shifts
+#                         (a person's own shifts, GET /me/roster, come with attendance.self)
 #   pay.manage            GET /pay/week, GET and PUT /pay/rates and /pay/bonus: what each person earns (ADMIN only)
 #   cases.caller          POST /cases/{id}/caller-cancel, /caller-location and /photos: the user app, only for a case it raised
 #   bookings.view         GET /bookings, /bookings/{id}: customer home-visit and ambulance bookings, WebSocket "booking"
@@ -110,16 +114,16 @@ PERMISSIONS: dict[Role, frozenset[str]] = {
         "cases.assign_hospital", "cases.transition.any", "cases.merge", "cases.clinical", "feedback.give",
         "clinical.view", "patient.edit", "chat.view", "chat.post", "chat.call",
         "ops.view", "hospitals.view", "responders.manage", "master.view", "alerts.view", "alerts.ack", "crew.view",
-        "bookings.view", "bookings.manage",
+        "bookings.view", "bookings.manage", "roster.view",
     }),
     Role.OPERATIONS: frozenset({
         "cases.view", "clinical.view", "cases.assign_hospital", "cases.transition.handover_close", "chat.view", "chat.post", "chat.call", "reports.view",
         "ops.view", "hospitals.view", "master.view", "alerts.view", "alerts.ack", "crew.view", "bookings.view", "bookings.manage",
         "services.manage",
-        "attendance.view", "attendance.review",
+        "attendance.view", "attendance.review", "roster.view", "roster.manage",
     }),
     Role.DOCTOR: frozenset({"cases.view", "patients.view", "alerts.view", "clinical.view", "guidance.give", "cases.decide", "body.mark", "treatment.update", "chat.view", "chat.post", "chat.call"}),
-    Role.AUDITOR: frozenset({"cases.view", "ops.view", "hospitals.view", "master.view", "config.audit_view", "alerts.view", "chat.view", "reports.view", "audit.view", "crew.view"}),
+    Role.AUDITOR: frozenset({"cases.view", "ops.view", "hospitals.view", "master.view", "config.audit_view", "alerts.view", "chat.view", "reports.view", "audit.view", "crew.view", "roster.view"}),
     Role.USER_APP: frozenset({"cases.create", "cases.view_own", "feedback.give", "patient.edit", "customer.self", "cases.caller", "announcements.read"}),
     Role.RESPONDER: frozenset({
         "cases.view_scoped", "cases.transition.assigned", "hospitals.view",
@@ -164,6 +168,8 @@ EDITABLE: tuple[tuple[str, str, str, bool], ...] = (
     ("ops.view", "Fleet and map", "See areas, vehicles and the live numbers", False),
     ("hospitals.view", "Fleet and map", "See hospitals and their beds", False),
     ("responders.manage", "Fleet and map", "Change a vehicle's status", False),
+    ("roster.view", "Fleet and map", "See the shift roster and who is on shift now", False),
+    ("roster.manage", "Fleet and map", "Plan shifts on the roster", False),
     ("patients.view", "Patient records", "Open customers' family profiles and the documents they shared with doctors", True),
     ("bookings.view", "Bookings", "See customer bookings", False),
     ("bookings.manage", "Bookings", "Assign, mark paid and cancel bookings", False),

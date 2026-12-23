@@ -4,6 +4,7 @@ import { can } from "../auth";
 import { actorLabel } from "../format";
 import type { AttendanceRecord, AttendanceSide, AttendanceWeek, CrewRole, DutyRecord, Me, PayBonus, PayRate, PayWeek } from "../types";
 import { Field, FormErrors, Modal, matches, useHiddenErrors, useRemote, useSubmit } from "./admin/ui";
+import { Roster } from "./RosterView";
 import { istTime } from "./ReportsView";
 
 const ROLE: Record<CrewRole, string> = { RIDER: "Bike rider", DRIVER: "Ambulance driver", PARAMEDIC: "Paramedic" };
@@ -22,9 +23,11 @@ type Who = { operator: string; partner_name: string | null };
 const isOwn = (r: Who) => r.operator === "OWN";
 const fleetText = (r: Who) => (isOwn(r) ? "Own" : r.partner_name ?? "Partner");
 
-/** Who worked, where they checked in and out, and the weekly totals that pay is based on. */
+/** Who worked, where they checked in and out, the weekly totals that pay is based on, and the shift roster.
+ * Someone who may see the roster but not attendance (dispatch) gets the roster only. */
 export function AttendanceView({ user, refresh }: { user: Me; refresh: number }) {
-  const [tab, setTab] = useState<"day" | "shifts" | "week" | "pay">("day");
+  const records = can(user, "attendance.view");
+  const [tab, setTab] = useState<"day" | "shifts" | "week" | "pay" | "roster">(records ? "day" : "roster");
   const [day, setDay] = useState(todayIst);
   const [fleet, setFleet] = useState<"" | "own" | "partner">("");
   const [search, setSearch] = useState("");
@@ -34,11 +37,14 @@ export function AttendanceView({ user, refresh }: { user: Me; refresh: number })
     (!fleet || isOwn(r) === (fleet === "own")) && [r.name, r.responder_code, r.partner_name ?? ""].some((t) => matches(t, search));
   return (
     <div className="page">
-      <div className="page-head"><h2>Attendance</h2></div>
+      <div className="page-head"><h2>{records ? "Attendance" : "Roster"}</h2></div>
       <div className="toolbar">
-        <button className={tab === "day" ? "primary" : ""} aria-pressed={tab === "day"} onClick={() => setTab("day")}>Day</button>
-        <button className={tab === "shifts" ? "primary" : ""} aria-pressed={tab === "shifts"} onClick={() => setTab("shifts")}>Shifts</button>
-        <button className={tab === "week" ? "primary" : ""} aria-pressed={tab === "week"} onClick={() => setTab("week")}>Week</button>
+        {records && <>
+          <button className={tab === "day" ? "primary" : ""} aria-pressed={tab === "day"} onClick={() => setTab("day")}>Day</button>
+          <button className={tab === "shifts" ? "primary" : ""} aria-pressed={tab === "shifts"} onClick={() => setTab("shifts")}>Shifts</button>
+          <button className={tab === "week" ? "primary" : ""} aria-pressed={tab === "week"} onClick={() => setTab("week")}>Week</button>
+        </>}
+        {can(user, "roster.view") && records && <button className={tab === "roster" ? "primary" : ""} aria-pressed={tab === "roster"} onClick={() => setTab("roster")}>Roster</button>}
         {can(user, "pay.manage") && <button className={tab === "pay" ? "primary" : ""} aria-pressed={tab === "pay"} onClick={() => setTab("pay")}>Pay</button>}
         <button onClick={() => setDay(addDays(day, -step))} aria-label={byDay ? "Previous day" : "Previous week"}>‹</button>
         <input type="date" value={day} onChange={(e) => e.target.value && setDay(e.target.value)} aria-label="Date" />
@@ -56,6 +62,7 @@ export function AttendanceView({ user, refresh }: { user: Me; refresh: number })
       {tab === "shifts" && <Shifts key={day} day={day} refresh={refresh} search={search} />}
       {tab === "week" && <Week key={day} day={day} refresh={refresh} keep={keep} onDay={(d) => { setDay(d); setTab("day"); }} />}
       {tab === "pay" && <Pay key={day} day={day} refresh={refresh} keep={keep} />}
+      {tab === "roster" && <Roster key={day} day={day} refresh={refresh} keep={keep} canPlan={can(user, "roster.manage")} />}
     </div>
   );
 }

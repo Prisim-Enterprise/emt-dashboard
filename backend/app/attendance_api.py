@@ -25,6 +25,7 @@ def _position(lat: float | None, lng: float | None) -> None:
 
 async def _changed(attendance_id: int) -> None:
     await hub.broadcast({"type": "attendance", "id": attendance_id})
+    await hub.broadcast({"type": "roster"})  # "On shift now" compares the plan with check-ins
 
 
 @router.get("/api/me/attendance")

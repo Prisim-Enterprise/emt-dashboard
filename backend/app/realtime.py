@@ -46,6 +46,8 @@ MESSAGE_PERMISSION: dict[str, str | None] = {
     "attendance": "attendance.view",
     # A vehicle went online or offline: only its id, so the Attendance page re-fetches the shift records.
     "duty": "attendance.view",
+    # The shift roster changed, or someone checked in or out (who is on shift now): carries nothing, the page re-fetches.
+    "roster": "roster.view",
 }
 WS_CLOSE_UNAUTHORIZED = 4401  # missing, bad or expired token
 WS_CLOSE_FORBIDDEN = 4403     # valid token, but this role may not use the live feed
