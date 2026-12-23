@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { http } from "../../api";
 import type { CrewRole, CrewShift, IdType, Readiness, Responder, Rider } from "../../types";
-import { ActiveToggle, Field, FormModal, StatusPill, Toolbar, Warnings, matches, useRemote, useSubmit } from "./ui";
+import { ActiveToggle, Field, FormModal, ProfilePhoto, StatusPill, Toolbar, Warnings, matches, useRemote, useSubmit } from "./ui";
 
 const ROLE_LABEL: Record<CrewRole, string> = { RIDER: "Bike rider", DRIVER: "Ambulance driver", PARAMEDIC: "Paramedic" };
 const READINESS_LABEL: Record<Readiness, string> = { READY: "Ready", READY_WITH_WARNINGS: "Ready with warnings", NOT_READY: "Not ready" };
@@ -120,6 +120,7 @@ function RiderForm({ existing, fleet, onClose, onSaved }: {
   const noun = v.crew_role === "RIDER" ? "bike" : "ambulance";
   return (
     <FormModal title={existing ? `Edit ${existing.name}` : "New person"} onClose={onClose} onSubmit={save} submit={s} wide>
+      {existing?.photo_at && <ProfilePhoto key={existing.photo_at} path={`/admin/riders/${existing.id}/photo`} name={existing.name} at={existing.photo_at} />}
       <Field label="Name" error={s.fields.name}><input value={v.name} onChange={set("name")} required autoFocus /></Field>
       <Field label="Mobile number" error={s.fields.phone} hint="Sign-in codes are sent here"><input type="tel" value={v.phone} onChange={set("phone")} required /></Field>
       <Field label="Role" error={s.fields.crew_role}>

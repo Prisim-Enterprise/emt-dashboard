@@ -379,6 +379,8 @@ export interface Rider {
   id_type: IdType | null; id_number: string | null; licence_no: string | null; licence_expiry: string | null;
   /** What must still be entered before this person can check in or go online. */
   missing_details: string[];
+  /** When they last added a photo in their app (null: none). Fetched from /admin/riders/{id}/photo. */
+  photo_at: string | null;
 }
 
 export type IdType = "AADHAAR" | "PAN" | "VOTER_ID" | "PASSPORT";

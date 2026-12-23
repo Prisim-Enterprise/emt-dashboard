@@ -495,7 +495,10 @@ CREATE TABLE IF NOT EXISTS riders (
     last_login_at TEXT,
     crew_role TEXT NOT NULL DEFAULT 'RIDER' CHECK (crew_role IN ('RIDER', 'DRIVER', 'PARAMEDIC')),  -- RIDER: on a bike; the others: on an ambulance
     -- Entered by the dashboard team before the person can work (crew.missing_details). Aadhaar: the last 4 digits only.
-    id_type TEXT, id_number TEXT, licence_no TEXT, licence_expiry TEXT
+    id_type TEXT, id_number TEXT, licence_no TEXT, licence_expiry TEXT,
+    -- The face photo the person added in their app after a phone sign-in (a file under profile/). A bike's password
+    -- sign-in is nobody, so its photo stays on the account (user_profiles).
+    photo TEXT, photo_mime TEXT, photo_at TEXT
 );
 -- A person's working day: check-in and check-out, each with a photo (a file in UPLOAD_DIR/attendance) and a position.
 -- day: the India-time date of the check-in. distance_km: from the centre of the vehicle's area at that moment.
@@ -890,7 +893,7 @@ def lock_conn():
 
 # Bump when SCHEMA / AUTH_SCHEMA / migrate() change. A PostgreSQL database that already carries this version skips the DDL at
 # start-up (a serverless function cold-starts often, and 60 CREATE statements per start is wasted work and a race).
-SCHEMA_VERSION = "15"  # 15: bookings.cancel_reason, cancelled_by; 14: user_profiles.photo; 13: duty_logs, crew_shifts.end_note; 12: app_disconnects, app_connection_log (10 on main before the rider work was merged); 11: attendance, pay rates and bonus, person details, responder_assignments.pushed_at; 10: riders and crew, push, responder SOS, shifts; 9: cases.deleted_at (admin delete); 8: role_permission_overrides; 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case; 6: user_profiles, rented vehicles; 7: announcements
+SCHEMA_VERSION = "16"  # 16: riders.photo (one photo per person); 15: bookings.cancel_reason, cancelled_by; 14: user_profiles.photo; 13: duty_logs, crew_shifts.end_note; 12: app_disconnects, app_connection_log (10 on main before the rider work was merged); 11: attendance, pay rates and bonus, person details, responder_assignments.pushed_at; 10: riders and crew, push, responder SOS, shifts; 9: cases.deleted_at (admin delete); 8: role_permission_overrides; 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case; 6: user_profiles, rented vehicles; 7: announcements
 _PG_LOCK = 7_243_001  # advisory-lock key that serialises schema creation between instances starting at the same time
 
 
@@ -1168,6 +1171,7 @@ def _migrate(c: sqlite3.Connection) -> None:
         _add_column(c, "crew_shifts", "end_note", "TEXT")
         for column in ("photo", "photo_mime", "photo_at"):
             _add_column(c, "user_profiles", column, "TEXT")
+            _add_column(c, "riders", column, "TEXT")
         if "crew_role" not in _columns(c, "attendance"):
             _add_column(c, "attendance", "crew_role", "TEXT CHECK (crew_role IN ('RIDER', 'DRIVER', 'PARAMEDIC'))")
             c.execute("UPDATE attendance SET crew_role = (SELECT d.crew_role FROM riders d WHERE d.id = attendance.rider_id)")

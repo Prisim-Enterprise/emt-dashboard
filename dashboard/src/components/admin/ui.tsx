@@ -1,6 +1,6 @@
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
-import { ApiError, http } from "../../api";
+import { ApiError, blobUrl, http } from "../../api";
 
 // Small building blocks shared by the admin screens.
 
@@ -254,3 +254,23 @@ export function useRemote<T>(path: string | null, refresh: unknown = 0) {
 
 export const matches = (text: string, query: string) => text.toLowerCase().includes(query.trim().toLowerCase());
 export const num = (v: string): number | undefined => (v.trim() === "" || Number.isNaN(Number(v)) ? undefined : Number(v));
+
+/** The photo a person added in their app, fetched with the admin's token from [path]. */
+export function ProfilePhoto({ path, name, at }: { path: string; name: string; at: string }) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let made: string | null = null;
+    let live = true;
+    blobUrl(path)
+      .then((u) => { made = u; if (live) setUrl(u); else URL.revokeObjectURL(u); })
+      .catch(() => live && setFailed(true));
+    return () => { live = false; if (made) URL.revokeObjectURL(made); };
+  }, [path]);
+  return (
+    <div className="profile-photo">
+      {url ? <img src={url} alt={`Photo of ${name}`} /> : <div className="muted small">{failed ? "Photo unavailable" : "Loading photo…"}</div>}
+      <div className="muted small">Added in the app on {new Date(at).toLocaleString()}</div>
+    </div>
+  );
+}
