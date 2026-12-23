@@ -821,18 +821,22 @@ _clock_override: datetime | None = None
 
 class clock_override:
     """Make now_iso() return a fixed instant while the block runs. The escalation pass uses it so that everything it
-    writes is stamped with the pass's own (possibly injected) clock. Only for synchronous code on the event loop."""
+    writes is stamped with the pass's own (possibly injected) clock. Only for synchronous code on the event loop.
+    Blocks nest: leaving one puts back the clock that was in force before it (a pass inside a test's moved clock must
+    not reset the test to the real time)."""
 
     def __init__(self, at: datetime) -> None:
         self.at = at
+        self._before: datetime | None = None
 
     def __enter__(self) -> None:
         global _clock_override
+        self._before = _clock_override
         _clock_override = self.at
 
     def __exit__(self, *_) -> None:
         global _clock_override
-        _clock_override = None
+        _clock_override = self._before
 
 
 def now_iso() -> str:
