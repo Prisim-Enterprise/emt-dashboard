@@ -1474,6 +1474,9 @@ def get_rider(rider_id: int) -> dict | None:
     """`user_id` is the bike's own account, the one a rider acts as (None: the bike has no active account)."""
     rider = _one(_RIDER_SELECT + " WHERE d.id = ?", (rider_id,))
     if rider:
+        # Where the photo file is stays inside; `photo_at` says whether there is one.
+        rider.pop("photo", None)
+        rider.pop("photo_mime", None)
         rider["missing_details"] = crew_rules.missing_details(rider, datetime.now(_IST).date().isoformat())
     return rider
 

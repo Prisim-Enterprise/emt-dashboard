@@ -1,10 +1,10 @@
-import { useEffect, useState } from "react";
-import { blobUrl, http } from "../../api";
+import { useState } from "react";
+import { http } from "../../api";
 import type { AdminUser, Me, Priority, Role, Status } from "../../types";
 import { STATUS_LABEL } from "../../format";
 import { href } from "../../router";
 import { ROLE_LABEL } from "../../auth";
-import { ConfirmDialog, Field, FormModal, Modal, StatusPill, Toolbar, matches, useRemote, useSubmit } from "./ui";
+import { ConfirmDialog, Field, FormModal, Modal, ProfilePhoto, StatusPill, Toolbar, matches, useRemote, useSubmit } from "./ui";
 
 const STAFF: Role[] = ["ADMIN", "DISPATCH", "OPERATIONS", "DOCTOR", "AUDITOR"];
 const DEVICE: Role[] = ["USER_APP", "RESPONDER", "HOSPITAL"];
@@ -209,25 +209,6 @@ interface UserProfile {
   updated_by: string | null;
 }
 /** The photo the rider or crew added in their app. It is fetched with the admin's sign-in, never by a public link. */
-function ProfilePhoto({ userId, name, at }: { userId: number; name: string; at: string }) {
-  const [url, setUrl] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    let made: string | null = null;
-    let live = true;
-    blobUrl(`/admin/users/${userId}/photo`)
-      .then((u) => { made = u; if (live) setUrl(u); else URL.revokeObjectURL(u); })
-      .catch(() => live && setFailed(true));
-    return () => { live = false; if (made) URL.revokeObjectURL(made); };
-  }, [userId]);
-  return (
-    <div className="profile-photo">
-      {url ? <img src={url} alt={`Photo of ${name}`} /> : <div className="muted small">{failed ? "Photo unavailable" : "Loading photo…"}</div>}
-      <div className="muted small">Added in the app on {new Date(at).toLocaleString()}</div>
-    </div>
-  );
-}
-
 interface ProfileField { key: ProfileKey; label: string; kind?: "date" | "long" | "email" | "tel"; options?: string[]; expiry?: boolean }
 const PROFILE_SECTIONS: { title: string; fields: ProfileField[] }[] = [
   { title: "Personal details", fields: [
@@ -340,7 +321,7 @@ function UserProfileDialog({ user, onClose }: { user: AdminUser; onClose: () => 
         <div className="profile">
           <section>
             <h3>Account</h3>
-            {p.photo_at && <ProfilePhoto key={p.photo_at} userId={p.user.id} name={p.user.display_name} at={p.photo_at} />}
+            {p.photo_at && <ProfilePhoto key={p.photo_at} path={`/admin/users/${p.user.id}/photo`} name={p.user.display_name} at={p.photo_at} />}
             <dl className="facts">
               <div><dt>Username</dt><dd><b>{p.user.username}</b></dd></div>
               <div><dt>Role</dt><dd><span className={`role-badge role-${p.user.role}`}>{ROLE_LABEL[p.user.role]}</span> <StatusPill active={p.user.active} /></dd></div>

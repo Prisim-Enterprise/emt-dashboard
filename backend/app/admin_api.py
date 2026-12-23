@@ -388,6 +388,13 @@ async def riders(_: User = Depends(require("users.manage"))):
     return master.list_riders()
 
 
+@router.get("/api/admin/riders/{rider_id}/photo")
+async def get_rider_photo(rider_id: int, _: User = Depends(require("users.manage"))):
+    """The photo the person added in their app after signing in with their phone (404 when they have not)."""
+    data, mime = await profile_photo.load(0, rider_id)
+    return Response(content=data, media_type=mime, headers={"Cache-Control": "private, no-store"})
+
+
 # ---------------------------------------------------------------- rules and alert settings
 
 @router.put("/api/admin/rules/sla/{priority}")
@@ -470,15 +477,16 @@ my_vehicle = require("responders.self")
 
 @router.post("/api/me/photo")
 async def put_my_photo(background: BackgroundTasks, photo: UploadFile = File(...), user: User = Depends(my_vehicle)):
-    """A bike or ambulance account adds or replaces its profile photo (`multipart/form-data`, field `photo`, JPG or PNG,
-    4 MB). Admins see it in the account's profile."""
+    """Adds or replaces the profile photo (`multipart/form-data`, field `photo`, JPG or PNG, 4 MB). After a phone
+    sign-in it is the person's own (admins see it under Riders and crew); a bike signed in with its password keeps one
+    for the account (admins see it in the account's profile)."""
     background.add_task(customer.purge_files)  # the photo it replaces
-    return await profile_photo.save(user.id, await photo.read(profile_photo.MAX_BYTES + 1), user.actor)
+    return await profile_photo.save(user.id, await photo.read(profile_photo.MAX_BYTES + 1), user.actor, user.rider_id)
 
 
 @router.get("/api/me/photo")
 async def get_my_photo(user: User = Depends(my_vehicle)):
-    data, mime = await profile_photo.load(user.id)
+    data, mime = await profile_photo.load(user.id, user.rider_id)
     return Response(content=data, media_type=mime, headers={"Cache-Control": "private, no-store"})
 
 

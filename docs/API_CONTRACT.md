@@ -1346,7 +1346,7 @@ Authorization: Bearer <token>
 
 #### `POST /api/me/photo`
 
-Add or replace the profile photo of the signed-in bike or ambulance account, so the dashboard team can see who has the vehicle. `multipart/form-data` with one field, `photo` (JPG or PNG, 4 MB). Admins see it in the account's profile on the dashboard.
+Add or replace the profile photo, so the dashboard team can see who has the vehicle. `multipart/form-data` with one field, `photo` (JPG or PNG, 4 MB). After a phone sign-in the photo is the person's own: the driver and the paramedic of one ambulance, or two riders of one bike, each keep theirs, and admins see it under Riders and crew. A bike signed in with its password keeps one photo for the account, which admins see in the account's profile.
 
 **Request**
 ```http
@@ -1363,7 +1363,7 @@ Authorization: Bearer <token>
 
 #### `GET /api/me/photo`
 
-The photo itself, as the image file. `404` when the account has none yet.
+The photo itself, as the image file: the person's after a phone sign-in, otherwise the account's. `404` when there is none yet.
 
 
 #### `GET /api/meta`
@@ -2777,7 +2777,7 @@ same locations as section 0. The endpoints it may call are exactly the rider app
 | `GET /api/responders/{responder_id}/assignments` | Its mission history: times and how each case ended (see 2.3) |
 | `GET /api/me/duty` | Its shift records: when and where it went online and offline (see 2.3) |
 | `GET /api/me/attendance` | The signed-in person's attendance and missing details (see 2.3) |
-| `POST /api/me/photo`, `GET /api/me/photo` | The account's profile photo, which admins see on the dashboard (see 2.3) |
+| `POST /api/me/photo`, `GET /api/me/photo` | The profile photo (the person's after a phone sign-in, otherwise the account's), which admins see on the dashboard (see 2.3) |
 | `POST /api/me/attendance/check-in`, `POST /api/me/attendance/check-out` | Start and end the working day with a photo and position (see 2.3) |
 | `GET /api/responders` | Its own record only |
 | `GET /api/hospitals` | Destination hospital, beds and specialties (read only) |
