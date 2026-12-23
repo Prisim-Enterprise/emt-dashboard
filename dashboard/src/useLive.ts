@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, http } from "./api";
 import { can, updateUser } from "./auth";
 import { openLive, type LiveLink } from "./live";
-import type { AlertItem, Area, Case, ChatMessage, Hospital, Me, Responder, Stats } from "./types";
+import type { AlertItem, Area, Case, ChatMessage, CrewShift, Hospital, Me, Responder, Stats } from "./types";
 
 type Msg =
   | { type: "case"; case: Case }
@@ -12,8 +12,11 @@ type Msg =
   | { type: "config"; entity: string; action: string; id: number | string | null }
   | { type: "hospital"; hospital: Hospital }
   | { type: "chat"; case_id: number; message: ChatMessage }
+  | { type: "crew_shift"; shift: CrewShift }
   | { type: "booking"; id: string }
   | { type: "patient" }
+  | { type: "attendance"; id: number }
+  | { type: "duty"; responder_id: number }
   | { type: "reset" };
 
 export interface Live {
@@ -38,6 +41,8 @@ export interface Live {
   bookingsVersion: number;
   /** Bumps when a customer changes a family profile or a shared document; the Patients page refetches. */
   patientsVersion: number;
+  /** Bumps when someone checks in or out, a record is reviewed, or a vehicle goes online or offline; the Attendance page refetches. */
+  attendanceVersion: number;
   /** Unread chat messages per case id (only cases with some). */
   unread: Map<number, number>;
   /** The newest chat message pushed live. */
@@ -73,6 +78,7 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
   const [configVersion, setConfigVersion] = useState(0);
   const [bookingsVersion, setBookingsVersion] = useState(0);
   const [patientsVersion, setPatientsVersion] = useState(0);
+  const [attendanceVersion, setAttendanceVersion] = useState(0);
   const [unread, setUnread] = useState(new Map<number, number>());
   const [lastChat, setLastChat] = useState<ChatMessage | null>(null);
   const visibleChat = useRef<number | null>(null);
@@ -120,6 +126,7 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
         setConnected(true);
         setLiveError(null);
         loadAll().catch(() => undefined); // catch up on anything missed while disconnected (a 401 logs out via api.ts)
+        setBookingsVersion((v) => v + 1); // a booking made while disconnected: the list and its pop-up catch up too
        },
        onClose: (reason) => {
         setConnected(false);
@@ -193,10 +200,15 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
             if (seeOps) api.stats().then(setStats).catch(() => undefined);
             setConfigVersion((v) => v + 1);
           }, 400);
+        } else if (msg.type === "crew_shift") {
+          // Ambulance crew went on or off duty or did a vehicle check: the screens that show it refetch.
+          setConfigVersion((v) => v + 1);
         } else if (msg.type === "booking") {
           setBookingsVersion((v) => v + 1);
         } else if (msg.type === "patient") {
           setPatientsVersion((v) => v + 1);
+        } else if (msg.type === "attendance" || msg.type === "duty") {
+          setAttendanceVersion((v) => v + 1);
         } else if (msg.type === "reset") {
           loadAll().catch(() => undefined);
         }
@@ -236,7 +248,7 @@ export function useLive(user: Me, onAlert?: AlertHandler): Live {
     }
   }, []);
 
-  return { cases, cancelled, responders, hospitals, areas, stats, alerts, applyAlert, connected, liveError, lastCaseUpdate, configVersion, bookingsVersion, patientsVersion, unread, lastChat, setChatVisible };
+  return { cases, cancelled, responders, hospitals, areas, stats, alerts, applyAlert, connected, liveError, lastCaseUpdate, configVersion, bookingsVersion, patientsVersion, attendanceVersion, unread, lastChat, setChatVisible };
 }
 
 /** Re-renders every second so timers and SLA countdowns stay live. */

@@ -32,6 +32,7 @@ os.environ["EMT_ESCALATION_INTERVAL_SEC"] = "0"  # tests run the escalation pass
 os.environ["EMT_SCRYPT_N"] = "16"  # near-zero hashing cost: every reset re-hashes ~50 demo accounts
 os.environ["EMT_UPLOAD_DIR"] = os.path.join(tempfile.mkdtemp(), "uploads")  # uploaded test files never land in backend/uploads
 os.environ["EMT_SUPABASE_URL"] = "https://test-project.supabase.invalid"  # phone sign-in on; tests install their own signing key
+os.environ["EMT_FIREBASE_PROJECT_ID"] = "test-firebase-project"  # Firebase sign-in on; tests install their own signing key
 
 def _test_signing_key() -> str:
     """A throwaway ES256 key (JWK as JSON) so the Realtime-token endpoint works in tests. Not a real credential."""

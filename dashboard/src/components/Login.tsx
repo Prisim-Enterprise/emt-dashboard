@@ -31,7 +31,7 @@ function LoginVisual() {
   }
   return (
     <div className="login-figure">
-      <BodyFigure view="front" marks={[]} canMark={false} selected={null} onSelect={() => undefined}
+      <BodyFigure drawn view="front" marks={[]} canMark={false} selected={null} onSelect={() => undefined}
         linked={none} vitalState={noTint} activeMark={null} onHoverMark={() => undefined} />
     </div>
   );

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
-import { ALERT_LABEL, isMuted, playAlarm } from "./alerts";
+import { ALARM_TYPES, ALERT_LABEL, isMuted, playAlarm } from "./alerts";
 import { can, logout } from "./auth";
 import { AdminView, adminPages } from "./components/admin/AdminView";
 import { AlertBell, AlertToasts, type AlertToast } from "./components/AlertBell";
+import { AttendanceView } from "./components/AttendanceView";
 import { AuditView } from "./components/AuditView";
 import { OperationsView } from "./components/OperationsView";
 import { PatientView } from "./components/PatientView";
@@ -45,7 +46,7 @@ export default function App({ user }: { user: Me }) {
     const escalated = event === "updated" && alert.escalation_level > (previous?.escalation_level ?? 0);
     if (event === "created" && alert.severity === "CRITICAL") pushToast(alert, label);
     else if (escalated) pushToast(alert, `Escalated: ${label}`);
-    if ((event === "created" || escalated) && alert.alert_type === "NEW_CRITICAL_SOS" && !isMuted()) playAlarm();
+    if ((event === "created" || escalated) && ALARM_TYPES.has(alert.alert_type) && !isMuted()) playAlarm();
   }, [pushToast]);
 
   const live = useLive(user, onAlert);
@@ -66,12 +67,13 @@ export default function App({ user }: { user: Me }) {
     ops: can(user, "cases.view"),
     bookings: can(user, "bookings.view"),
     patients: can(user, "patients.view"),
+    attendance: can(user, "attendance.view"),
     admin: adminPages(user).length > 0,
     reports: can(user, "reports.view"),
     audit: can(user, "audit.view"),
     case: can(user, "cases.view") && can(user, "clinical.view"),
   };
-  const first = (["ops", "bookings", "patients", "admin", "reports", "audit"] as const).find((v) => allowed[v]);
+  const first = (["ops", "bookings", "patients", "attendance", "admin", "reports", "audit"] as const).find((v) => allowed[v]);
   const view = allowed[route.view] ? route.view : first;
 
   // A view this user may not open (typed or bookmarked) falls back to their first allowed one.
@@ -83,6 +85,7 @@ export default function App({ user }: { user: Me }) {
     allowed.ops && { key: "ops", label: "Operations", href: href("ops"), active: view === "ops" || view === "case" },
     allowed.bookings && { key: "bookings", label: "Bookings", href: href("bookings"), active: view === "bookings" },
     allowed.patients && { key: "patients", label: "Patients", href: href("patients"), active: view === "patients" },
+    allowed.attendance && { key: "attendance", label: "Attendance", href: href("attendance"), active: view === "attendance" },
     allowed.admin && { key: "admin", label: "Admin", href: href("admin"), active: view === "admin" },
     allowed.reports && { key: "reports", label: "Reports", href: href("reports"), active: view === "reports" },
     allowed.audit && { key: "audit", label: "Audit log", href: href("audit"), active: view === "audit" },
@@ -102,6 +105,7 @@ export default function App({ user }: { user: Me }) {
       {view === "case" && <PatientView key={route.page} user={user} caseId={Number(route.page)} live={live} now={now} onError={notify} />}
       {view === "bookings" && <BookingsView user={user} refresh={live.bookingsVersion} open={route.page} />}
       {view === "patients" && <PatientsView page={route.page} refresh={live.patientsVersion} />}
+      {view === "attendance" && <AttendanceView user={user} refresh={live.attendanceVersion} />}
       {view === "admin" && <AdminView user={user} page={route.page} refresh={live.configVersion} />}
       {view === "reports" && <ReportsView page={route.page} onOpenCase={openCase} />}
       {view === "audit" && <AuditView onOpenCase={openCase} />}

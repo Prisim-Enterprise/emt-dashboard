@@ -1,6 +1,7 @@
 import type { KeyboardEvent, ReactNode } from "react";
-import { FINDING_LABEL, REGION_LABEL, URGENT_FINDINGS } from "../body";
+import { FINDING_LABEL, REGION_LABEL } from "../body";
 import type { BodyMark, BodyRegion } from "../types";
+import bodyFront from "../assets/body-front.webp";
 
 /**
  * The patient's body figure: a muscle anatomy illustration drawn for this dashboard (front and back): deep red
@@ -129,8 +130,46 @@ function copies(view: BodyView): Copy[] {
   return out;
 }
 
+/* ---------------------------------------------------------------- the front view: a rendered image with clickable areas
+ * Coordinates are pixels of dashboard/src/assets/body-front.webp (1024 x 1536). The patient's right side is on the
+ * viewer's left and is mirrored for the left side. Replace the image only with one in the same pose and size, or
+ * move these shapes to match. */
+const PW = 1024;
+const PH = 1536;
+type Spot = { d: string; a: [number, number] };
+const PHOTO_CENTER: Partial<Record<BodyRegion, Spot>> = {
+  HEAD: { d: "M512,22 C560,22 590,62 590,112 C590,160 565,205 512,212 C459,205 434,160 434,112 C434,62 464,22 512,22 Z", a: [512, 52] },
+  FACE: { d: "M512,84 C548,84 566,104 566,136 C566,172 546,202 512,208 C478,202 458,172 458,136 C458,104 476,84 512,84 Z", a: [512, 150] },
+  NECK: { d: "M468,196 L556,196 L580,252 L444,252 Z", a: [512, 228] },
+  ABDOMEN_UPPER: { d: "M388,388 L430,412 L512,422 L594,412 L636,388 L628,505 L396,505 Z", a: [512, 462] },
+  ABDOMEN_LOWER: { d: "M396,505 L628,505 L616,612 L512,640 L408,612 Z", a: [512, 572] },
+  PELVIS: { d: "M408,612 L512,640 L616,612 L590,700 L512,772 L434,700 Z", a: [512, 700] },
+};
+const PHOTO_SIDE: [string, Spot][] = [
+  ["SHOULDER", { d: "M444,252 L380,244 L322,275 L298,335 L296,396 L366,372 L396,302 Z", a: [348, 312] }],
+  ["CHEST", { d: "M396,302 L444,252 L512,262 L512,422 L430,412 L388,388 L366,372 Z", a: [442, 346] }],
+  ["UPPER_ARM", { d: "M296,396 L366,372 L388,388 L374,505 L346,522 L272,510 L280,440 Z", a: [330, 446] }],
+  ["FOREARM", { d: "M272,510 L346,522 L368,512 L314,682 L240,682 L250,590 Z", a: [296, 594] }],
+  ["HAND", { d: "M240,682 L314,682 L308,762 L292,852 L234,852 L198,762 Z", a: [264, 752] }],
+  ["THIGH", { d: "M396,505 L408,612 L434,700 L512,772 L508,962 L496,1002 L404,1002 L376,880 L362,740 L374,600 Z", a: [440, 852] }],
+  ["KNEE", { d: "M400,1002 L498,1002 L498,1092 L396,1092 Z", a: [454, 1046] }],
+  ["LOWER_LEG", { d: "M396,1092 L498,1092 L494,1252 L474,1336 L412,1336 L384,1180 Z", a: [450, 1204] }],
+  ["FOOT", { d: "M400,1336 L482,1336 L492,1442 L472,1492 L368,1492 L362,1452 Z", a: [430, 1420] }],
+];
+interface PhotoArea { region: BodyRegion; d: string; mirror: boolean; anchor: [number, number] }
+const PHOTO_AREAS: PhotoArea[] = [
+  // head first, face on top of it; then the limbs and the trunk
+  ...(Object.entries(PHOTO_CENTER) as [BodyRegion, Spot][]).map(([region, s]) => ({ region, d: s.d, mirror: false, anchor: s.a })),
+  ...PHOTO_SIDE.flatMap(([name, s]): PhotoArea[] => [
+    { region: `${name}_R` as BodyRegion, d: s.d, mirror: false, anchor: s.a },
+    { region: `${name}_L` as BodyRegion, d: s.d, mirror: true, anchor: [PW - s.a[0], s.a[1]] },
+  ]),
+];
+const PHOTO_MIRROR = `translate(${PW} 0) scale(-1 1)`;
+
 /** Where a region's pin goes on this view (the first copy that draws it). */
 export function regionAnchor(view: BodyView, region: BodyRegion): [number, number] | null {
+  if (view === "front") return PHOTO_AREAS.find((a) => a.region === region)?.anchor ?? null;
   return copies(view).find((c) => c.region === region)?.anchor ?? null;
 }
 
@@ -156,9 +195,42 @@ interface Props {
   vitalState: Map<BodyRegion, "warn" | "crit">;
   activeMark: number | null;
   onHoverMark: (id: number | null) => void;
+  /** The marked area whose details are open, and what a click on a dot does. */
+  openRegion?: BodyRegion | null;
+  onPickMark?: (r: BodyRegion) => void;
+  /** Always the drawn figure, also for the front (the sign-in page's fallback picture). */
+  drawn?: boolean;
 }
 
-export function BodyFigure({ view, marks, canMark, selected, onSelect, linked, vitalState, activeMark, onHoverMark }: Props) {
+/** Where a point of the figure sits inside its box: CSS percentages, and which half of the box it is in. */
+export function figurePercent(view: BodyView, at: [number, number]): { style: { left: string; top: string }; rightHalf: boolean; lowerHalf: boolean } {
+  const x = at[0] / (view === "front" ? PW : W);
+  const y = at[1] / (view === "front" ? PH : 720);
+  return { style: { left: `${x * 100}%`, top: `${y * 100}%` }, rightHalf: x >= 0.5, lowerHalf: y > 0.55 };
+}
+
+interface PinProps { region: BodyRegion; at: [number, number]; text: string; active: boolean; ids: number[] }
+
+function Pins({ pins, scale, onPickMark, onHoverMark }: { pins: PinProps[]; scale: number; onPickMark?: (r: BodyRegion) => void; onHoverMark: (id: number | null) => void }) {
+  return (
+    <>
+      {pins.map((p) => (
+        <g key={p.region} className={`pin ${p.active ? "active" : ""}`} transform={`translate(${p.at[0]} ${p.at[1]}) scale(${scale})`}
+          role={onPickMark ? "button" : undefined} tabIndex={onPickMark ? 0 : undefined} aria-label={`${p.text}. Show details`}
+          onClick={onPickMark ? (e) => { e.stopPropagation(); onPickMark(p.region); } : undefined}
+          onKeyDown={onPickMark ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onPickMark(p.region); } } : undefined}
+          onMouseEnter={() => onHoverMark(p.ids[0])} onMouseLeave={() => onHoverMark(null)}>
+          <title>{p.text}</title>
+          <circle className="pin-halo" r="15" />
+          <circle className="pin-dot" r="9.5" />
+        </g>
+      ))}
+    </>
+  );
+}
+
+export function BodyFigure({ view, marks, canMark, selected, onSelect, linked, vitalState, activeMark, onHoverMark, openRegion, onPickMark, drawn }: Props) {
+  const photo = view === "front" && !drawn;
   const list = copies(view);
   const byRegion = new Map<BodyRegion, BodyMark[]>();
   for (const m of marks) byRegion.set(m.region, [...(byRegion.get(m.region) ?? []), m]);
@@ -167,18 +239,42 @@ export function BodyFigure({ view, marks, canMark, selected, onSelect, linked, v
     if (canMark && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onSelect(r); }
   };
 
-  // One pin per marked region visible on this view, with a label pill on the outer side.
+  // One dot per marked region visible on this view; a click opens its details.
   const pins = [...byRegion.entries()].flatMap(([region, ms]) => {
-    const at = list.find((c) => c.region === region)?.anchor;
+    const at = photo ? PHOTO_AREAS.find((a) => a.region === region)?.anchor : list.find((c) => c.region === region)?.anchor;
     if (!at) return [];
-    const urgent = ms.some((m) => URGENT_FINDINGS.includes(m.finding));
-    const text = `${FINDING_LABEL[ms[0].finding]}${ms.length > 1 ? ` +${ms.length - 1}` : ""}`;
-    const w = text.length * 6.3 + 26;
-    const right = at[0] >= W / 2;
-    const lx = right ? at[0] + 16 : at[0] - 16 - w;
-    const active = ms.some((m) => m.id === activeMark);
-    return [{ region, at, urgent, text, w, lx, active, ids: ms.map((m) => m.id) }];
+    const text = `${REGION_LABEL[region]}: ${[...new Set(ms.map((m) => FINDING_LABEL[m.finding]))].join(", ")}`;
+    const active = region === openRegion || ms.some((m) => m.id === activeMark);
+    return [{ region, at, text, active, ids: ms.map((m) => m.id) }];
   });
+
+  if (photo) {
+    return (
+      <svg viewBox={`0 0 ${PW} ${PH}`} className="body-svg photo" role="group" aria-label="Patient body figure, front view">
+        <image href={bodyFront} width={PW} height={PH} />
+        {PHOTO_AREAS.map((a) => {
+          const state = vitalState.get(a.region);
+          const cls = [
+            "region", canMark && "can-mark", selected === a.region && "selected", linked.has(a.region) && "linked",
+            byRegion.has(a.region) && "marked", state === "crit" && "vital-crit", state === "warn" && "vital-warn",
+          ].filter(Boolean).join(" ");
+          const n = byRegion.get(a.region)?.length ?? 0;
+          return (
+            <g
+              key={a.region} className={cls} data-region={a.region} transform={a.mirror ? PHOTO_MIRROR : undefined}
+              role={canMark ? "button" : undefined} tabIndex={canMark ? 0 : undefined}
+              aria-label={`${REGION_LABEL[a.region]}${n ? `, ${n} mark${n > 1 ? "s" : ""}` : ""}`}
+              onClick={canMark ? () => onSelect(a.region) : undefined} onKeyDown={key(a.region)}
+            >
+              <title>{REGION_LABEL[a.region]}</title>
+              <path className="hl" d={a.d} />
+            </g>
+          );
+        })}
+        <Pins pins={pins} scale={PW / W} onPickMark={onPickMark} onHoverMark={onHoverMark} />
+      </svg>
+    );
+  }
 
   return (
     <svg viewBox="0 0 360 720" className="body-svg" role="group" aria-label={`Patient body figure, ${view} view`}>
@@ -303,19 +399,7 @@ export function BodyFigure({ view, marks, canMark, selected, onSelect, linked, v
         </g>
       )}
 
-      {pins.map((p) => (
-        <g key={p.region} className={`pin ${p.urgent ? "crit" : ""} ${p.active ? "active" : ""}`}
-          onMouseEnter={() => onHoverMark(p.ids[0])} onMouseLeave={() => onHoverMark(null)}>
-          <line x1={p.at[0]} y1={p.at[1]} x2={p.lx + (p.at[0] >= W / 2 ? 0 : p.w)} y2={p.at[1]} stroke="#ffffff" strokeWidth="1.5" />
-          <circle className="pin-ring" cx={p.at[0]} cy={p.at[1]} r="8" />
-          <circle className="pin-core" cx={p.at[0]} cy={p.at[1]} r="3.5" />
-          <g className="pin-label" transform={`translate(${p.lx} ${p.at[1] - 12})`}>
-            <rect width={p.w} height="24" rx="12" />
-            <circle className="dotc" cx="13" cy="12" r="3.5" />
-            <text x="22" y="16">{p.text}</text>
-          </g>
-        </g>
-      ))}
+      <Pins pins={pins} scale={1} onPickMark={onPickMark} onHoverMark={onHoverMark} />
     </svg>
   );
 }

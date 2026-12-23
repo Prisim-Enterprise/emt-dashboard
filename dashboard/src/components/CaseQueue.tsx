@@ -1,7 +1,9 @@
+import { Icon } from "./icons";
 import { useState } from "react";
 import { liveSla } from "../flow";
-import { PRIORITY_RANK, STATUS_LABEL, since } from "../format";
-import type { AlertItem, Area, Case } from "../types";
+import { PRIORITY_RANK, STATUS_LABEL, caseClock, since } from "../format";
+import type { AlertItem, Area, Case, Responder } from "../types";
+import { AmbulanceBoard, ambulanceStep } from "./AmbulanceBoard";
 
 interface Props {
   cases: Case[];
@@ -19,9 +21,12 @@ interface Props {
   guidanceDesk?: boolean;
   /** Unread chat messages per case id. */
   unreadByCase?: Map<number, number>;
+  /** For the Ambulances tab; empty for roles that do not see the fleet, which hides the tab. */
+  ambulances?: Responder[];
 }
 
-export function CaseQueue({ cases, cancelled = [], areas, selectedId, onSelect, now, actionable, alertsByCase, guidanceDesk, unreadByCase }: Props) {
+export function CaseQueue({ cases, cancelled = [], areas, selectedId, onSelect, now, actionable, alertsByCase, guidanceDesk, unreadByCase, ambulances = [] }: Props) {
+  const [tab, setTab] = useState<"cases" | "ambulances">("cases");
   const [onlyAction, setOnlyAction] = useState(false);
   const needsGuidance = (c: Case) => !!guidanceDesk && !(c.guidance_count ?? c.guidance?.length);
   const needsAction = (c: Case) => (actionable && c.needs_dispatcher) || needsGuidance(c);
@@ -37,10 +42,29 @@ export function CaseQueue({ cases, cancelled = [], areas, selectedId, onSelect, 
   const gaps = areas.filter((a) => a.coverage_gap);
   const gone = [...cancelled].sort((a, b) => (b.closed_at ?? b.updated_at).localeCompare(a.closed_at ?? a.updated_at));
 
+  const onRequest = ambulances.filter((r) => r.current_case_id != null).length;
+  const tabs = ambulances.length > 0 && (
+    <div className="tabs queue-tabs">
+      <button className={`tab ${tab === "cases" ? "on" : ""}`} aria-pressed={tab === "cases"} onClick={() => setTab("cases")}>Cases ({cases.length})</button>
+      <button className={`tab ${tab === "ambulances" ? "on" : ""}`} aria-pressed={tab === "ambulances"} onClick={() => setTab("ambulances")}>
+        Ambulances ({onRequest}/{ambulances.length} busy)
+      </button>
+    </div>
+  );
+
+  if (tabs && tab === "ambulances") {
+    return (
+      <aside className="queue">
+        <div className="queue-head">{tabs}</div>
+        <AmbulanceBoard ambulances={ambulances} cases={new Map(cases.map((c) => [c.id, c]))} selectedId={selectedId} onSelect={onSelect} />
+      </aside>
+    );
+  }
+
   return (
     <aside className="queue">
       <div className="queue-head">
-        <h2>Active cases ({cases.length})</h2>
+        {tabs || <h2>Active cases ({cases.length})</h2>}
         {(actionable || guidanceDesk) && (
           <label className="toggle">
             <input type="checkbox" checked={onlyAction} onChange={(e) => setOnlyAction(e.target.checked)} />
@@ -49,7 +73,12 @@ export function CaseQueue({ cases, cancelled = [], areas, selectedId, onSelect, 
         )}
       </div>
       <div className="queue-list">
-        {sorted.length === 0 && <p className="muted pad">No active cases.</p>}
+        {sorted.length === 0 && (
+          <div className="empty-state">
+            <span className="empty-ico" aria-hidden><Icon name="triage" size={34} stroke={1.5} /></span>
+            <p className="muted">No active cases.</p>
+          </div>
+        )}
         {sorted.map((c) => {
           const sla = liveSla(c, now);
           const breached = (!sla.assignDone && sla.assignBreached) || (!sla.onSceneDone && sla.onSceneBreached);
@@ -74,8 +103,8 @@ export function CaseQueue({ cases, cancelled = [], areas, selectedId, onSelect, 
                 {c.status === "TRIAGED" && !!c.doctor_decision && <span className="dup-badge" title="The doctor's decision">Doctor: {c.doctor_decision === "BIKE" ? "bike" : "ambulance"}</span>}
                 {needsGuidance(c) && <span className="dup-badge" title="No doctor has given guidance on this case yet">No guidance</span>}
                 {!!c.duplicate_suggestions && <span className="dup-badge" title="Another open case is close by and recent. Open this case to compare.">Possible duplicate</span>}
-                <span className={`timer ${breached ? "bad" : ""}`} title="Time since SOS">
-                  {since(c.created_at, now)}
+                <span className={`timer ${breached ? "bad" : ""}`} title={c.closed_at ? "From SOS until it was closed" : "Time since SOS"}>
+                  {caseClock(c, now)}
                 </span>
               </div>
               <div className="desc">{c.description || "No description"}</div>
@@ -85,6 +114,7 @@ export function CaseQueue({ cases, cancelled = [], areas, selectedId, onSelect, 
                   {c.area} · {c.source === "CALL" ? "Phone" : "App"}
                 </span>
               </div>
+              {c.ambulance_code && <div className="small unit-line">🚑 <b>{c.ambulance_code}</b> {ambulanceStep(c)}</div>}
               {breached && <div className="sla-flag">SLA breached</div>}
             </button>
           );

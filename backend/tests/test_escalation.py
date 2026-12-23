@@ -365,8 +365,44 @@ def _tried(c, case_id):
     return {x["id"]: x["tried_reason"] for x in cands if x["already_tried"]}
 
 
+def test_a_bike_that_declines_hands_the_case_to_the_next_nearest_bike():
+    c = admin()
+    first = case_in_state(c, "BIKE_ASSIGNED")
+    cid, bike = first["id"], first["bike_id"]
+    r = c.post(f"/api/cases/{cid}/transition", json={"to": "TRIAGED", "note": "Vehicle fault"}, headers=H(c, first["bike_code"]))
+    assert r.status_code == 200 and r.json()["status"] == "TRIAGED" and r.json()["bike_id"] is None  # its own answer: the case has left it
+    after = case(c, cid)
+    assert after["status"] == "BIKE_ASSIGNED" and after["bike_id"] not in (None, bike)  # offered to someone else at once
+    assert after["events"][-1]["actor"] == "system:escalation" and "declined" in after["events"][-1]["note"]
+    assert _tried(c, cid) == {bike: "DECLINED"}
+    freed = next(x for x in c.get("/api/responders", headers=H(c, "asha")).json() if x["id"] == bike)
+    assert freed["status"] == "AVAILABLE" and freed["current_case_id"] is None
+    assert c.get(f"/api/cases/{cid}", headers=H(c, first["bike_code"])).status_code == 403  # no longer its case
+    second = c.post(f"/api/cases/{cid}/transition", json={"to": "TRIAGED"}, headers=H(c, after["bike_code"]))  # the next one declines too
+    assert second.status_code == 200
+    third = case(c, cid)
+    assert third["status"] == "BIKE_ASSIGNED" and third["bike_id"] not in (bike, after["bike_id"])
+
+
+def test_a_decline_waits_for_the_dispatcher_when_no_other_bike_is_free_or_the_setting_is_off():
+    c = admin()
+    first = case_in_state(c, "BIKE_ASSIGNED")
+    conn().execute("UPDATE responders SET status = 'OFFLINE' WHERE type = 'BIKE' AND id <> ?", (first["bike_id"],))  # direct DB: nobody else is on duty
+    r = c.post(f"/api/cases/{first['id']}/transition", json={"to": "TRIAGED"}, headers=H(c, first["bike_code"]))
+    assert r.status_code == 200
+    left = case(c, first["id"])
+    assert left["status"] == "TRIAGED" and left["bike_id"] is None and left["needs_dispatcher"]
+
+    c = admin()
+    set_dispatch(c, auto_reassign=False)
+    first = case_in_state(c, "BIKE_ASSIGNED")
+    c.post(f"/api/cases/{first['id']}/transition", json={"to": "TRIAGED"}, headers=H(c, first["bike_code"]))
+    assert case(c, first["id"])["status"] == "TRIAGED"
+
+
 def test_a_bike_that_declines_is_recorded_as_declined_and_never_auto_picked_again():
     c = admin()
+    set_dispatch(c, auto_reassign=False)  # the dispatcher assigns by hand in this test
     first = case_in_state(c, "BIKE_ASSIGNED")
     cid, bike = first["id"], first["bike_id"]
     r = c.post(f"/api/cases/{cid}/transition", json={"to": "TRIAGED", "note": "Vehicle fault"}, headers=H(c, first["bike_code"]))
@@ -429,3 +465,90 @@ def test_reassign_needs_the_assign_permission():
     first = case_in_state(c, "BIKE_ASSIGNED")
     for user in ("vikram", "dr.rao", "auditor", first["bike_code"]):
         assert c.post(f"/api/cases/{first['id']}/reassign", headers=H(c, user)).status_code == 403, user
+
+
+# ---------------------------------------------------------------- the bike reports that an ambulance is needed
+
+def test_a_bike_asking_for_an_ambulance_alerts_dispatch_until_one_is_assigned():
+    c = admin()
+    on_scene = case_in_state(c, "BIKE_ON_SCENE")
+    cid, bike = on_scene["id"], on_scene["bike_code"]
+    run(c)
+    assert alerts_of(c, cid, "AMBULANCE_NEEDED") == []                                    # still assessing
+    report = {"to": "AMBULANCE_REQUESTED", "note": "Head injury (demo)"}
+    assert c.post(f"/api/cases/{cid}/transition", json=report, headers=H(c, bike)).status_code == 200
+    run(c)
+    run(c)
+    [alert] = alerts_of(c, cid, "AMBULANCE_NEEDED")                                       # once, not at every pass
+    assert alert["open"] and alert["severity"] == "CRITICAL" and alert["roles"] == ["DISPATCH"]
+    assert bike in alert["message"] and "Head injury" not in alert["message"]             # no clinical details in alerts
+
+    given = c.post(f"/api/cases/{cid}/assign-ambulance", json={}, headers=H(c, "asha")).json()
+    run(c)
+    assert not alerts_of(c, cid, "AMBULANCE_NEEDED")[0]["open"]
+
+    # The crew declines: dispatch has to act again.
+    assert c.post(f"/api/cases/{cid}/transition", json={"to": "AMBULANCE_REQUESTED"}, headers=H(c, given["ambulance_code"])).status_code == 200
+    run(c)
+    assert [a["open"] for a in alerts_of(c, cid, "AMBULANCE_NEEDED")].count(True) == 1
+
+
+def test_an_ambulance_requested_without_a_bike_raises_no_bike_report():
+    c = admin()
+    cid = c.post("/api/cases", json=CRITICAL_CALL, headers=H(c, "asha")).json()["id"]
+    c.post(f"/api/cases/{cid}/triage", json={"priority": "CRITICAL"}, headers=H(c, "asha"))
+    assert c.post(f"/api/cases/{cid}/request-ambulance", headers=H(c, "asha")).status_code == 200
+    run(c)
+    assert alerts_of(c, cid, "AMBULANCE_NEEDED") == []
+
+
+def test_every_open_case_is_listed_however_many_newer_ones_there_are():
+    c = admin()
+    first = c.post("/api/cases", json=SOS, headers=H(c, "asha")).json()["id"]
+    row = dict(conn().execute("SELECT * FROM cases WHERE id = ?", (first,)).fetchone())
+    for i in range(205):
+        new = {**row, "id": None, "code": f"EMT-DEMO-{i}", "created_at": f"2099-01-01T00:00:00.{i:03d}+00:00"}
+        conn().execute(f"INSERT INTO cases ({','.join(new)}) VALUES ({','.join('?' * len(new))})", tuple(new.values()))
+    listed = [x["id"] for x in c.get("/api/cases", headers=H(c, "asha")).json()]
+    assert first in listed and len(listed) == 206
+
+
+# ---------------------------------------------------------------- dispatch reads why a bike declined
+
+def _declined_alerts(c):
+    return [a for a in c.get("/api/alerts", headers=H(c, "asha")).json() if a["alert_type"] == "BIKE_DECLINED"]
+
+
+def test_dispatch_is_told_why_a_bike_declined_until_someone_has_read_it():
+    c = admin()
+    first = case_in_state(c, "BIKE_ASSIGNED")
+    cid = first["id"]
+    c.post(f"/api/cases/{cid}/transition", json={"to": "TRIAGED", "note": "  Bike   fault "}, headers=H(c, first["bike_code"]))
+    (a,) = _declined_alerts(c)
+    assert a["message"] == f"{first['bike_code']} declined {first['code']} in {first['area']}: Bike fault"
+    assert a["roles"] == ["DISPATCH"] and a["severity"] == "WARNING" and a["case_id"] == cid
+
+    second = case(c, cid)  # handed to the next bike, which declines without saying why
+    c.post(f"/api/cases/{cid}/transition", json={"to": "TRIAGED"}, headers=H(c, second["bike_code"]))
+    assert [x["message"].split(": ")[1] for x in _declined_alerts(c)] == ["Bike fault", "no reason given"]
+
+    escalation.run_once()
+    assert len(_declined_alerts(c)) == 2  # the case moving on does not hide them
+    assert c.post(f"/api/alerts/{a['id']}/acknowledge", headers=H(c, "asha")).status_code == 200
+    escalation.run_once()
+    assert [x["message"].split(": ")[1] for x in _declined_alerts(c)] == ["no reason given"]
+
+
+def test_a_rider_who_says_they_are_on_another_incident_is_checked_against_the_dashboard():
+    c = admin()
+    first = case_in_state(c, "BIKE_ASSIGNED")
+    c.post(f"/api/cases/{first['id']}/transition", json={"to": "TRIAGED", "note": "Handling another incident"}, headers=H(c, first["bike_code"]))
+    (a,) = _declined_alerts(c)
+    assert a["message"].endswith(": Handling another incident. The dashboard shows no other case for this bike.")
+
+
+def test_a_dispatcher_taking_a_case_back_from_a_bike_is_not_a_decline():
+    c = admin()
+    first = case_in_state(c, "BIKE_ASSIGNED")
+    assert c.post(f"/api/cases/{first['id']}/transition", json={"to": "TRIAGED", "note": "Wrong bike"}, headers=H(c, "asha")).status_code == 200
+    assert _declined_alerts(c) == []

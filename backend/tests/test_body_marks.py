@@ -101,3 +101,46 @@ def test_a_new_mark_is_pushed_live_to_the_dispatcher():
         c.post(marks_url(cid), json={"region": "FOOT_L", "finding": "WOUND"}, headers=H(c, "dr.rao"))
         msg = _next_case_message(ws)
     assert [m["region"] for m in msg["case"]["body_marks"]] == ["FOOT_L"]
+
+
+def test_earlier_requests_from_the_same_number_carry_their_marked_areas():
+    c = fresh_client()
+    old = case_in_state(c, "BIKE_ON_SCENE", sos={"lat": 12.9716, "lng": 77.5946, "caller_phone": "9845011111"})
+    c.post(marks_url(old["id"]), json={"region": "LOWER_LEG_L", "finding": "SUSPECTED_FRACTURE", "note": "Fell from a ladder"}, headers=H(c, "dr.rao"))
+    gone = c.post(marks_url(old["id"]), json={"region": "HEAD", "finding": "PAIN"}, headers=H(c, "dr.rao")).json()["body_marks"][-1]["id"]
+    c.delete(f"{marks_url(old['id'])}/{gone}", headers=H(c, "dr.rao"))
+    now = c.post("/api/cases", json={"lat": 12.9716, "lng": 77.5946, "caller_phone": "+91 98450 11111"}, headers=H(c, "asha")).json()
+    rows = c.get(f"/api/cases/{now['id']}/history", headers=H(c, "dr.rao")).json()
+    assert [r["id"] for r in rows] == [old["id"]]
+    marks = rows[0]["body_marks"]                                                # the removed mark is not repeated
+    assert [(m["region"], m["finding"], m["note"]) for m in marks] == [("LOWER_LEG_L", "SUSPECTED_FRACTURE", "Fell from a ladder")]
+    assert marks[0]["at"] and marks[0]["actor"].endswith("dr.rao")
+    assert c.get(f"/api/cases/{now['id']}/history", headers=H(c, "auditor")).status_code == 403
+
+
+def test_the_app_sends_the_injured_areas_with_the_sos_and_the_doctor_sees_them_on_the_figure():
+    c = fresh_client()
+    sos = {"lat": 12.9716, "lng": 77.5946, "emergency_type": "FALL_INJURY", "injured_regions": ["LOWER_LEG_L", "KNEE_L", "LOWER_LEG_L"]}
+    r = c.post("/api/cases", json=sos, headers=H(c, "demo-app"))
+    assert r.status_code == 201, r.text
+    assert "body_marks" not in r.json() and "LOWER_LEG" not in r.text          # the app gets nothing clinical back
+    cid = r.json()["id"]
+    marks = get(c, cid)["body_marks"]
+    assert [(m["region"], m["finding"], m["note"]) for m in marks] == [
+        ("LOWER_LEG_L", "OTHER", "Reported by the caller"), ("KNEE_L", "OTHER", "Reported by the caller")]  # each area once
+    assert all("demo-app" in m["actor"] for m in marks)                          # who said it: the caller, never a doctor
+    assert "body_marks" not in get(c, cid, "auditor") or not get(c, cid, "auditor")["body_marks"]
+    # the doctor confirms one with a finding of their own and removes the caller's guess
+    assert c.delete(f"{marks_url(cid)}/{marks[1]['id']}", headers=H(c, "dr.rao")).status_code == 200
+    c.post(marks_url(cid), json={"region": "LOWER_LEG_L", "finding": "SUSPECTED_FRACTURE"}, headers=H(c, "dr.rao"))
+    assert [(m["region"], m["finding"]) for m in get(c, cid)["body_marks"]] == [("LOWER_LEG_L", "OTHER"), ("LOWER_LEG_L", "SUSPECTED_FRACTURE")]
+
+
+def test_an_sos_without_injured_areas_has_no_marks_and_an_unknown_area_is_refused():
+    c = fresh_client()
+    plain = c.post("/api/cases", json={"lat": 12.9716, "lng": 77.5946}, headers=H(c, "demo-app")).json()
+    assert get(c, plain["id"])["body_marks"] == []
+    bad = c.post("/api/cases", json={"lat": 12.9716, "lng": 77.5946, "injured_regions": ["LEFT_LEG"]}, headers=H(c, "demo-app"))
+    assert bad.status_code == 422
+    many = c.post("/api/cases", json={"lat": 12.9716, "lng": 77.5946, "injured_regions": ["HEAD"] * 13}, headers=H(c, "demo-app"))
+    assert many.status_code == 422

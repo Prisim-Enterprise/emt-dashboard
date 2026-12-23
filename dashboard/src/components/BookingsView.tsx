@@ -6,6 +6,11 @@ import type { Me } from "../types";
 import { istTime } from "./ReportsView";
 
 /** A customer booking as staff see it (GET /api/bookings). Times are UTC; shown in India time. */
+/** Overdue: the visit's time has come (or gone) and nobody was ever assigned to it. Shown in red everywhere. */
+export function isOverdue(b: Booking, now = Date.now()): boolean {
+  return b.status !== "cancelled" && !b.assignedTo && Date.parse(b.slot.start) <= now;
+}
+
 export interface Booking {
   id: string;
   reference: string;
@@ -85,8 +90,8 @@ function Calendar({ month, bookings, selected, onOpen, onDay }: { month: string;
           <div key={day} className={`cal-cell${day === today ? " today" : ""}${day < today ? " past" : ""}`}>
             <button className="cal-day link" onClick={() => onDay(day)} title="Show this day as a list">{i + 1}{list.length ? <span className="muted"> · {list.length}</span> : null}</button>
             {list.slice(0, 4).map((b) => (
-              <button key={b.id} className={`cal-item booking-${b.status}${selected === b.id ? " selected" : ""}${b.status === "confirmed" && !b.assignedTo ? " unassigned" : ""}`}
-                onClick={() => onOpen(b.id)} title={`${SERVICE[b.option] ?? b.option} · ${b.patientName} · ${b.status}${b.status === "confirmed" && !b.assignedTo ? " · not assigned" : ""}`}>
+              <button key={b.id} className={`cal-item booking-${b.status}${selected === b.id ? " selected" : ""}${b.status === "confirmed" && !b.assignedTo ? " unassigned" : ""}${isOverdue(b) ? " overdue" : ""}`}
+                onClick={() => onOpen(b.id)} title={`${SERVICE[b.option] ?? b.option} · ${b.patientName} · ${b.status}${isOverdue(b) ? " · overdue, nobody was assigned" : b.status === "confirmed" && !b.assignedTo ? " · not assigned" : ""}`}>
                 <b>{istClock(b.slot.start)}</b> {SERVICE[b.option] ?? b.option}
               </button>
             ))}
@@ -176,7 +181,7 @@ export function BookingsView({ user, refresh, open = "" }: { user: Me; refresh: 
                   <td>{SERVICE[b.option] ?? b.option}<div className="muted small">{b.reference}</div></td>
                   <td>{b.patientName}</td>
                   <td className="small">{b.address.addressLine ?? "–"}</td>
-                  <td>{b.assignedTo ?? (b.status === "confirmed" ? <span className="pill warnpill">Not assigned</span> : <span className="muted">–</span>)}</td>
+                  <td>{b.assignedTo ?? (isOverdue(b) ? <span className="pill overduepill">Overdue · not assigned</span> : b.status === "confirmed" ? <span className="pill warnpill">Not assigned</span> : <span className="muted">–</span>)}</td>
                   <td className="small nowrap">₹{b.priceInr} · {PAYMENT[b.paymentStatus]}</td>
                   <td><span className={`pill booking-${b.status}`}>{b.status}</span>{b.status === "cancelled" && b.cancelledAt && <div className="small muted nowrap">{istTime(b.cancelledAt)}</div>}{b.status === "cancelled" && b.cancelledBy && <div className="small muted">{cancelledText(b)}</div>}{b.feedback && <div className="small nowrap" aria-label={`Rated ${b.feedback.rating} of 5`}>★ {b.feedback.rating} of 5</div>}</td>
                 </tr>

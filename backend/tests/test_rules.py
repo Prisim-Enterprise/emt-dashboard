@@ -102,7 +102,7 @@ def test_alert_settings_store_and_validate():
     alerts = {a["alert_type"]: a for a in c.get("/api/alert-settings").json()}
     assert set(alerts) == {"NEW_CRITICAL_SOS", "SLA_ASSIGN_BREACH", "SLA_ON_SCENE_BREACH", "NO_RESPONDER_AVAILABLE", "ACCEPT_TIMEOUT", "POSSIBLE_DUPLICATE",
                       "HOSPITAL_DECLINED", "HOSPITAL_NO_RESPONSE", "SOS_RATE_EXCEEDED",
-                      "DOCTOR_DECISION_NEEDED", "DOCTOR_NO_RESPONSE"}
+                      "DOCTOR_DECISION_NEEDED", "DOCTOR_NO_RESPONSE", "AMBULANCE_NEEDED", "RESPONDER_SOS", "BIKE_DECLINED"}
     assert alerts["NEW_CRITICAL_SOS"] == {
         "alert_type": "NEW_CRITICAL_SOS", "enabled": True, "roles": ["DISPATCH", "OPERATIONS"],
         "escalate_after_minutes": 2.0, "escalate_to_roles": ["OPERATIONS", "ADMIN"],   # placeholders

@@ -3,12 +3,12 @@ import { api } from "../api";
 import { can } from "../auth";
 import { BACK_REGIONS, FINDING_LABEL, FRONT_ONLY, REGION_LABEL, URGENT_FINDINGS } from "../body";
 import { liveSla } from "../flow";
-import { AVPU_LABEL, EMERGENCY_LABEL, SEX_LABEL, STATUS_LABEL, actorLabel, clock, since } from "../format";
+import { AVPU_LABEL, EMERGENCY_LABEL, SEX_LABEL, STATUS_LABEL, actorLabel, caseClock, clock } from "../format";
 import { href } from "../router";
-import type { BodyFinding, BodyRegion, Case, Me, Status, Vitals } from "../types";
+import type { BodyFinding, BodyMark, BodyRegion, Case, HistoryItem, Me, Status, Vitals } from "../types";
 import type { Live } from "../useLive";
 import { STATE_LABEL, VITAL_AREA, areaStates, latestWith, vitalState, type VState, type VitalKey } from "../vitals";
-import { BodyFigure, regionsOn, type BodyView } from "./BodyFigure";
+import { BodyFigure, figurePercent, regionAnchor, regionsOn, type BodyView } from "./BodyFigure";
 import { Icon, type IconName } from "./icons";
 
 interface Props {
@@ -196,6 +196,13 @@ function worst(r: Vitals): VState {
   return order.find((s) => all.includes(s)) ?? "NONE";
 }
 
+/** A mark as shown on the figure: one of this request, or of an earlier request from the same number. */
+type ShownMark = BodyMark & { caseId?: number; code?: string };
+/** What a mark says: the finding, or its note when the finding is only "Other" (an area the caller reported in the app). */
+const complaint = (m: BodyMark) => (m.finding === "OTHER" && m.note ? m.note : FINDING_LABEL[m.finding]);
+const yearOf = (iso: string) => new Date(iso).getFullYear();
+const dayLabel = (iso: string) => new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+
 /* ---------------------------------------------------------------- the page */
 export function PatientView({ user, caseId, live, now, onError }: Props) {
   const [detail, setDetail] = useState<Case | null>(null);
@@ -207,6 +214,17 @@ export function PatientView({ user, caseId, live, now, onError }: Props) {
   const [hoverVital, setHoverVital] = useState<VitalKey | null>(null);
   const [activeMark, setActiveMark] = useState<number | null>(null);
   const [guide, setGuide] = useState("");
+  const [past, setPast] = useState<HistoryItem[]>([]);
+  const [year, setYear] = useState<number | null>(null); // null: this request
+  const [openRegion, setOpenRegion] = useState<BodyRegion | null>(null);
+  const [showDetail, setShowDetail] = useState(false);
+  const mayReadHistory = can(user, "clinical.view");
+  useEffect(() => {
+    if (!mayReadHistory) return;
+    let on = true;
+    api.history(caseId).then((rows) => { if (on) setPast(rows); }).catch(() => undefined);
+    return () => { on = false; };
+  }, [caseId, mayReadHistory]);
 
   const reload = useCallback(() => api.case(caseId).then((c) => setDetail((p) => newer(p, c))).catch((e) => onError((e as Error).message)), [caseId, onError]);
   useEffect(() => { reload(); }, [reload]);
@@ -238,8 +256,15 @@ export function PatientView({ user, caseId, live, now, onError }: Props) {
   const rows = c.vitals ?? [];
   const chron = [...rows].reverse();
   const marks = c.body_marks ?? [];
+  const pastYears = [...new Set(past.filter((h) => (h.body_marks ?? []).length > 0).map((h) => yearOf(h.created_at)))].sort((a, b) => b - a);
+  const shown: ShownMark[] = year == null ? marks
+    : past.filter((h) => yearOf(h.created_at) === year).flatMap((h) => (h.body_marks ?? []).map((m) => ({ ...m, caseId: h.id, code: h.code })));
   const onView = regionsOn(view);
-  const hiddenMarks = marks.filter((m) => !onView.has(m.region)).length;
+  const hiddenMarks = shown.filter((m) => !onView.has(m.region)).length;
+  const openMarks = openRegion ? shown.filter((m) => m.region === openRegion) : [];
+  const openAnchor = openRegion && openMarks.length ? regionAnchor(view, openRegion) : null;
+  const openAt = openAnchor ? figurePercent(view, openAnchor) : null;
+  const pickYear = (y: number | null) => { setYear(y); setOpenRegion(null); setShowDetail(false); setSelected(null); };
   const active = marks.find((m) => m.id === activeMark);
   const linked = new Set<BodyRegion>(hoverVital ? VITAL_AREA[hoverVital] : active ? [active.region] : []);
   const sla = liveSla(c, now);
@@ -286,8 +311,8 @@ export function PatientView({ user, caseId, live, now, onError }: Props) {
                   <span className="l">{c.emergency_type ? EMERGENCY_LABEL[c.emergency_type] ?? c.emergency_type : "Priority"}</span>
                 </div>
                 <div className="pv-stat" style={{ marginTop: 12 }}>
-                  <span className="v">{since(c.created_at, now)}</span>
-                  <span className="l">Since SOS</span>
+                  <span className="v">{caseClock(c, now)}</span>
+                  <span className="l">{c.closed_at ? "From SOS until it was closed" : "Since SOS"}</span>
                 </div>
               </div>
 
@@ -337,13 +362,47 @@ export function PatientView({ user, caseId, live, now, onError }: Props) {
                 <div className="body-view-tag">
                   <span className="chip">{view === "front" ? "Front view" : "Back view"}</span>
                   {hiddenMarks > 0 && <span className="chip dot CRIT">{hiddenMarks} on the {view === "front" ? "back" : "front"}</span>}
+                  {year != null && <span className="chip">Earlier requests, {year} · read only</span>}
                 </div>
-                <BodyFigure
-                  view={view} marks={marks} canMark={canMark} selected={selected} onSelect={pick}
-                  linked={linked} vitalState={areaStates(rows)} activeMark={activeMark} onHoverMark={setActiveMark}
-                />
+                <div className="body-years" role="group" aria-label="Diagnosis history">
+                  <b>Diagnosis history</b>
+                  <button className={year == null ? "on" : ""} aria-pressed={year == null} onClick={() => pickYear(null)}>This request</button>
+                  {pastYears.map((y) => (
+                    <button key={y} className={year === y ? "on" : ""} aria-pressed={year === y} onClick={() => pickYear(y)}>{y}</button>
+                  ))}
+                  {pastYears.length === 0 && <span className="small muted">No earlier marks<br />from this number</span>}
+                </div>
+                <div className={`body-stage ${view === "front" ? "photo" : ""}`}>
+                  <BodyFigure
+                    view={view} marks={shown} canMark={canMark && year == null} selected={selected} onSelect={pick}
+                    linked={linked} vitalState={year == null ? areaStates(rows) : new Map()} activeMark={activeMark} onHoverMark={setActiveMark}
+                    openRegion={openRegion} onPickMark={(r) => { setShowDetail(false); setOpenRegion((p) => (p === r ? null : r)); }}
+                  />
+                  {openRegion && openAt && (
+                    <div className={`mark-pop ${openAt.rightHalf ? "left" : ""} ${openAt.lowerHalf ? "up" : ""}`} style={openAt.style} role="dialog" aria-label={`${REGION_LABEL[openRegion]} details`}>
+                      <button className="x" aria-label="Close" onClick={() => setOpenRegion(null)}><Icon name="close" size={12} /></button>
+                      <div className="where">{REGION_LABEL[openRegion]}</div>
+                      <div><span className="muted">Complaint:</span> {[...new Set(openMarks.map(complaint))].join(", ")}</div>
+                      <div><span className="muted">Last update:</span> {dayLabel(openMarks.map((m) => m.at).sort().at(-1)!)}</div>
+                      {showDetail && (
+                        <ul>
+                          {openMarks.map((m) => (
+                            <li key={m.id}>
+                              <b>{complaint(m)}</b>{m.note && m.note !== complaint(m) ? `: ${m.note}` : ""}
+                              <div className="small muted">
+                                {dayLabel(m.at)}, {clock(m.at)} · {actorLabel(m.actor)}
+                                {m.caseId != null && <> · <a href={href("case", String(m.caseId))}>{m.code}</a></>}
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      <button className="show" onClick={() => setShowDetail((s) => !s)}>{showDetail ? "Hide detail" : "Show detail"}</button>
+                    </div>
+                  )}
+                </div>
                 <div className="body-legend" aria-hidden>
-                  <span><i style={{ background: "#e5484d" }} /> Marked by the doctor</span>
+                  <span><i style={{ background: "#3aa935" }} /> Marked by the doctor (click for details)</span>
                   <span><i style={{ background: "#f2a516" }} /> Vital out of range</span>
                   <span><i style={{ background: "#1fae5b" }} /> Linked to a vital</span>
                 </div>
@@ -362,8 +421,8 @@ export function PatientView({ user, caseId, live, now, onError }: Props) {
                     <li key={m.id} className={m.id === activeMark ? "active" : ""} onMouseEnter={() => setActiveMark(m.id)} onMouseLeave={() => setActiveMark(null)}>
                       <span className="mdot" style={URGENT_FINDINGS.includes(m.finding) ? undefined : { background: "#f2a516", boxShadow: "0 0 0 4px #fff3dc" }} />
                       <span className="mtext">
-                        <b>{FINDING_LABEL[m.finding]}</b> · {REGION_LABEL[m.region]}
-                        {m.note && <div className="small">{m.note}</div>}
+                        <b>{complaint(m)}</b> · {REGION_LABEL[m.region]}
+                        {m.note && m.note !== complaint(m) && <div className="small">{m.note}</div>}
                         <div className="small muted">{clock(m.at)} · {actorLabel(m.actor)}</div>
                       </span>
                       {canMark && <button className="danger" disabled={busy} onClick={() => act(() => api.removeBodyMark(c.id, m.id))} aria-label={`Remove ${FINDING_LABEL[m.finding]} on ${REGION_LABEL[m.region]}`}>Remove</button>}

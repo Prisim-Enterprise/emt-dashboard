@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { http } from "../../api";
+import { useEffect, useState } from "react";
+import { blobUrl, http } from "../../api";
 import type { AdminUser, Me, Priority, Role, Status } from "../../types";
 import { STATUS_LABEL } from "../../format";
 import { href } from "../../router";
@@ -9,8 +9,9 @@ import { ConfirmDialog, Field, FormModal, Modal, StatusPill, Toolbar, matches, u
 const STAFF: Role[] = ["ADMIN", "DISPATCH", "OPERATIONS", "DOCTOR", "AUDITOR"];
 const DEVICE: Role[] = ["USER_APP", "RESPONDER", "HOSPITAL"];
 
-/** A temporary password is shown exactly once: the server never returns it again. */
-function TempPassword({ username, password, onClose }: { username: string; password: string; onClose: () => void }) {
+/** A temporary password is shown exactly once: the server never returns it again. A vehicle's app login keeps the
+ *  password it is given (the team hands it to the crew); a person must choose their own at first sign-in. */
+export function TempPassword({ username, password, vehicle, onClose }: { username: string; password: string; vehicle?: boolean; onClose: () => void }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     try {
@@ -21,14 +22,49 @@ function TempPassword({ username, password, onClose }: { username: string; passw
     }
   };
   return (
-    <Modal title="Temporary password" onClose={onClose}>
+    <Modal title={vehicle ? "App login" : "Temporary password"} onClose={onClose}>
       <div className="form">
-        <div>Temporary password for <b>{username}</b>. They must choose their own at first sign-in.</div>
+        {vehicle
+          ? <div>Sign-in for the app of <b>{username}</b>: username <b>{username}</b> and this password. Give both to the crew; the app keeps using this password until you reset it.</div>
+          : <div>Temporary password for <b>{username}</b>. They must choose their own at first sign-in.</div>}
         <div className="secret" data-testid="temp-password">{password}</div>
         <div className="login-msg locked"><b>This won't be shown again.</b> Copy it now and pass it on securely; if it is lost, reset the password again.</div>
         <div className="actions">
           <button onClick={copy}>{copied ? "Copied ✓" : "Copy"}</button>
           <button className="primary" onClick={onClose}>I have copied it</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/** Reset any account's password: the admin types one (12 characters or more) or leaves it empty to have one generated. */
+export function ResetPasswordDialog({ target, onClose, onDone }: {
+  target: AdminUser; onClose: () => void; onDone: (secret: { username: string; password: string; vehicle?: boolean }) => void;
+}) {
+  const [chosen, setChosen] = useState("");
+  const s = useSubmit(["password"]);
+  const vehicle = target.role === "RESPONDER";
+  const tooShort = chosen.length > 0 && chosen.length < 12;
+  const go = async () => {
+    const r = await s.run(() => http.post<{ temporary_password: string }>(`/admin/users/${target.id}/reset-password`, chosen ? { password: chosen } : {}));
+    if (r) onDone({ username: target.username, password: r.temporary_password, vehicle });
+  };
+  return (
+    <Modal title="Reset password" onClose={onClose}>
+      <div className="form" data-testid="reset-password-form">
+        <div>
+          {vehicle
+            ? <>Reset the app password of <b>{target.username}</b>? The app is signed out at once and the current password stops working. Give the new password to the crew.</>
+            : <>Reset the password of <b>{target.username}</b>? Their current password stops working now, and they must choose their own when they next sign in.</>}
+        </div>
+        <Field label="New password" error={s.fields.password ?? (tooShort ? "At least 12 characters" : undefined)} hint="Type the new password, or leave empty to have one generated. It is shown once after the reset.">
+          <input type="text" value={chosen} maxLength={256} autoComplete="off" onChange={(e) => setChosen(e.target.value)} />
+        </Field>
+        {s.error && <div className="login-msg error" role="alert">{s.error}</div>}
+        <div className="actions">
+          <button onClick={onClose}>Cancel</button>
+          <button className="crit" disabled={s.busy || tooShort} onClick={go}>{s.busy ? "Working…" : "Reset password"}</button>
         </div>
       </div>
     </Modal>
@@ -43,10 +79,9 @@ export function UsersPage({ me, refresh }: { me: Me; refresh: number }) {
   const [editing, setEditing] = useState<AdminUser | "new" | null>(null);
   const [toggling, setToggling] = useState<AdminUser | null>(null);
   const [resetting, setResetting] = useState<AdminUser | null>(null);
-  const [secret, setSecret] = useState<{ username: string; password: string } | null>(null);
+  const [secret, setSecret] = useState<{ username: string; password: string; vehicle?: boolean } | null>(null);
   const [viewing, setViewing] = useState<AdminUser | null>(null);
   const tSub = useSubmit();
-  const rSub = useSubmit();
 
   const shown = (users.data ?? []).filter(
     (u) => (inactive || u.active) && (matches(u.username, search) || matches(u.display_name, search)) && (!role || u.role === role),
@@ -56,11 +91,6 @@ export function UsersPage({ me, refresh }: { me: Me; refresh: number }) {
     if (!toggling) return;
     const r = await tSub.run(() => http.post(`/admin/users/${toggling.id}/${toggling.active ? "deactivate" : "activate"}`));
     if (r) { setToggling(null); users.reload(); }
-  };
-  const doReset = async () => {
-    if (!resetting) return;
-    const r = await rSub.run(() => http.post<{ temporary_password: string }>(`/admin/users/${resetting.id}/reset-password`));
-    if (r) { setSecret({ username: resetting.username, password: r.temporary_password }); setResetting(null); users.reload(); }
   };
 
   return (
@@ -89,7 +119,7 @@ export function UsersPage({ me, refresh }: { me: Me; refresh: number }) {
                 <td className="row-actions">
                   <button onClick={() => setViewing(u)}>Details</button>
                   <button onClick={() => setEditing(u)}>Edit</button>
-                  {!self && <button onClick={() => { rSub.clear(); setResetting(u); }}>Reset password</button>}
+                  {!self && <button onClick={() => setResetting(u)}>Reset password</button>}
                   {!self && <button className={u.active ? "danger" : ""} onClick={() => { tSub.clear(); setToggling(u); }}>{u.active ? "Deactivate" : "Activate"}</button>}
                 </td>
               </tr>
@@ -98,7 +128,7 @@ export function UsersPage({ me, refresh }: { me: Me; refresh: number }) {
           {!shown.length && <tr><td colSpan={6} className="muted">Nothing to show.</td></tr>}
         </tbody>
       </table>
-      <p className="muted small">Device accounts (field apps) are created with the command line tool and keep their role.</p>
+      <p className="muted small">Your own password is changed from the menu under your name, top right. Bike and ambulance app logins are created on the Fleet page (Create login); hospital devices with the command line tool. Device accounts keep their role.</p>
 
       {editing && (
         <UserForm existing={editing === "new" ? null : editing} self={editing !== "new" && editing.id === me.id} onClose={() => setEditing(null)}
@@ -112,14 +142,9 @@ export function UsersPage({ me, refresh }: { me: Me; refresh: number }) {
           onConfirm={doToggle} onCancel={() => setToggling(null)}
         />
       )}
-      {resetting && (
-        <ConfirmDialog
-          title="Reset password" confirmLabel="Reset password" danger busy={rSub.busy} error={rSub.error ?? Object.values(rSub.fields)[0] ?? null} onConfirm={doReset} onCancel={() => setResetting(null)}
-          message={<>Reset the password of <b>{resetting.username}</b>? Their current password stops working now. You will get a temporary password to pass on, and they must change it when they sign in.</>}
-        />
-      )}
+      {resetting && <ResetPasswordDialog target={resetting} onClose={() => setResetting(null)} onDone={(x) => { setSecret(x); setResetting(null); users.reload(); }} />}
       {viewing && <UserProfileDialog user={viewing} onClose={() => setViewing(null)} />}
-      {secret && <TempPassword username={secret.username} password={secret.password} onClose={() => setSecret(null)} />}
+      {secret && <TempPassword username={secret.username} password={secret.password} vehicle={secret.vehicle} onClose={() => setSecret(null)} />}
     </div>
   );
 }
@@ -178,9 +203,31 @@ interface UserProfile {
   user: AdminUser;
   vehicle: { code: string; type: "BIKE" | "AMBULANCE"; registration_no: string | null } | null;
   profile: Record<ProfileKey, string | null>;
+  /** When the person added their photo in the bike or ambulance app; null: no photo. */
+  photo_at: string | null;
   updated_at: string | null;
   updated_by: string | null;
 }
+/** The photo the rider or crew added in their app. It is fetched with the admin's sign-in, never by a public link. */
+function ProfilePhoto({ userId, name, at }: { userId: number; name: string; at: string }) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let made: string | null = null;
+    let live = true;
+    blobUrl(`/admin/users/${userId}/photo`)
+      .then((u) => { made = u; if (live) setUrl(u); else URL.revokeObjectURL(u); })
+      .catch(() => live && setFailed(true));
+    return () => { live = false; if (made) URL.revokeObjectURL(made); };
+  }, [userId]);
+  return (
+    <div className="profile-photo">
+      {url ? <img src={url} alt={`Photo of ${name}`} /> : <div className="muted small">{failed ? "Photo unavailable" : "Loading photo…"}</div>}
+      <div className="muted small">Added in the app on {new Date(at).toLocaleString()}</div>
+    </div>
+  );
+}
+
 interface ProfileField { key: ProfileKey; label: string; kind?: "date" | "long" | "email" | "tel"; options?: string[]; expiry?: boolean }
 const PROFILE_SECTIONS: { title: string; fields: ProfileField[] }[] = [
   { title: "Personal details", fields: [
@@ -293,6 +340,7 @@ function UserProfileDialog({ user, onClose }: { user: AdminUser; onClose: () => 
         <div className="profile">
           <section>
             <h3>Account</h3>
+            {p.photo_at && <ProfilePhoto key={p.photo_at} userId={p.user.id} name={p.user.display_name} at={p.photo_at} />}
             <dl className="facts">
               <div><dt>Username</dt><dd><b>{p.user.username}</b></dd></div>
               <div><dt>Role</dt><dd><span className={`role-badge role-${p.user.role}`}>{ROLE_LABEL[p.user.role]}</span> <StatusPill active={p.user.active} /></dd></div>

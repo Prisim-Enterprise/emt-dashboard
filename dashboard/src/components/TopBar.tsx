@@ -16,6 +16,32 @@ interface Props {
   onLogout: () => void;
 }
 
+/** Light or dark look, remembered on this computer (a display choice only, nothing about the user). */
+const THEME_KEY = "emt.theme";
+function savedTheme(): "light" | "dark" {
+  try { return localStorage.getItem(THEME_KEY) === "dark" ? "dark" : "light"; } catch { return "light"; }
+}
+document.documentElement.dataset.theme = savedTheme(); // before the first paint, so the page does not flash light
+
+function ThemeSwitch() {
+  const [theme, setTheme] = useState(savedTheme);
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try { localStorage.setItem(THEME_KEY, theme); } catch { /* the choice lasts until the page is closed */ }
+  }, [theme]);
+  const dark = theme === "dark";
+  return (
+    <button className="bell theme-switch" role="switch" aria-checked={dark} onClick={() => setTheme(dark ? "light" : "dark")}
+      title={dark ? "Switch to the light theme" : "Switch to the dark theme"} aria-label="Dark theme">
+      <Icon name={dark ? "sun" : "moon"} size={19} />
+    </button>
+  );
+}
+
+const TAB_ICON: Record<string, IconName> = {
+  ops: "layers", bookings: "calendar", patients: "users", attendance: "calcheck", admin: "shield", reports: "chart", audit: "doc",
+};
+
 /** Brand, view tabs (only the ones this user may open), live status and the user menu. */
 export function TopBar({ user, tabs, connected, liveError, extra, onChangePassword, onLogout }: Props) {
   const [open, setOpen] = useState(false);
@@ -29,6 +55,7 @@ export function TopBar({ user, tabs, connected, liveError, extra, onChangePasswo
 
   return (
     <header className="topbar">
+      <div className="topbar-main">
       <div className="brand">
         <span className="brand-logo"><BrandMark /></span>
         <div>
@@ -40,10 +67,14 @@ export function TopBar({ user, tabs, connected, liveError, extra, onChangePasswo
       </div>
       <nav className="tabs main-tabs" aria-label="Views">
         {tabs.map((t) => (
-          <a key={t.key} href={t.href} className={t.active ? "tab on" : "tab"} aria-current={t.active ? "page" : undefined}>{t.label}</a>
+          <a key={t.key} href={t.href} className={t.active ? "tab on" : "tab"} aria-current={t.active ? "page" : undefined}>
+            <Icon name={TAB_ICON[t.key] ?? "layers"} size={20} stroke={2} /><span>{t.label}</span>
+          </a>
         ))}
       </nav>
+      </div>
       <DatePill />
+      <ThemeSwitch />
       {extra && <div className="topbar-extra">{extra}</div>}
       <div className="user-box" ref={box}>
         <button className="user-btn" onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open}>
@@ -67,20 +98,20 @@ export function TopBar({ user, tabs, connected, liveError, extra, onChangePasswo
 
 const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("") || "?";
 
-/** Today's date and the time in India, refreshed every half minute. */
+/** Today's date and the time in India, with the seconds running. */
 function DatePill() {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
-    const t = window.setInterval(() => setNow(new Date()), 30_000);
+    const t = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(t);
   }, []);
   const tz = { timeZone: "Asia/Kolkata" } as const;
   return (
     <div className="date-pill" aria-label="Date and time (IST)">
-      <span className="ico"><Icon name="calendar" size={15} /></span>
+      <span className="ico"><Icon name="calendar" size={18} stroke={2} /></span>
       <div>
         <div className="d1">{now.toLocaleDateString("en-IN", { ...tz, weekday: "long" })}</div>
-        <div className="d2">{now.toLocaleDateString("en-IN", { ...tz, day: "numeric", month: "short" })} · {now.toLocaleTimeString("en-IN", { ...tz, hour: "2-digit", minute: "2-digit" })}</div>
+        <div className="d2">{now.toLocaleDateString("en-IN", { ...tz, day: "numeric", month: "short" })} · {now.toLocaleTimeString("en-IN", { ...tz, hour: "2-digit", minute: "2-digit", second: "2-digit" })}</div>
       </div>
     </div>
   );
@@ -120,7 +151,7 @@ export function KpiBar({ stats, onNewCall }: { stats: Stats | null; onNewCall?: 
       ) : (
         <div className="kpis" />
       )}
-      {onNewCall && <button className="primary" onClick={onNewCall}>+ New call</button>}
+      {onNewCall && <button className="primary new-call" onClick={onNewCall}>+ New call</button>}
     </div>
   );
 }

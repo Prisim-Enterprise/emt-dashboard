@@ -269,7 +269,7 @@ export interface PatientInput {
 }
 
 /** An earlier case from the same caller or patient phone. */
-export interface HistoryItem { id: number; code: string; created_at: string; priority: Priority; status: Status; outcome: string | null }
+export interface HistoryItem { id: number; code: string; created_at: string; priority: Priority; status: Status; outcome: string | null; body_marks?: BodyMark[] }
 
 export interface TreatmentUpdate {
   id: number; hospital_id: number; hospital_name: string; status: "UNDER_TREATMENT" | "ADMITTED" | "ICU" | "REFERRED" | "DISCHARGED";
@@ -351,6 +351,8 @@ export interface AlertItem {
   alert_type: string;
   case_id: number | null;
   case_code: string | null;
+  /** For RESPONDER_SOS: the SOS id (POST /sos/{id}/resolve). */
+  stage: number;
   area: string | null;
   severity: AlertSeverity;
   message: string;
@@ -368,6 +370,75 @@ export interface AdminUser {
   id: number; username: string; display_name: string; role: Role; active: boolean;
   responder_id: number | null; hospital_id: number | null; must_change_password: boolean;
   created_at: string; last_login_at: string | null;
+}
+
+/** A person who rides a bike and signs in to the biker app with a phone code. user_id: the bike's own account. */
+export interface Rider {
+  id: number; name: string; phone: string; responder_id: number; responder_code: string; active: number;
+  last_login_at: string | null; user_id: number | null; crew_role: CrewRole;
+  id_type: IdType | null; id_number: string | null; licence_no: string | null; licence_expiry: string | null;
+  /** What must still be entered before this person can check in or go online. */
+  missing_details: string[];
+}
+
+export type IdType = "AADHAAR" | "PAN" | "VOTER_ID" | "PASSPORT";
+
+export interface AttendanceSide { at: string; lat: number | null; lng: number | null; accuracy_m: number | null; distance_km: number | null }
+
+/** One period on duty of a vehicle, from going online to going offline (GET /duty). */
+export interface DutyRecord {
+  id: number; responder_id: number; responder_code: string; responder_type: "BIKE" | "AMBULANCE"; area: string;
+  rider_id: number | null; person: string | null; crew_role: CrewRole | null; day: string;
+  start: AttendanceSide & { by: string }; end: (AttendanceSide & { by: string }) | null;
+  open: boolean; hours: number; end_reason: string | null; note: string | null;
+}
+
+/** One person's working day (GET /attendance). */
+export interface AttendanceRecord {
+  id: number; rider_id: number; name: string; crew_role: CrewRole; responder_id: number; responder_code: string;
+  operator: string; partner_name: string | null; area: string; day: string;
+  check_in: AttendanceSide; check_out: AttendanceSide | null; open: boolean; hours: number | null;
+  flags: string[]; needs_review: boolean;
+  review: "APPROVED" | "REJECTED" | null; review_note: string | null; reviewed_by: string | null; reviewed_at: string | null;
+}
+
+/** What one day present is worth for a role, from `from_day` until its next rate starts (GET /pay/rates). */
+export interface PayRate { crew_role: CrewRole; from_day: string; rate_inr: number; set_by: string; set_at: string }
+
+/** The weekly bonus for a good average rating, from the week starting `from_week` (GET /pay/bonus). */
+export interface PayBonus { from_week: string; bonus_inr: number; set_by: string; set_at: string }
+
+/** Weekly pay per person (GET /pay/week). `pay_inr` is null while a rate it needs is not set. */
+export interface PayWeek {
+  from: string; to: string; ended: boolean; total_inr: number; missing_rates: CrewRole[];
+  /** The bonus amount of this week; null when none was ever set for it. */
+  bonus_inr: number | null; bonus_min_rating: number;
+  people: (AttendanceWeek["people"][number] & {
+    lines: { crew_role: CrewRole; rate_inr: number | null; days: number }[];
+    pay_inr: number | null; bonus_earned: boolean; bonus_inr: number; rating: number | null; rated_cases: number;
+  })[];
+}
+
+/** Days and hours per person, Monday to Sunday (GET /attendance/week). */
+export interface AttendanceWeek {
+  from: string; to: string; days: string[];
+  people: {
+    rider_id: number; name: string; crew_role: CrewRole; active: number; responder_code: string; operator: string; partner_name: string | null;
+    days: string[]; days_present: number; hours: number; to_review: number; rejected: number;
+  }[];
+}
+
+/** RIDER rides a bike; DRIVER and PARAMEDIC work on an ambulance. */
+export type CrewRole = "RIDER" | "DRIVER" | "PARAMEDIC";
+
+export type Readiness = "READY" | "READY_WITH_WARNINGS" | "NOT_READY";
+
+/** An ambulance crew member's shift, with their latest vehicle check (GET /crew/shifts). */
+export interface CrewShift {
+  id: number; rider_id: number; responder_id: number; responder_code: string; crew_name: string; crew_role: CrewRole;
+  started_at: string; ended_at: string | null; end_reason: string | null; odometer_start_km: number | null; odometer_end_km: number | null;
+  open: boolean;
+  checklist: { id: number; readiness: Readiness; problems: string[]; submitted_at: string } | null;
 }
 
 export interface AuditRow {

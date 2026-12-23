@@ -13,7 +13,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import config
+from . import config, crew, duty
 from . import customer
 from .db import ALERT_DEFAULTS, now_iso
 from .geo import BoundaryError, validate_boundary
@@ -29,7 +29,9 @@ from .services import (
     conn,
     create_user,
     get_responder,
+    get_rider,
     min_bikes_per_area,
+    normalize_phone,
     set_password,
 )
 
@@ -43,9 +45,17 @@ _SECRET_KEYS = {"password", "password_hash", "temporary_password", "new_password
 
 # ---------------------------------------------------------------- audit
 
+# Identity numbers: the log shows that they changed and the last four characters, never the whole number.
+_MASKED_KEYS = {"id_number", "licence_no"}
+
+
+def _mask(value):
+    return value if not value else "••••" + str(value)[-4:]
+
+
 def _scrub(value):
     if isinstance(value, dict):
-        return {k: _scrub(v) for k, v in value.items() if k not in _SECRET_KEYS}
+        return {k: _mask(v) if k in _MASKED_KEYS else _scrub(v) for k, v in value.items() if k not in _SECRET_KEYS}
     if isinstance(value, list):
         return [_scrub(v) for v in value]
     return value
@@ -204,6 +214,7 @@ def set_active(spec: Spec, row_id: int, active: bool, actor: str) -> tuple[dict,
         conn().execute(f"UPDATE {spec.table} SET active = ? WHERE id = ?", (int(active), row_id))
         if spec is RESPONDER and not active:
             conn().execute("UPDATE responders SET status = 'OFFLINE' WHERE id = ?", (row_id,))
+            duty.end(row_id, actor, duty.DEACTIVATED)
         after = _snapshot(spec, row_id)
         audit(actor, spec.entity, row_id, "activate" if active else "deactivate", current, after)
         if spec is RESPONDER and not active:
@@ -470,6 +481,81 @@ def set_responder_active(row_id: int, active: bool, actor: str) -> tuple[dict, l
     return get_responder(row["id"]), warnings
 
 
+def _rider_prepare(v: dict, current: dict | None) -> dict:
+    """A rider (crew_role RIDER) rides a bike; a DRIVER or PARAMEDIC works on an ambulance."""
+    if v["crew_role"] not in crew.ROLES:
+        raise BadRequest(f"crew_role must be one of {', '.join(crew.ROLES)}")
+    if current is None or v["responder_id"] != current["responder_id"] or v["crew_role"] != current["crew_role"]:
+        r = get_responder(v["responder_id"])
+        if v["crew_role"] == "RIDER" and r["type"] != "BIKE":
+            raise BadRequest(f"{r['code']} is not a bike")
+        if v["crew_role"] != "RIDER" and r["type"] != "AMBULANCE":
+            raise BadRequest(f"{r['code']} is not an ambulance")
+        if not r["active"]:
+            raise BadRequest(f"{r['code']} is deactivated")
+    return {**v, "phone": normalize_phone(v["phone"]), **_person_details(v)}
+
+
+_ID_NUMBER = {
+    "AADHAAR": (r"[0-9]{4}", "the last 4 digits only"),
+    "PAN": (r"[A-Z]{5}[0-9]{4}[A-Z]", "like ABCDE1234F"),
+    "VOTER_ID": (r"[A-Z]{3}[0-9]{7}", "like ABC1234567"),
+    "PASSPORT": (r"[A-Z][0-9]{7}", "like A1234567"),
+}
+
+
+def _person_details(v: dict) -> dict:
+    """ID proof and driving licence, tidied and checked. All may be empty: the person can then be saved but not work."""
+    tidy = lambda k: re.sub(r"[ \-/]", "", v.get(k) or "").upper() or None  # noqa: E731
+    id_type, id_number, licence, expiry = v.get("id_type") or None, tidy("id_number"), tidy("licence_no"), v.get("licence_expiry") or None
+    if (id_type is None) != (id_number is None):
+        raise BadRequest("id_number: give both the ID type and its number")
+    if id_type:
+        pattern, example = _ID_NUMBER[id_type]
+        if not re.fullmatch(pattern, id_number):
+            raise BadRequest(f"id_number: for this ID, enter {example}")
+    if licence and not re.fullmatch(r"[A-Z0-9]{8,20}", licence):
+        raise BadRequest("licence_no: enter the driving licence number, for example KA01 20110012345")
+    if (licence is None) != (expiry is None):
+        raise BadRequest("licence_expiry: give both the licence number and its expiry date")
+    return {"id_type": id_type, "id_number": id_number, "licence_no": licence, "licence_expiry": str(expiry) if expiry else None}
+
+
+RIDER = Spec(
+    "rider", "riders", "rider", ("name", "phone", "responder_id", "crew_role", "id_type", "id_number", "licence_no", "licence_expiry"),
+    prepare=_rider_prepare, initial={"crew_role": "RIDER"},
+)
+
+
+def _rider_result(result: tuple[dict, list[str]]) -> tuple[dict, list[str]]:
+    rider = get_rider(result[0]["id"])
+    if rider["active"] and rider["user_id"] is None:
+        return rider, [f"{rider['responder_code']} has no active app account, so this rider cannot sign in yet", *_details_warning(rider)]
+    return rider, result[1] + _details_warning(rider)
+
+
+def _details_warning(rider: dict) -> list[str]:
+    if not rider["active"] or not rider["missing_details"]:
+        return []
+    return [f"{rider['name']} cannot check in or go online until these are entered: {', '.join(rider['missing_details'])}"]
+
+
+def create_rider(values: dict, actor: str) -> tuple[dict, list[str]]:
+    return _rider_result(create(RIDER, values, actor))
+
+
+def update_rider(row_id: int, changes: dict, actor: str) -> tuple[dict, list[str]]:
+    return _rider_result(update(RIDER, row_id, changes, actor))
+
+
+def set_rider_active(row_id: int, active: bool, actor: str) -> tuple[dict, list[str]]:
+    return _rider_result(set_active(RIDER, row_id, active, actor))
+
+
+def list_riders() -> list[dict]:
+    return [get_rider(r["id"]) for r in _all("SELECT id FROM riders ORDER BY name, id")]
+
+
 # ---------------------------------------------------------------- reads for the admin screens
 
 def list_table(table: str, order: str, include_inactive: bool, where: str = "", args: tuple = ()) -> list[dict]:
@@ -669,10 +755,31 @@ def _other_active_admins(user_id: int) -> int:
 def create_staff_user(username: str, display_name: str, role: str, password_hash: str, actor: str) -> dict:
     """Admin-created staff account. It starts with a temporary password that must be changed at first login."""
     if Role(role) in DEVICE_ROLES:
-        raise BadRequest("Device accounts are linked to a responder or hospital; create them with the command line tool")
+        raise BadRequest("Device accounts are linked to a vehicle or hospital: create a vehicle's login on the Fleet page, a hospital's with the command line tool")
     with _tx():
         user = create_user(username, display_name, password_hash, role)  # same duplicate checks as the CLI
         conn().execute("UPDATE users SET must_change_password = 1 WHERE id = ?", (user["id"],))
+        after = public_user(_user(user["id"]))
+        audit(actor, "user", user["id"], "create", None, after)
+    return after
+
+
+def create_vehicle_login(responder_id: int, password_hash: str, actor: str) -> dict:
+    """The app login of a bike or ambulance, made by the dashboard team (apps cannot sign themselves up).
+
+    The username is the vehicle's code. One login per vehicle: an existing one is reset or reactivated on the
+    Users page instead. The team keeps the password and hands it to the crew, so it is not forced to change."""
+    vehicle = get_responder(responder_id)
+    if not vehicle["active"]:
+        raise BadRequest(f"{vehicle['code']} is inactive; activate it before giving it an app login")
+    existing = _one("SELECT username FROM users WHERE responder_id = ? AND role = 'RESPONDER'", (responder_id,))
+    if existing:
+        raise BadRequest(
+            f"{vehicle['code']} already has an app login ('{existing['username']}'); reset its password or activate it on the Users page"
+        )
+    noun = "bike" if vehicle["type"] == "BIKE" else "ambulance"
+    with _tx():
+        user = create_user(vehicle["code"], f"{vehicle['code']} {noun} app", password_hash, Role.RESPONDER.value, responder_id=responder_id)
         after = public_user(_user(user["id"]))
         audit(actor, "user", user["id"], "create", None, after)
     return after
@@ -734,6 +841,7 @@ def get_user_profile(user_id: int) -> dict:
     row = _one("SELECT * FROM user_profiles WHERE user_id = ?", (user_id,)) or {}
     vehicle = _one("SELECT code, type, registration_no FROM responders WHERE id = ?", (user["responder_id"],)) if user["responder_id"] else None
     return {"user": user, "vehicle": vehicle, "profile": {k: row.get(k) for k in PROFILE_FIELDS},
+            "photo_at": row.get("photo_at"),  # when the person added their photo in the app; None: no photo
             "updated_at": row.get("updated_at"), "updated_by": row.get("updated_by")}
 
 
@@ -792,10 +900,13 @@ def user_requests(user_id: int, limit: int = 100) -> dict:
 
 
 def reset_user_password(user_id: int, password_hash: str, actor: str) -> dict:
-    """Set a temporary password. The user must change it at next sign-in. The password itself is never logged."""
+    """Set a new password; the password itself is never logged. A person must change it at next sign-in. A vehicle
+    login does not: the dashboard team owns that password and gives it to the crew (the ambulance app has no way to
+    change it)."""
     with _tx():
-        before = public_user(_user(user_id))
-        set_password(user_id, password_hash, must_change=True)
+        row = _user(user_id)
+        before = public_user(row)
+        set_password(user_id, password_hash, must_change=row["role"] != Role.RESPONDER.value)
         after = public_user(_user(user_id))
         audit(actor, "user", user_id, "reset_password", before, after)
     return after
@@ -920,6 +1031,7 @@ def remove_demo_data(confirm: str, actor: str) -> dict:
         demo_users = (f"SELECT id FROM users WHERE responder_id IN (SELECT id FROM responders WHERE {_DEMO_VEHICLE}) "
                       f"OR hospital_id IN (SELECT id FROM hospitals WHERE {_DEMO_NAME})")
         c.execute(f"DELETE FROM user_profiles WHERE user_id IN ({demo_users})")
+        c.execute(f"DELETE FROM app_disconnects WHERE user_id IN ({demo_users})")
         c.execute(f"DELETE FROM users WHERE id IN ({demo_users})")
         c.execute(f"DELETE FROM responders WHERE {_DEMO_VEHICLE}")
         c.execute(f"DELETE FROM ambulance_partners WHERE {_DEMO_NAME} AND id NOT IN (SELECT partner_id FROM responders WHERE partner_id IS NOT NULL)")
@@ -1073,6 +1185,152 @@ def set_registration_key(key_hash: str, actor: str) -> dict:
         )
         audit(actor, "app_registration_key", None, "update" if had else "create", {"set": had}, {"set": True})
     return app_registration_status()
+
+
+# ---------------------------------------------------------------- connected apps (admin only)
+
+DISCONNECT_REASON_MIN = 5
+_APPS_SELECT = (
+    "SELECT u.id, u.username, u.display_name, u.role, u.active, u.last_login_at, u.responder_id, r.code AS vehicle, r.type AS vehicle_type, "
+    "r.crew_name, r.contact_phone, r.last_seen AS vehicle_seen_at, r.status AS vehicle_status, r.current_case_id, i.created_at AS registered_at, "
+    "i.last_seen_at AS install_seen_at, i.blocked_at, i.blocked_by, d.at AS disconnected_at, d.actor AS disconnected_by, d.reason AS disconnect_reason "
+    "FROM users u LEFT JOIN responders r ON r.id = u.responder_id LEFT JOIN app_installs i ON i.user_id = u.id "
+    "LEFT JOIN app_disconnects d ON d.user_id = u.id WHERE (u.role = 'USER_APP' OR u.role = 'RESPONDER')"
+)
+
+
+def _app_out(r: dict) -> dict:
+    app = "USER" if r["role"] == "USER_APP" else "BIKER" if r["vehicle_type"] == "BIKE" else "AMBULANCE"
+    off = r["disconnected_at"] or r["blocked_at"]  # an install blocked on the App installs page counts as disconnected
+    return {
+        "id": r["id"], "app": app, "name": r["username"],
+        "label": None if app == "USER" else " · ".join(x for x in (r["vehicle"], r["crew_name"] or r["display_name"]) if x),
+        "account_active": bool(r["active"]),
+        "registered_at": r["registered_at"], "last_login_at": r["last_login_at"],
+        "last_seen_at": r["install_seen_at"] if app == "USER" else r["vehicle_seen_at"],
+        "disconnected": off is not None, "disconnected_at": off,
+        "disconnected_by": r["disconnected_by"] or r["blocked_by"],
+        "disconnect_reason": r["disconnect_reason"] or ("Blocked on the App installs page" if r["blocked_at"] else None),
+    }
+
+
+def _app_row(user_id: int) -> dict:
+    row = _one(_APPS_SELECT + " AND u.id = ?", (user_id,))
+    if not row:
+        raise NotFound(f"App {user_id} not found")
+    return row
+
+
+def connected_apps() -> dict:
+    """Every field app account (customer-app installs, bike and ambulance crew logins) with its connection state, and the
+    log of disconnects and connects, newest first."""
+    rows = _all(_APPS_SELECT + " ORDER BY u.role, u.username")
+    log = _all("SELECT id, at, actor, user_id, app, name, action, reason FROM app_connection_log ORDER BY id DESC LIMIT 500")
+    owners = _install_owners()
+    phones = {r["install_id"]: r["phone"] for r in _all("SELECT install_id, phone FROM customer_accounts")}
+    crew = {r["user_id"]: r["phone"] for r in _all("SELECT user_id, phone FROM user_profiles")}
+    out = []
+    for r in rows:
+        a = _app_out(r)
+        if a["app"] == "USER":
+            a["owner_name"], a["phone"] = owners.get(r["id"]), phones.get(r["id"])
+        else:
+            a["owner_name"], a["phone"] = r["crew_name"] or r["display_name"], crew.get(r["id"]) or r["contact_phone"]
+        out.append(a)
+    return {"apps": out, "log": log}
+
+
+def _install_owners(install_id: int | None = None) -> dict[int, str]:
+    """The name each customer-app install goes by: the family profile marked "self", otherwise the first one saved.
+    Only the name is read from the profile; nothing clinical."""
+    where, args = ("AND install_id = ?", (install_id,)) if install_id is not None else ("", ())
+    best: dict[int, tuple[int, str]] = {}
+    for r in _all(f"SELECT install_id, data FROM customer_items WHERE kind = 'patient' {where} ORDER BY created_at, id", args):
+        p = customer._profile(r["data"])
+        if not p.get("name"):
+            continue
+        rank = 0 if (p.get("relation") or "").lower() == "self" else 1
+        if r["install_id"] not in best or rank < best[r["install_id"]][0]:
+            best[r["install_id"]] = (rank, p["name"])
+    return {k: v[1] for k, v in best.items()}
+
+
+def connected_app_details(user_id: int) -> dict:
+    """Who has this app: for a customer-app install the verified phone number, the account holder's name, the phone it runs on
+    and how much it has been used; for a crew login the person's details and the vehicle. No clinical data."""
+    row = _app_row(user_id)
+    out = _app_out(row)
+    if out["app"] == "USER":
+        account = _one("SELECT phone, created_at, last_login_at FROM customer_accounts WHERE install_id = ?", (user_id,)) or {}
+        install = _one("SELECT sos_count FROM app_installs WHERE user_id = ?", (user_id,)) or {}
+        count = lambda sql: _one(sql, (user_id,))["n"]  # noqa: E731
+        out["user"] = {
+            "owner_name": _install_owners(user_id).get(user_id),
+            "phone": account.get("phone"),
+            "phone_verified_at": account.get("created_at"), "last_phone_sign_in_at": account.get("last_login_at"),
+            "devices": _all("SELECT platform, app_env, updated_at FROM customer_devices WHERE install_id = ? ORDER BY updated_at DESC", (user_id,)),
+            "sos_sent": install.get("sos_count") or 0,
+            "bookings": count("SELECT COUNT(*) AS n FROM bookings WHERE install_id = ?"),
+            "family_profiles": count("SELECT COUNT(*) AS n FROM customer_items WHERE install_id = ? AND kind = 'patient'"),
+            "emergency_contacts": count("SELECT COUNT(*) AS n FROM customer_items WHERE install_id = ? AND kind = 'contact'"),
+            "saved_addresses": count("SELECT COUNT(*) AS n FROM customer_items WHERE install_id = ? AND kind = 'address'"),
+        }
+    else:
+        p = get_user_profile(user_id)
+        out["crew"] = {
+            "display_name": row["display_name"], "crew_name": row["crew_name"],
+            "vehicle": p["vehicle"], "vehicle_phone": row["contact_phone"], "vehicle_status": row["vehicle_status"],
+            "profile": p["profile"],
+        }
+    return out
+
+
+def _connection_logged(actor: str, row: dict, action: str, reason: str | None, before: dict, after: dict) -> None:
+    out = _app_out(row)
+    conn().execute(
+        "INSERT INTO app_connection_log (at, actor, user_id, app, name, action, reason) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (now_iso(), actor, row["id"], out["app"], out["name"], action, reason),
+    )
+    audit(actor, "app_connection", row["id"], action.lower(), before, after)
+
+
+def disconnect_app(user_id: int, reason: str, actor: str) -> tuple[dict, int | None]:
+    """An admin disconnects one field app, with a reason: every call from it is refused from now on. A crew on a request is
+    refused (the patient would lose its responder). Returns the app and, if its vehicle went offline, the vehicle id."""
+    reason = " ".join(reason.split())
+    if len(reason) < DISCONNECT_REASON_MIN:
+        raise BadRequest("Give the reason for disconnecting this app (at least a few words)")
+    offline = None
+    with _tx():
+        row = _app_row(user_id)
+        if row["disconnected_at"] or row["blocked_at"]:
+            raise BadRequest(f"{row['username']} is already disconnected")
+        if row["current_case_id"]:
+            case = _one("SELECT code FROM cases WHERE id = ?", (row["current_case_id"],))
+            raise BadRequest(f"{row['vehicle']} is on request {case['code'] if case else row['current_case_id']}: reassign or finish it first")
+        conn().execute("INSERT INTO app_disconnects (user_id, at, actor, reason) VALUES (?, ?, ?, ?)", (user_id, now_iso(), actor, reason))
+        if row["responder_id"] and row["vehicle_status"] == "AVAILABLE":
+            others = _one(
+                "SELECT COUNT(*) AS n FROM users u WHERE u.responder_id = ? AND u.active = 1 AND u.id <> ? "
+                "AND u.id NOT IN (SELECT user_id FROM app_disconnects)", (row["responder_id"], user_id))["n"]
+            if not others:  # nobody is left to answer for this vehicle: dispatch must not be offered it
+                conn().execute("UPDATE responders SET status = 'OFFLINE' WHERE id = ? AND status = 'AVAILABLE'", (row["responder_id"],))
+                duty.end(row["responder_id"], actor, duty.DISCONNECTED)
+                offline = row["responder_id"]
+        _connection_logged(actor, row, "DISCONNECT", reason, {"connected": True}, {"connected": False, "reason": reason})
+    return _app_out(_app_row(user_id)), offline
+
+
+def connect_app(user_id: int, actor: str) -> dict:
+    """An admin connects a disconnected app again. The crew sets its own vehicle available in the app."""
+    with _tx():
+        row = _app_row(user_id)
+        if not (row["disconnected_at"] or row["blocked_at"]):
+            raise BadRequest(f"{row['username']} is not disconnected")
+        conn().execute("DELETE FROM app_disconnects WHERE user_id = ?", (user_id,))
+        conn().execute("UPDATE app_installs SET blocked_at = NULL, blocked_by = NULL WHERE user_id = ?", (user_id,))
+        _connection_logged(actor, row, "CONNECT", None, {"connected": False}, {"connected": True})
+    return _app_out(_app_row(user_id))
 
 
 def list_installs() -> list[dict]:

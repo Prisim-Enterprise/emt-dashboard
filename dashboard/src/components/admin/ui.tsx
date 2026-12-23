@@ -68,7 +68,7 @@ export function useSubmit(fieldNames: string[] = []): Submit {
         if (err.fields && Object.keys(err.fields).length) setFields(err.fields);
         else {
           const field = attach(err.message, fieldNames);
-          if (field) setFields({ [field]: err.message });
+          if (field) setFields({ [field]: err.message.replace(`${field}: `, "") }); // shown beside the input, so without its name
           else setError(err.message);
         }
         return undefined;

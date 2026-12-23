@@ -114,6 +114,10 @@ login success and failure is stored in the `auth_events` table.
 | `EMT_SUPABASE_URL` | `SUPABASE_URL` | The Supabase project the customer app signs in with by phone OTP. Set it when that is a different project from the one hosting the database. Sign-in is off when neither is set. |
 | `SUPABASE_SECRET_KEY` | none | The Supabase project's secret key (`sb_secret_...`). When set (with `SUPABASE_URL`), uploaded files go to a **private** Supabase Storage bucket instead of `EMT_UPLOAD_DIR`. It can read everything in the project: set it on the server only. Run `python -m app.manage check-files` once: it creates the bucket, refuses a public one and tries a made-up file. |
 | `EMT_FILES_BUCKET` | `emt-files` | The bucket's name. Supabase's database backups do not include these files: back the bucket up separately. |
+| `EMT_MSG91_AUTH_KEY`, `EMT_MSG91_TEMPLATE_ID` | none | MSG91 account and DLT-approved template for riders' sign-in codes. Without them phone sign-in is off (in dev the API shows the code instead). |
+| `EMT_MSG91_CODE_VARIABLE` | `otp` | Name of the code's variable in that template. |
+| `EMT_FIREBASE_PROJECT_ID` | none | Firebase project whose phone sign-ins are accepted at `POST /api/auth/firebase` (rider and crew apps), for example `emt-customer-app`. Not a secret: tokens are checked against Google's public keys. Without it that sign-in answers `503`. |
+| `EMT_FCM_CREDENTIALS` | none | Path of the Firebase service-account file, for push messages to the rider app. Without it no push is sent. A secret: keep it outside the repo. |
 | `EMT_CORS_ORIGINS` | the Vite dev URLs | Comma-separated allowed browser origins. |
 
 Existing development databases upgrade in place: the new tables are created and demo accounts are added at the
@@ -188,7 +192,8 @@ An existing database is upgraded in place at start-up (idempotent, in one transa
 | same | `GET /api/areas`, `/api/hospitals`, `/api/responders` with `?include_inactive=true` | Include deactivated records |
 | Admin (`master.manage`) | `POST /api/admin/{divisions,areas,wards,specialties,hospitals,doctors,partners,responders}`, `PATCH .../{id}`, `POST .../{id}/deactivate`, `POST .../{id}/activate` | Create, edit, deactivate. Responses carry `warnings` (for example an area dropping below the minimum bikes: warned, never blocked). A BUSY responder cannot be deactivated (409) |
 | Admin (`rules.manage`) | `PUT /api/admin/rules/sla/{CRITICAL\|HIGH\|NORMAL}`, `PUT /api/admin/rules/dispatch`, `PUT /api/admin/alert-settings/{type}` | Edit rules and alert settings |
-| Admin (`users.manage`) | `GET /api/admin/users`, `POST /api/admin/users`, `PATCH /api/admin/users/{id}`, `POST .../{id}/deactivate`, `.../activate`, `.../reset-password` | User management. Create and reset give a temporary password (shown once) and set `must_change_password`. An admin cannot deactivate themselves or the last active admin |
+| Admin (`users.manage`) | `GET /api/admin/users`, `POST /api/admin/users`, `PATCH /api/admin/users/{id}`, `POST .../{id}/deactivate`, `.../activate`, `.../reset-password` | User management. Create and reset give a temporary password (shown once) and set `must_change_password` (not for a vehicle login: see the next row). An admin cannot deactivate themselves or the last active admin |
+| Admin (`users.manage`) | `POST /api/admin/responders/{id}/login` | The app login of a bike or ambulance: username = its code, a generated password shown once. One per vehicle; the vehicle must be active. Apps cannot sign up, so this (Admin > Fleet > Create login) is how every bike and ambulance app gets its login. It is not forced to change, because the dashboard team hands it to the crew and the ambulance app cannot change it |
 | Admin, auditor (`config.audit_view`) | `GET /api/admin/audit?entity=&entity_id=&actor=&since=&until=&limit=` | The change log |
 | Any signed-in account | `POST /api/me/password` `{current_password, new_password}` | Change your own password (12+ characters; wrong current passwords count towards the lockout) |
 
@@ -203,7 +208,7 @@ SLA targets, coverage gaps and the stats all read these rules, using each case's
 ## Dashboard: Admin and Audit log views
 
 The top bar shows only the views the signed-in role may open (`#/ops`, `#/admin/<page>`, `#/reports/<report>`, `#/audit`; a reload keeps the view).
-- **Admin** (ADMIN): Hierarchy (divisions, areas, wards with a pasted or uploaded GeoJSON boundary and a map preview), Hospitals and doctors (location picked on a map, specialties), Fleet (bikes, ambulances, partners), Rules and alerts (SLA per priority, accept timeout, minimum bikes, alert recipients), Users (create, change role, deactivate, reset password; a temporary password is shown once). Nothing is deleted; lists have "Show inactive". Server validation errors appear next to the field and `warnings` are shown after saving.
+- **Admin** (ADMIN): Hierarchy (divisions, areas, wards with a pasted or uploaded GeoJSON boundary and a map preview), Hospitals and doctors (location picked on a map, specialties), Fleet (bikes, ambulances, partners), Rules and alerts (SLA per priority, accept timeout, minimum bikes, alert recipients), Users (create, change role, deactivate, reset password; a temporary password is shown once). Fleet also has an "App login" column: **Create login** makes a vehicle's app login and shows its password once. Nothing is deleted; lists have "Show inactive". Server validation errors appear next to the field and `warnings` are shown after saving.
 - **Reports** and **Audit log**: see "Reports and the audit log" below.
 - **Operations** refreshes hospitals, vehicles and areas when an admin saves (WebSocket `config` message); "Ward boundaries" is an optional map layer.
 - **Passwords:** a temporary password forces a change screen before anything else; everyone has "Change password" in the user menu.
@@ -218,7 +223,7 @@ does four things on every pass, as the actor `system:escalation`:
    If **auto reassign** is on (default), the next nearest available responder that has not been tried is assigned. Manual candidate lists
    mark tried responders (`already_tried`); an assignment with no `responder_id` never picks one.
 2. **Alerts** (only for types enabled in the alert settings, sent to their configured roles, one per type, case and stage):
-   `NEW_CRITICAL_SOS` (critical case still waiting for a dispatcher), `ACCEPT_TIMEOUT`, `NO_RESPONDER_AVAILABLE` (nobody untried is free for a waiting
+   `NEW_CRITICAL_SOS` (critical case still waiting for a dispatcher), `AMBULANCE_NEEDED` (the bike on scene asked for an ambulance; also sounds the alarm), `ACCEPT_TIMEOUT`, `NO_RESPONDER_AVAILABLE` (nobody untried is free for a waiting
    case), `SLA_ASSIGN_BREACH`, `SLA_ON_SCENE_BREACH`.
 3. **Auto-resolve** when the condition clears (critical case assigned, responder accepted, a responder is free again, the SLA step reached, the case closed).
 4. **Escalation.** An alert not acknowledged within `escalate_after_minutes` gets `escalate_to_roles` added and its `escalation_level` raised to 1 (once).
@@ -386,6 +391,22 @@ A test (`tests/test_api_contract.py`) fails if a route a device role may call is
   are written in one transaction. The case stays `NEW` until a dispatcher triages. The critical alert fires at once for auto-critical cases. No type: the case waits for manual triage, as before.
 * The dispatcher sees "Auto: CRITICAL (chest pain)" on the case and confirms it (`PRIORITY_CONFIRMED`) or changes it (`PRIORITY_OVERRIDE`, with their own name as actor), both through the normal triage call.
 * The type is health information: hidden from the Auditor and never sent to the customer app. **Reports > Volume > Prioritisation** counts cases prioritised automatically, confirmed, changed by dispatch, and handled by hand.
+
+## Riders and push messages
+
+* **Admin > Riders** lists the people who ride the bikes: name, mobile number, bike. Several riders may share a bike. A rider signs in to the biker app with a
+  code sent to that number (`/api/auth/otp/request`, `/verify`) and then acts as the bike: case events still show `bike:<code>`; the login log shows `rider:<id>`.
+  The bike's own code and password keep working as a fallback.
+* **Sign-in with Firebase (18 Dec 2026).** The ambulance crew app can let Firebase send the SMS and check the code
+  (no DLT registration needed for that). The app then sends Firebase's ID token to `POST /api/auth/firebase`.
+  `app/firebase_auth.py` checks it against Google's public keys (signature, project, phone sign-in, code entered at
+  most 30 days ago); `auth.login_with_firebase` signs in only an active rider or crew member with that number, with
+  the same answer as `/api/auth/otp/verify`. Set `EMT_FIREBASE_PROJECT_ID`; without it the address answers `503`.
+  Refused tries are in the login log (`FIREBASE_*`), never the token. Not yet tried with a real phone.
+* Deactivating a rider, or moving them to another bike, ends their session at once. A code lasts 5 minutes and 5 tries; 5 codes per number and 60 per address per hour
+  (`config.py`, placeholders). An unknown number gets the same answer as a known one.
+* When a case is offered to a bike, phones signed in for it get a push message (`backend/app/push.py`), so a closed app is woken. It says only the priority: no place, names or patient details.
+  If `EMT_FCM_CREDENTIALS` is set but unusable, the API refuses to start.
 
 ## Customer app installs and SOS limits
 

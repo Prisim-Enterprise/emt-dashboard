@@ -43,6 +43,11 @@ HOSPITAL_RESPONSE_TIMEOUT_MIN = 3     # placeholder: a pre-alert unanswered for 
 # Production should use a road-routing ETA (Google / Ola Maps), not straight-line distance.
 SPEED_KMH = {"BIKE": 25.0, "AMBULANCE": 30.0}
 
+# Attendance (attendance.py). Placeholders until operations confirms them.
+ATTENDANCE_FAR_KM = 5.0     # a check-in or check-out further than this from the vehicle's area is flagged for review
+PAY_BONUS_MIN_RATING = 4.5  # average rating of the week that earns the weekly bonus
+ATTENDANCE_MAX_HOURS = 16   # still checked in after this long: taken as a forgotten check-out
+
 # A responder with no GPS ping for this long is shown as stale.
 STALE_LOCATION_SEC = 60
 
@@ -150,6 +155,30 @@ MAX_SOS_PER_HOUR_PER_INSTALL = 5
 INSTALL_TOKEN_TTL_HOURS = 24 * 180   # a registered install keeps its token about six months; POST /api/auth/refresh renews it
 REGISTRATION_FAILS_PER_IP = 10       # wrong registration keys from one address within the window, then 429
 REGISTRATION_WINDOW_MIN = 10
+LOGIN_FAILS_PER_IP = 30              # failed sign-ins from one address within the window, then 429 (a control room shares one address)
+LOGIN_WINDOW_MIN = 10
+
+# Rider sign-in with a phone number and a one-time code (auth.py). Placeholders until operations confirms them.
+OTP_TTL_SEC = 300
+OTP_MAX_TRIES = 5            # wrong entries before a code stops working
+OTP_RESEND_SEC = 30          # between two codes for one number
+OTP_PER_PHONE_PER_HOUR = 5
+OTP_PER_IP_PER_HOUR = 60     # several riders may share one address (a mobile network, a depot)
+
+# SMS for those codes (sms.py). Without the first two, phone sign-in is off, except in dev, where the API shows the code itself.
+MSG91_AUTH_KEY = os.environ.get("EMT_MSG91_AUTH_KEY", "")
+MSG91_TEMPLATE_ID = os.environ.get("EMT_MSG91_TEMPLATE_ID", "")
+MSG91_CODE_VARIABLE = os.environ.get("EMT_MSG91_CODE_VARIABLE", "otp")  # the variable's name in the template
+
+# Firebase service-account file for push messages (push.py). Empty = no push. A secret: keep it outside the repo.
+FCM_CREDENTIALS = os.environ.get("EMT_FCM_CREDENTIALS", "")
+# The same key as text (the whole JSON file), for a host without a disk such as Vercel. Wins over the file when both are set.
+FCM_CREDENTIALS_JSON = os.environ.get("EMT_FCM_CREDENTIALS_JSON", "")
+# A serverless function may be frozen as soon as it has answered, so what would run "after the response" on an
+# always-running server (a push message, the SMS with a sign-in code) is sent before answering there.
+SERVERLESS = bool(os.environ.get("VERCEL"))
+# The control room's phone number, shown in the field apps next to the SOS button ("Call control room"). Empty: not shown.
+CONTROL_ROOM_PHONE = os.environ.get("EMT_CONTROL_ROOM_PHONE", "").strip()
 
 # scrypt cost. Stored inside each hash, so raising it later keeps old passwords working.
 # N=2**14, r=8 uses 16 MiB and about 50 ms per hash. Tests lower N to keep database resets fast.
@@ -213,3 +242,15 @@ LOGIN_SUPABASE_URL = (os.environ.get("EMT_SUPABASE_URL", "").strip() or SUPABASE
 SUPABASE_AUDIENCE = "authenticated"
 SUPABASE_JWKS_TTL_SEC = 600          # signing keys are fetched again after this long, or at once for an unknown key id
 SUPABASE_CLOCK_SKEW_SEC = 30
+
+# ---------------------------------------------------------------- Firebase phone sign-in (rider and crew apps)
+# The app signs in by phone through Firebase Authentication (Firebase sends the SMS and checks the code) and swaps
+# the Firebase ID token for a dashboard token at POST /api/auth/firebase. Only the project id is needed: tokens are
+# checked against Google's public signing keys, never with a secret. Empty = Firebase sign-in is off (503).
+FIREBASE_PROJECT_ID = os.environ.get("EMT_FIREBASE_PROJECT_ID", "").strip()
+FIREBASE_JWKS_URL = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com"
+FIREBASE_JWKS_TTL_SEC = 3600         # signing keys are fetched again after this long, or at once for an unknown key id
+FIREBASE_CLOCK_SKEW_SEC = 30
+FIREBASE_LOGIN_MAX_AGE_DAYS = 30     # after this long since the SMS code was entered, the phone must ask for a new code
+FIREBASE_FAILS_PER_IP = 20           # refused Firebase sign-ins from one address within the window, then 429
+FIREBASE_WINDOW_MIN = 10

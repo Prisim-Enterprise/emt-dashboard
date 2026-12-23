@@ -1,3 +1,4 @@
+import { Icon } from "./icons";
 import { useEffect, useState } from "react";
 import { api, http } from "../api";
 import { can } from "../auth";
@@ -62,11 +63,16 @@ export function OperationsView({ user, live, notify, selectedId, onSelect: setSe
   return (
     <>
       <KpiBar stats={live.stats} onNewCall={canCall ? () => { setPicking(true); setSelectedId(null); } : undefined} />
-      <div className="main">
+      {/* An opened request takes the page: the queue steps aside, the map stays beside it. */}
+      <div className={selected ? "main request-open" : "main"}>
         <CaseQueue
           cases={[...live.cases.values()]} cancelled={[...live.cancelled.values()]} areas={live.areas} selectedId={selectedId} onSelect={setSelectedId} now={now} actionable={canTriage} alertsByCase={alertsByCase} guidanceDesk={user.role === "DOCTOR"} unreadByCase={live.unread}
+          ambulances={[...live.responders.values()].filter((r) => r.type === "AMBULANCE")}
         />
         <div className="map-wrap">
+          {selected && (
+            <button className="back-all" onClick={() => setSelectedId(null)}><Icon name="back" size={15} /> All requests</button>
+          )}
           {picking && (
             <div className="pick-banner">
               Click the caller's location on the map
@@ -93,8 +99,14 @@ export function OperationsView({ user, live, notify, selectedId, onSelect: setSe
           />
         ) : (
           <aside className="detail empty">
-            <p>Select a case from the queue or the map.</p>
-            {canCall && <p className="muted">Phone call? Use <b>+ New call</b> to log it and place the caller on the map.</p>}
+            <span className="empty-ico round" aria-hidden><Icon name="pin" size={30} stroke={1.6} /></span>
+            <p className="empty-title">Select a case from the queue or the map.</p>
+            {canCall && (
+              <p className="muted empty-hint">
+                <span className="hint-ico" aria-hidden><Icon name="phone" size={16} /></span>
+                <span>Phone call? Use <b>+ New call</b> to log it and place the caller on the map.</span>
+              </p>
+            )}
           </aside>
         )}
       </div>
