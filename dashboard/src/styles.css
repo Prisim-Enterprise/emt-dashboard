@@ -1082,3 +1082,20 @@ h3 { font-size: 13px; font-weight: 700; color: #22332a; letter-spacing: 0.06em; 
 [data-theme="dark"] .leaflet-bar a, [data-theme="dark"] .leaflet-control-attribution a { color: #1c2a22; }
 [data-theme="dark"] .pv-stat .v.HIGH { color: #f3bb55; }
 [data-theme="dark"] .jstep.now .jdot { background: #21382b; }
+
+/* The sign-in page (and the password screens on it) always keeps the light look: its logo and artwork are made for it. */
+[data-theme="dark"] .login-page {
+  color-scheme: light;
+  --canvas: #d3dfd0; --panel: #fbfdfa; --panel-2: #f1f6ef; --soft: #e4ecdf;
+  --line: rgba(52, 84, 58, 0.13); --line-2: rgba(52, 84, 58, 0.22);
+  --text: #171d18; --muted: #47574b;
+  --brand: #3f7d52; --brand-ink: #2c5f3d; --brand-2: #43a35c; --brand-soft: #dcebd8;
+  --glass: rgba(255, 255, 255, 0.44); --glass-strong: rgba(255, 255, 255, 0.7); --glass-line: rgba(255, 255, 255, 0.82);
+  --shadow: 0 1px 2px rgba(40, 62, 44, 0.05), 0 12px 32px rgba(40, 62, 44, 0.10);
+  --shadow-lg: 0 22px 60px rgba(30, 50, 34, 0.24);
+  color: var(--text);
+  background: linear-gradient(160deg, #e3ede1 0%, #d0dfcf 50%, #dbe8d8 100%);
+}
+[data-theme="dark"] .login-page button:hover:not(:disabled):not(.primary):not(.crit):not(.high) { background: var(--soft); }
+[data-theme="dark"] .login-page .warn { color: #a86a00; }
+[data-theme="dark"] .login-page .bad { color: #c2272d; }
