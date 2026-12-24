@@ -221,6 +221,7 @@ ROWS = [
     Row("GET /admin/requests", "NEW", "GET", lambda x: "/api/admin/requests", None, {R.ADMIN}),
     Row("GET /admin/requests/deleted", "NEW", "GET", lambda x: "/api/admin/requests/deleted", None, {R.ADMIN}),
     Row("POST /cases/{id}/delete", "CLOSED", "POST", lambda x: f"/api/cases/{x['case']}/delete", {"reason": "Demo test request"}, {R.ADMIN}),
+    Row("POST /cases/{id}/restore", "CLOSED", "POST", lambda x: f"/api/cases/{x['deleted']}/restore", {"reason": "Deleted by mistake"}, {R.ADMIN}),
     Row("GET /admin/role-permissions", "NEW", "GET", lambda x: "/api/admin/role-permissions", None, {R.ADMIN}),
     Row("GET /admin/demo-data", "NEW", "GET", lambda x: "/api/admin/demo-data", None, {R.ADMIN}),
     Row("GET /admin/connected-apps", "NEW", "GET", lambda x: "/api/admin/connected-apps", None, {R.ADMIN}),
@@ -249,8 +250,11 @@ def _prepare(c, setup):
     photo = c.post("/api/me/photo", files={"photo": ("me.jpg", b"\xff\xd8\xff\xe0" + b"\x00" * 64)}, headers=H(c, USERS[R.RESPONDER]))
     assert photo.status_code == 200, photo.text
     ec1_user = c.get("/api/me", headers=H(c, USERS[R.RESPONDER])).json()["id"]
+    deleted = c.post("/api/cases", json=SOS, headers=H(c, USERS[R.DISPATCH])).json()["id"]  # a request the admin deleted
+    assert c.post(f"/api/cases/{deleted}/transition", json={"to": "CANCELLED", "note": "demo"}, headers=H(c, USERS[R.DISPATCH])).status_code == 200
+    assert c.post(f"/api/cases/{deleted}/delete", json={"reason": "Demo test request"}, headers=H(c, USERS[R.ADMIN])).status_code == 200
     return {"case": case, "jay2": responder_ids(c)["B-JAY-2"], "alert": alert, "install": install, "announcement": announcement, "spare": spare,
-            "ec1": ec1, "sos": sos, "ec1_user": ec1_user}
+            "ec1": ec1, "sos": sos, "ec1_user": ec1_user, "deleted": deleted}
 
 
 @pytest.mark.parametrize("row", ROWS, ids=[r.name for r in ROWS])

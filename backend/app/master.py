@@ -956,6 +956,24 @@ def delete_request(case_id: int, reason: str, actor: str) -> dict:
     return {"id": case_id, "code": row["code"], "deleted_at": at, "deleted_by": actor, "delete_reason": reason}
 
 
+def restore_request(case_id: int, reason: str, actor: str) -> dict:
+    """Bring back a request that was deleted, by mistake or otherwise, with the reason. It returns exactly as it was, to
+    the dashboard, the apps, the patient records and the reports. Who deleted it, when and why stay in the audit log,
+    next to this restore. One transaction with its config_audit row."""
+    reason = " ".join((reason or "").split())
+    if len(reason) < DELETE_REASON_MIN:
+        raise BadRequest("Give the reason for restoring this request")
+    with _tx():
+        row = _one("SELECT id, code, status, deleted_at, deleted_by, delete_reason FROM cases WHERE id = ?", (case_id,))
+        if not row or row["deleted_at"] is None:
+            raise NotFound(f"No deleted request {case_id}")
+        conn().execute("UPDATE cases SET deleted_at = NULL, deleted_by = NULL, delete_reason = NULL WHERE id = ?", (case_id,))
+        audit(actor, "case", case_id, "restore",
+              {"code": row["code"], "status": row["status"], "deleted_at": row["deleted_at"], "deleted_by": row["deleted_by"],
+               "delete_reason": row["delete_reason"]}, {"reason": reason})
+    return {"id": case_id, "code": row["code"], "restored_at": now_iso(), "restored_by": actor, "restore_reason": reason}
+
+
 # ---------------------------------------------------------------- removing the demo data a new database starts with
 
 # What the first start-up put in: hospitals and the partner are named "(demo)", vehicles carry a "Demo crew" or a

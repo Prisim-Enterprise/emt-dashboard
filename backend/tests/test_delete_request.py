@@ -1,4 +1,5 @@
-"""An admin deletes a finished request, with a reason. Everything goes through the HTTP API."""
+"""An admin deletes a finished request, with a reason, and can restore one deleted by mistake. Everything goes through
+the HTTP API."""
 
 from fastapi.testclient import TestClient
 
@@ -78,3 +79,53 @@ def test_the_customer_app_and_the_patient_record_no_longer_show_it():
     assert case_id not in [x["id"] for x in c.get("/api/cases?scope=all", headers=app).json()]
     assert c.get(f"/api/cases/{case_id}", headers=app).status_code == 404
     assert c.post("/api/cases", json=SOS, headers=app).status_code == 201             # the app can still send a new SOS
+
+
+RESTORE = "Deleted by mistake, it was a real call"
+
+
+def restore(c: TestClient, case_id: int, reason: str = RESTORE, **kw):
+    return c.post(f"/api/cases/{case_id}/restore", json={"reason": reason}, **kw)
+
+
+def test_a_request_deleted_by_mistake_comes_back_exactly_as_it_was():
+    c = fresh_client("admin")
+    gone = case_in_state(c, "CLOSED")
+    before = c.get(f"/api/cases/{gone['id']}").json()
+    record_before = c.get(f"/api/records/{gone['id']}").json()
+    assert delete(c, gone["id"]).status_code == 200
+    assert c.get(f"/api/records/{gone['id']}").status_code == 404
+
+    out = restore(c, gone["id"])
+    assert out.status_code == 200, out.text
+    assert out.json()["restored_by"] == "admin:admin" and out.json()["restore_reason"] == RESTORE
+
+    after = c.get(f"/api/cases/{gone['id']}").json()
+    assert {k: after[k] for k in ("code", "status", "priority", "events")} == {k: before[k] for k in ("code", "status", "priority", "events")}
+    assert gone["id"] in [x["id"] for x in c.get("/api/cases?scope=all").json()]
+    assert gone["code"] in [r["code"] for r in c.get("/api/admin/requests").json()]
+    assert c.get("/api/admin/requests/deleted").json() == []
+    record = c.get(f"/api/records/{gone['id']}").json()                                 # back in the patient records
+    assert record["handlers"] == record_before["handlers"]
+
+    # The audit log keeps both: who deleted it and why, then who restored it and why.
+    audit = [r for r in c.get("/api/admin/audit?limit=100").json() if r["entity"] == "case"]
+    assert [r["action"] for r in audit] == ["restore", "delete"]
+    assert REASON in str(audit[0]["before"]) and RESTORE in str(audit[0]["after"]) and audit[0]["actor"] == "admin:admin"
+
+    assert restore(c, gone["id"]).status_code == 404                                    # it is no longer deleted
+    assert delete(c, gone["id"]).status_code == 200                                     # and it can be deleted again
+
+
+def test_restoring_needs_a_reason_and_only_the_admin_may_do_it():
+    c = fresh_client("admin")
+    done = cancelled(c)
+    assert delete(c, done["id"]).status_code == 200
+    assert c.post(f"/api/cases/{done['id']}/restore", json={}).status_code == 422
+    for bad in ("", "   ", "ok", "a  b"):
+        assert restore(c, done["id"], bad).status_code in (400, 422), repr(bad)
+    for who in ("asha", "vikram", "dr.rao", "auditor", "B-JAY-1", "demo-app"):
+        assert restore(c, done["id"], headers=H(c, who)).status_code == 403, who
+    assert restore(c, 99999).status_code == 404
+    assert c.get(f"/api/cases/{done['id']}").status_code == 404                         # still deleted
+    assert restore(c, done["id"]).status_code == 200
