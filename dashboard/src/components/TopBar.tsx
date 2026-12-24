@@ -7,10 +7,11 @@ export interface NavTab { key: string; label: string; href: string; active: bool
 
 interface Props {
   user: Me;
-  tabs: NavTab[];
   connected: boolean;
   liveError: string | null;
-  /** Shown between the tabs and the user menu (the alert bell). */
+  /** The search box (Ctrl K). */
+  search?: ReactNode;
+  /** Shown before the theme switch and the user menu (the alert bell). */
   extra?: ReactNode;
   onChangePassword: () => void;
   onLogout: () => void;
@@ -42,8 +43,31 @@ const TAB_ICON: Record<string, IconName> = {
   ops: "layers", bookings: "calendar", patients: "users", attendance: "calcheck", admin: "shield", reports: "chart", audit: "doc", records: "folder",
 };
 
-/** Brand, view tabs (only the ones this user may open), live status and the user menu. */
-export function TopBar({ user, tabs, connected, liveError, extra, onChangePassword, onLogout }: Props) {
+/** The left sidebar: the brand, the views this user may open, and today's date and time. Below 1500 px it shows icons only. */
+export function Sidebar({ tabs }: { tabs: NavTab[] }) {
+  return (
+    <aside className="side" aria-label="Main menu">
+      <div className="side-brand">
+        <span className="brand-logo"><BrandMark /></span>
+        <div className="side-brand-text">
+          <b>EMT</b>
+          <small>Emergency Medical Team</small>
+        </div>
+      </div>
+      <nav className="side-nav" aria-label="Views">
+        {tabs.map((t) => (
+          <a key={t.key} href={t.href} className={t.active ? "on" : ""} aria-current={t.active ? "page" : undefined} title={t.label}>
+            <Icon name={TAB_ICON[t.key] ?? "layers"} size={20} stroke={2} /><span>{t.label}</span>
+          </a>
+        ))}
+      </nav>
+      <DatePill />
+    </aside>
+  );
+}
+
+/** Live status, search, the alert bell, the theme switch and the user menu. */
+export function TopBar({ user, connected, liveError, search, extra, onChangePassword, onLogout }: Props) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -54,28 +78,14 @@ export function TopBar({ user, tabs, connected, liveError, extra, onChangePasswo
   }, [open]);
 
   return (
-    <header className="topbar">
-      <div className="topbar-main">
-      <div className="brand">
-        <span className="brand-logo"><BrandMark /></span>
-        <div>
-          <div className="brand-title"><b>EMT</b></div>
-          <div className={`live ${connected ? "on" : "off"}`}>
-            {connected ? "Live · Bengaluru command" : liveError ? "Live updates unavailable" : "Reconnecting…"}
-          </div>
-        </div>
-      </div>
-      <nav className="tabs main-tabs" aria-label="Views">
-        {tabs.map((t) => (
-          <a key={t.key} href={t.href} className={t.active ? "tab on" : "tab"} aria-current={t.active ? "page" : undefined}>
-            <Icon name={TAB_ICON[t.key] ?? "layers"} size={20} stroke={2} /><span>{t.label}</span>
-          </a>
-        ))}
-      </nav>
-      </div>
-      <DatePill />
-      <ThemeSwitch />
+    <header className="topbar topbar2">
+      <span className={`live-pill ${connected ? "on" : "off"}`}>
+        <i /> {connected ? "Live · Bengaluru Command" : liveError ? "Live updates unavailable" : "Reconnecting…"}
+      </span>
+      {search}
+      <span className="topbar-gap" />
       {extra && <div className="topbar-extra">{extra}</div>}
+      <ThemeSwitch />
       <div className="user-box" ref={box}>
         <button className="user-btn" onClick={() => setOpen((o) => !o)} aria-haspopup="menu" aria-expanded={open}>
           <span className="avatar" aria-hidden>{initials(user.display_name)}</span>
@@ -96,7 +106,7 @@ export function TopBar({ user, tabs, connected, liveError, extra, onChangePasswo
   );
 }
 
-const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("") || "?";
+const initials = (name: string) => name.replace(/[^\p{L}\s]/gu, " ").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("") || "?";
 
 /** Today's date and the time in India, with the seconds running. */
 function DatePill() {

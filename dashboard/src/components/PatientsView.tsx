@@ -1,4 +1,5 @@
 import { createPortal } from "react-dom";
+import { PATIENT_SEARCH_KEY } from "./GlobalSearch";
 import { useEffect, useState } from "react";
 import { blobUrl, http } from "../api";
 import { href } from "../router";
@@ -60,7 +61,10 @@ function age(dob: string | null): string {
 /** Customers' family profiles from the app, for doctors. `page` is "case-<id>" when opened from an SOS. */
 export function PatientsView({ page, refresh }: { page: string; refresh: number }) {
   const caseId = /^case-(\d+)$/.exec(page)?.[1] ?? null;
-  const [text, setText] = useState("");
+  // A search typed in the top bar's box arrives once, then is forgotten.
+  const [text, setText] = useState(() => {
+    try { const q = sessionStorage.getItem(PATIENT_SEARCH_KEY) ?? ""; sessionStorage.removeItem(PATIENT_SEARCH_KEY); return q; } catch { return ""; }
+  });
   const [search, setSearch] = useState("");
   const [pageNo, setPageNo] = useState(1);
   const [list, setList] = useState<PatientList | null>(null);
