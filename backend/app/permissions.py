@@ -26,7 +26,7 @@ DEVICE_ROLES = {Role.USER_APP, Role.RESPONDER, Role.HOSPITAL}
 ALL = "*"  # ADMIN holds every permission
 
 # Permission names, with the endpoints they guard:
-#   cases.view            GET /cases, /cases/{id}                       (all cases)
+#   cases.view            GET /cases, /cases/{id}                       (all cases), GET /overview (the Operations overview's counts)
 #   cases.view_scoped     same endpoints, but only the device's own case(s)
 #   cases.create          POST /cases (source APP, no priority)
 #   cases.create_call     ...with source=CALL or a priority set (phone call-taker)

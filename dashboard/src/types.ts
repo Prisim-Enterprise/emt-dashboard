@@ -291,6 +291,17 @@ export interface Area {
 
 type Counts = Record<"AVAILABLE" | "BUSY" | "OFFLINE", number>;
 
+/** GET /api/overview: the Operations overview's counts (no patient details). */
+export interface Overview {
+  totals: { total: number; today: number; in_progress: number; closed: number };
+  week: { day: string; count: number }[]; // Sunday to Saturday, India time
+  today: string;
+  bikes: Counts;
+  ambulances: Counts;
+  tracking: { reporting: number; online: number };
+  recent: { id: number; case_id: number; code: string; at: string; from_status: Status | null; to_status: Status; actor_kind: string; area: string | null }[];
+}
+
 export interface Stats {
   active: number;
   buckets: Record<Bucket, number>;

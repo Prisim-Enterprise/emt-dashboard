@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
-/** Simple hash routing so a reload keeps the view: #/ops, #/ops/12 (request 12 open), #/admin/hospitals, #/reports/sla, #/audit. */
+/** Simple hash routing so a reload keeps the view: #/ops (overview), #/ops/map (queue and live map), #/ops/12 (request 12 open),
+ *  #/admin/hospitals, #/reports/sla, #/audit. */
 export interface Route {
   view: "ops" | "bookings" | "patients" | "attendance" | "records" | "admin" | "reports" | "audit" | "case";
   page: string; // sub-page for admin and reports, the case id for the patient view and for the request open on Operations, "case-<id>" for the profiles of one SOS, "" otherwise
@@ -16,8 +17,17 @@ export function parseHash(hash: string): Route {
   if (view === "patients") return { view: "patients", page };
   if (view === "attendance") return { view: "attendance", page: "" };
   if (view === "records") return { view: "records", page: /^\d+$/.test(page) ? page : "" }; // a case id opens that patient record
-  if (view === "ops" && /^\d+$/.test(page)) return { view: "ops", page };
+  if (view === "ops" && (/^\d+$/.test(page) || page === "map")) return { view: "ops", page };
   return { view: "ops", page: "" };
+}
+
+/** Closing a request returns to the screen it was opened from: the overview, or the queue and live map. */
+let opsMode: "" | "map" = "";
+export function lastOpsMode(): "" | "map" {
+  return opsMode;
+}
+export function setOpsMode(mode: "" | "map"): void {
+  opsMode = mode;
 }
 
 export function href(view: Route["view"], page = ""): string {

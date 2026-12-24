@@ -15,7 +15,7 @@ import { TopBar, type NavTab } from "./components/TopBar";
 import { PatientsView } from "./components/PatientsView";
 import { BookingsView } from "./components/BookingsView";
 import { BookingReminders } from "./components/BookingReminders";
-import { href, useRoute, type Route } from "./router";
+import { href, lastOpsMode, useRoute, type Route } from "./router";
 import type { Me } from "./types";
 import { useLive, type AlertHandler } from "./useLive";
 import { useNow } from "./useLive";
@@ -53,9 +53,9 @@ export default function App({ user }: { user: Me }) {
 
   // The open request is part of the address (#/ops/<id>): the browser's Back button returns to the Operations page,
   // a reload keeps the request open, and the address can be shared with a colleague.
-  const selectedId = route.view === "ops" && route.page ? Number(route.page) : null;
+  const selectedId = route.view === "ops" && /^\d+$/.test(route.page) ? Number(route.page) : null;
   const selectCase = useCallback((id: number | null) => {
-    window.location.hash = href("ops", id == null ? "" : String(id));
+    window.location.hash = href("ops", id == null ? lastOpsMode() : String(id));
   }, []);
   const openCase = (id: number) => selectCase(id);
   const acknowledge = async (id: number) => {
@@ -106,7 +106,7 @@ export default function App({ user }: { user: Me }) {
       {live.liveError && (
         <div className="banner warn" role="status">{live.liveError} The page shows what was loaded; reload it to refresh.</div>
       )}
-      {view === "ops" && <OperationsView user={user} live={live} notify={notify} selectedId={selectedId} onSelect={selectCase} canAck={can(user, "alerts.ack")} onAck={acknowledge} />}
+      {view === "ops" && <OperationsView user={user} live={live} notify={notify} selectedId={selectedId} mapOpen={route.page === "map"} onSelect={selectCase} canAck={can(user, "alerts.ack")} onAck={acknowledge} />}
       {view === "case" && <PatientView key={route.page} user={user} caseId={Number(route.page)} live={live} now={now} onError={notify} />}
       {view === "bookings" && <BookingsView user={user} refresh={live.bookingsVersion} open={route.page} />}
       {view === "patients" && <PatientsView page={route.page} refresh={live.patientsVersion} />}

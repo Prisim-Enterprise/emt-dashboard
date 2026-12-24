@@ -653,6 +653,12 @@ async def stats(_: User = Depends(require("ops.view"))):
     return svc.stats()
 
 
+@app.get("/api/overview")
+async def overview(_: User = Depends(require("cases.view"))):
+    """The Operations overview: totals, this week's requests, fleet counts and recent status changes (no patient details)."""
+    return svc.overview()
+
+
 # ---------------------------------------------------------------- cases
 
 @app.get("/api/cases")

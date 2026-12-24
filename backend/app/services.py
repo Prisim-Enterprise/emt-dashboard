@@ -1670,6 +1670,57 @@ def stats() -> dict:
     }
 
 
+# ---------------------------------------------------------------- the Operations overview
+
+_IST = timezone(timedelta(hours=5, minutes=30))
+_OVERVIEW_DONE = ("CLOSED", "CLOSED_NO_TRANSPORT")
+
+
+def overview() -> dict:
+    """The numbers on the Operations overview, for anyone who sees the emergency queue: request totals, requests per day
+    this week (Sunday to Saturday, India time), fleet counts and the latest status changes. Counts and request codes only,
+    no patient or caller details. A deleted request is in none of it."""
+    now = datetime.now(timezone.utc).astimezone(_IST)
+    today = now.date()
+    sunday = today - timedelta(days=(today.weekday() + 1) % 7)
+    since_utc = datetime.combine(sunday, datetime.min.time(), _IST).astimezone(timezone.utc).isoformat(timespec="milliseconds")
+    from .state_machine import TERMINAL
+    marks = ",".join("?" * len(TERMINAL))
+    done = ",".join("?" * len(_OVERVIEW_DONE))
+    totals = _one(
+        "SELECT COUNT(*) AS total, "
+        f"SUM(CASE WHEN status NOT IN ({marks}) THEN 1 ELSE 0 END) AS in_progress, "
+        f"SUM(CASE WHEN status IN ({done}) THEN 1 ELSE 0 END) AS closed "
+        "FROM cases WHERE deleted_at IS NULL",
+        (*(t.value for t in TERMINAL), *_OVERVIEW_DONE))
+    per_day: dict[str, int] = {}
+    for r in _all("SELECT created_at FROM cases WHERE deleted_at IS NULL AND created_at >= ?", (since_utc,)):
+        day = parse_iso(r["created_at"]).astimezone(_IST).date().isoformat()
+        per_day[day] = per_day.get(day, 0) + 1
+    week = [{"day": (sunday + timedelta(days=i)).isoformat(), "count": per_day.get((sunday + timedelta(days=i)).isoformat(), 0)}
+            for i in range(7)]
+    fleet = list_responders()  # active fleet only
+    counts = {t: {s: sum(1 for r in fleet if r["type"] == t and r["status"] == s) for s in ("AVAILABLE", "BUSY", "OFFLINE")}
+              for t in ("BIKE", "AMBULANCE")}
+    recent = _all(
+        "SELECT e.id, e.case_id, c.code, e.at, e.from_status, e.to_status, e.actor, a.name AS area "
+        "FROM case_events e JOIN cases c ON c.id = e.case_id LEFT JOIN areas a ON a.id = c.area_id "
+        "WHERE c.deleted_at IS NULL AND e.kind IS NULL ORDER BY e.at DESC, e.id DESC LIMIT 8")
+    for r in recent:
+        r["actor_kind"] = r.pop("actor").split(":", 1)[0]  # who, by kind only: dispatch, doctor, bike, user-app...
+    return {
+        "totals": {"total": totals["total"] or 0, "today": per_day.get(today.isoformat(), 0),
+                   "in_progress": totals["in_progress"] or 0, "closed": totals["closed"] or 0},
+        "week": week,
+        "today": today.isoformat(),
+        "bikes": counts["BIKE"],
+        "ambulances": counts["AMBULANCE"],
+        "tracking": {"reporting": sum(1 for r in fleet if r["status"] != "OFFLINE" and not r["stale"]),
+                     "online": sum(1 for r in fleet if r["status"] != "OFFLINE")},
+        "recent": recent,
+    }
+
+
 # ---------------------------------------------------------------- hospital coordination: pre-alerts, ranking, beds
 
 PREALERT_DECLINE_REASONS = {"NO_BEDS": "no beds", "NO_SPECIALIST": "no specialist available", "OTHER": "other reason"}

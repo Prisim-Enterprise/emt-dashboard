@@ -9,23 +9,28 @@ import { CaseDetail } from "./CaseDetail";
 import { CaseQueue } from "./CaseQueue";
 import { MapView } from "./MapView";
 import { NewCallDialog } from "./NewCallDialog";
+import { OverviewView } from "./OverviewView";
 import { KpiBar } from "./TopBar";
+import { href, setOpsMode } from "../router";
 
 
 
-/** Today's dispatch screen: queue, map, case detail. The live data comes from the shell, so it survives view changes. */
+/** Operations: the overview first (#/ops), the queue and live map (#/ops/map), and an opened request (#/ops/<id>) beside
+ *  the map. The live data comes from the shell, so it survives view changes. */
 interface Props {
   user: Me;
   live: Live;
   notify: (msg: string) => void;
   /** The selected case lives in the shell, so an alert anywhere can open it. */
   selectedId: number | null;
+  /** The queue and live map instead of the overview. */
+  mapOpen: boolean;
   onSelect: (id: number | null) => void;
   canAck: boolean;
   onAck: (id: number) => Promise<void>;
 }
 
-export function OperationsView({ user, live, notify, selectedId, onSelect: setSelectedId, canAck, onAck }: Props) {
+export function OperationsView({ user, live, notify, selectedId, mapOpen, onSelect: setSelectedId, canAck, onAck }: Props) {
   const now = useNow();
   const [picking, setPicking] = useState(false);
   const [callPoint, setCallPoint] = useState<{ lat: number; lng: number } | null>(null);
@@ -60,9 +65,31 @@ export function OperationsView({ user, live, notify, selectedId, onSelect: setSe
     if (a.case_id != null) alertsByCase.set(a.case_id, [...(alertsByCase.get(a.case_id) ?? []), a]);
   }
 
+  const overview = selectedId == null && !mapOpen;
+  useEffect(() => { if (selectedId == null) setOpsMode(mapOpen ? "map" : ""); }, [selectedId, mapOpen]);
+  const openMap = () => { window.location.hash = href("ops", "map"); };
+
+  if (overview) {
+    return (
+      <>
+        <OverviewView
+          user={user} live={live} now={now} onOpen={(id) => setSelectedId(id)} onMap={openMap}
+          onNewCall={canCall ? () => { setPicking(true); openMap(); } : undefined}
+        />
+        {callPoint && (
+          <NewCallDialog
+            point={callPoint} canTriage={canTriage} onCancel={() => setCallPoint(null)}
+            onCreated={(c) => { setCallPoint(null); setSelectedId(c.id); }} onError={notify}
+            onAttached={(c) => { setCallPoint(null); setSelectedId(c.id); notify(`Caller added to ${c.code}`); }}
+          />
+        )}
+      </>
+    );
+  }
+
   return (
     <>
-      <KpiBar stats={live.stats} onNewCall={canCall ? () => { setPicking(true); setSelectedId(null); } : undefined} />
+      <KpiBar stats={live.stats} onNewCall={canCall ? () => { setPicking(true); if (selectedId != null) openMap(); } : undefined} />
       {/* An opened request takes the page: the queue steps aside, the map stays beside it. */}
       <div className={selected ? "main request-open" : "main"}>
         <CaseQueue
@@ -70,8 +97,10 @@ export function OperationsView({ user, live, notify, selectedId, onSelect: setSe
           ambulances={[...live.responders.values()].filter((r) => r.type === "AMBULANCE")}
         />
         <div className="map-wrap">
-          {selected && (
+          {selected ? (
             <button className="back-all" onClick={() => setSelectedId(null)}><Icon name="back" size={15} /> All requests</button>
+          ) : (
+            <a className="back-overview" href={href("ops")}><Icon name="back" size={15} /> Overview</a>
           )}
           {picking && (
             <div className="pick-banner">

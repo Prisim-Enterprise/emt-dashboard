@@ -47,6 +47,7 @@ ROWS = [
         {R.ADMIN, R.DISPATCH, R.OPERATIONS, R.AUDITOR, R.RESPONDER}),
     Row("GET /stats", "NEW", "GET", lambda x: "/api/stats", None, {R.ADMIN, R.DISPATCH, R.OPERATIONS, R.AUDITOR}),
     Row("GET /cases", "NEW", "GET", lambda x: "/api/cases", None, EVERYONE),
+    Row("GET /overview", "NEW", "GET", lambda x: "/api/overview", None, {R.ADMIN, R.DISPATCH, R.OPERATIONS, R.DOCTOR, R.AUDITOR}),
     Row("GET /cases/{id}", "NEW", "GET", lambda x: f"/api/cases/{x['case']}", None, STAFF_READERS),
     Row("GET candidates", "NEW", "GET", lambda x: f"/api/cases/{x['case']}/candidates?type=BIKE", None,
         {R.ADMIN, R.DISPATCH}),
