@@ -101,7 +101,8 @@ ALL = "*"  # ADMIN holds every permission
 #   announcements.manage  GET/POST /admin/announcements, withdraw one (admin: messages to the field apps)
 #   announcements.read    GET /announcements: the announcements addressed to the caller's own kind of app
 #   cases.delete          GET /admin/requests, /admin/requests/deleted, POST /cases/{id}/delete: an admin removes a finished
-#                         request with a reason (admin only, never grantable)
+#                         request with a reason, POST /cases/{id}/restore brings a deleted one back with a reason
+#                         (admin only, never grantable)
 #   roles.manage          GET/PUT /admin/role-permissions: what each staff role may do (admin only, never grantable)
 #   demo.remove           GET /admin/demo-data, POST /admin/demo-data/remove: delete the demo data and test requests (admin only, never grantable)
 #   apps.connect          GET /admin/connected-apps and /admin/connected-apps/{id} (who has the app, with their details), POST /admin/connected-apps/{id}/disconnect and /connect: see which field apps

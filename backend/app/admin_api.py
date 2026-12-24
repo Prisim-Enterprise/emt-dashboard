@@ -565,6 +565,18 @@ async def delete_request(case_id: int, body: DeleteRequestIn, user: User = Depen
     return out
 
 
+@router.post("/api/cases/{case_id}/restore")
+async def restore_request(case_id: int, body: DeleteRequestIn, user: User = Depends(cases_delete)):
+    """Bring back a deleted request, with the reason. It shows again everywhere it did before it was deleted."""
+    out = master.restore_request(case_id, body.reason, user.actor)
+    case = svc.get_case(case_id)
+    await hub.broadcast({"type": "case", "case": case}, on_case=svc.responders_on_case(case))
+    await hub.broadcast({"type": "config", "entity": "case", "action": "restore", "id": case_id})
+    await hub.broadcast({"type": "patient"})
+    await hub.broadcast({"type": "stats", "stats": svc.stats()})
+    return out
+
+
 # ---------------------------------------------------------------- what each staff role may do
 
 class RolePermissionIn(BaseModel):

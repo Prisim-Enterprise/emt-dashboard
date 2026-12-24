@@ -307,6 +307,7 @@ label.toggle.inline { flex-direction: row; align-items: center; gap: 6px; color:
 .table td { padding: 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
 .table tbody tr:hover td { background: #fafcfb; }
 .table tr.inactive td { opacity: 0.55; }
+.table tr.inactive td.row-actions { opacity: 1; } /* a deleted request's Restore button stays clear */
 .table td .field { margin: 0; }
 .nowrap { white-space: nowrap; }
 .row-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
