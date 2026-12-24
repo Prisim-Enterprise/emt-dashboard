@@ -296,6 +296,11 @@ export interface Overview {
   totals: { total: number; today: number; in_progress: number; closed: number };
   week: { day: string; count: number }[]; // Sunday to Saturday, India time
   today: string;
+  hours: number[]; // today's requests per hour, 0-23 India time
+  today_by_priority: Record<Priority, number>;
+  last_7_days: number;
+  previous_7_days: number;
+  metrics: { response_min: number | null; on_scene_min: number | null; to_hospital_min: number | null }; // last 7 days
   bikes: Counts;
   ambulances: Counts;
   tracking: { reporting: number; online: number };

@@ -29,3 +29,24 @@ def test_field_devices_and_the_customer_app_cannot_read_it():
     c = fresh_client("admin")
     for who in ("B-JAY-1", "demo-app"):
         assert c.get("/api/overview", headers=H(c, who)).status_code == 403, who
+
+
+def test_hourly_and_priority_counts_the_7_day_trend_and_response_times():
+    from datetime import datetime, timedelta, timezone
+
+    from app.db import clock_override
+
+    c = fresh_client("admin")
+    with clock_override(datetime.now(timezone.utc) - timedelta(days=10)):   # a request ten days ago
+        old = case_in_state(c, "NEW")
+        assert c.post(f"/api/cases/{old['id']}/transition", json={"to": "CANCELLED", "note": "demo"}, headers=H(c, "asha")).status_code == 200
+    case_in_state(c, "CLOSED")
+    case_in_state(c, "NEW")
+
+    o = c.get("/api/overview").json()
+    assert o["totals"]["today"] == 2 and o["last_7_days"] == 2 and o["previous_7_days"] == 1
+    assert len(o["hours"]) == 24 and sum(o["hours"]) == 2
+    assert set(o["today_by_priority"]) == {"CRITICAL", "HIGH", "NORMAL"} and sum(o["today_by_priority"].values()) == 2
+    m = o["metrics"]
+    assert set(m) == {"response_min", "on_scene_min", "to_hospital_min"}
+    assert m["response_min"] is not None and m["response_min"] >= 0 and m["on_scene_min"] is not None

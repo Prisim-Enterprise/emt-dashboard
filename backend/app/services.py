@@ -1677,13 +1677,15 @@ _OVERVIEW_DONE = ("CLOSED", "CLOSED_NO_TRANSPORT")
 
 
 def overview() -> dict:
-    """The numbers on the Operations overview, for anyone who sees the emergency queue: request totals, requests per day
-    this week (Sunday to Saturday, India time), fleet counts and the latest status changes. Counts and request codes only,
-    no patient or caller details. A deleted request is in none of it."""
-    now = datetime.now(timezone.utc).astimezone(_IST)
+    """The numbers on the Operations command centre, for anyone who sees the emergency queue: request totals, requests per
+    day this week (Sunday to Saturday, India time) and per hour today, today's requests by priority, the last 7 days
+    against the 7 before, average response times, fleet counts and the latest status changes. Counts, minutes and
+    request codes only, no patient or caller details. A deleted request is in none of it."""
+    now = parse_iso(now_iso()).astimezone(_IST)
     today = now.date()
     sunday = today - timedelta(days=(today.weekday() + 1) % 7)
-    since_utc = datetime.combine(sunday, datetime.min.time(), _IST).astimezone(timezone.utc).isoformat(timespec="milliseconds")
+    first = min(sunday, today - timedelta(days=13))
+    ist_start = lambda d: datetime.combine(d, datetime.min.time(), _IST).astimezone(timezone.utc).isoformat(timespec="milliseconds")
     from .state_machine import TERMINAL
     marks = ",".join("?" * len(TERMINAL))
     done = ",".join("?" * len(_OVERVIEW_DONE))
@@ -1694,11 +1696,34 @@ def overview() -> dict:
         "FROM cases WHERE deleted_at IS NULL",
         (*(t.value for t in TERMINAL), *_OVERVIEW_DONE))
     per_day: dict[str, int] = {}
-    for r in _all("SELECT created_at FROM cases WHERE deleted_at IS NULL AND created_at >= ?", (since_utc,)):
-        day = parse_iso(r["created_at"]).astimezone(_IST).date().isoformat()
+    hours = [0] * 24
+    by_priority = {p.value: 0 for p in Priority}
+    for r in _all("SELECT created_at, priority FROM cases WHERE deleted_at IS NULL AND created_at >= ?", (ist_start(first),)):
+        at = parse_iso(r["created_at"]).astimezone(_IST)
+        day = at.date().isoformat()
         per_day[day] = per_day.get(day, 0) + 1
+        if at.date() == today:
+            hours[at.hour] += 1
+            by_priority[r["priority"]] = by_priority.get(r["priority"], 0) + 1
+    days = lambda start, n: sum(per_day.get((start + timedelta(days=i)).isoformat(), 0) for i in range(n))
     week = [{"day": (sunday + timedelta(days=i)).isoformat(), "count": per_day.get((sunday + timedelta(days=i)).isoformat(), 0)}
             for i in range(7)]
+
+    # Average minutes from the request to the first assignment, to someone on scene (bike on scene or patient picked
+    # up) and to arrival at hospital, over the requests of the last 7 days that reached that step.
+    timing = _all(
+        "SELECT c.created_at, "
+        "MIN(CASE WHEN e.to_status IN ('BIKE_ASSIGNED', 'AMBULANCE_ASSIGNED') THEN e.at END) AS assigned_at, "
+        "MIN(CASE WHEN e.to_status IN ('BIKE_ON_SCENE', 'PATIENT_PICKED_UP') THEN e.at END) AS on_scene_at, "
+        "MIN(CASE WHEN e.to_status = 'AT_HOSPITAL' THEN e.at END) AS hospital_at "
+        "FROM cases c JOIN case_events e ON e.case_id = c.id "
+        "WHERE c.deleted_at IS NULL AND c.created_at >= ? GROUP BY c.id, c.created_at",
+        (ist_start(today - timedelta(days=6)),))
+
+    def avg(col: str) -> float | None:
+        mins = [_minutes(t["created_at"], t[col]) for t in timing if t[col]]
+        return round(sum(mins) / len(mins), 1) if mins else None
+
     fleet = list_responders()  # active fleet only
     counts = {t: {s: sum(1 for r in fleet if r["type"] == t and r["status"] == s) for s in ("AVAILABLE", "BUSY", "OFFLINE")}
               for t in ("BIKE", "AMBULANCE")}
@@ -1713,6 +1738,11 @@ def overview() -> dict:
                    "in_progress": totals["in_progress"] or 0, "closed": totals["closed"] or 0},
         "week": week,
         "today": today.isoformat(),
+        "hours": hours,
+        "today_by_priority": by_priority,
+        "last_7_days": days(today - timedelta(days=6), 7),
+        "previous_7_days": days(today - timedelta(days=13), 7),
+        "metrics": {"response_min": avg("assigned_at"), "on_scene_min": avg("on_scene_at"), "to_hospital_min": avg("hospital_at")},
         "bikes": counts["BIKE"],
         "ambulances": counts["AMBULANCE"],
         "tracking": {"reporting": sum(1 for r in fleet if r["status"] != "OFFLINE" and not r["stale"]),

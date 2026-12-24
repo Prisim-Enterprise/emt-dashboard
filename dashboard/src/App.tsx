@@ -11,7 +11,8 @@ import { OperationsView } from "./components/OperationsView";
 import { PatientView } from "./components/PatientView";
 import { ReportsView } from "./components/ReportsView";
 import { ChangePasswordDialog } from "./components/PasswordScreens";
-import { TopBar, type NavTab } from "./components/TopBar";
+import { Sidebar, TopBar, type NavTab } from "./components/TopBar";
+import { GlobalSearch } from "./components/GlobalSearch";
 import { PatientsView } from "./components/PatientsView";
 import { BookingsView } from "./components/BookingsView";
 import { BookingReminders } from "./components/BookingReminders";
@@ -97,9 +98,12 @@ export default function App({ user }: { user: Me }) {
   ].filter(Boolean) as NavTab[];
 
   return (
-    <div className="app">
+    <div className="app shell">
+      <Sidebar tabs={tabs} />
+      <div className="app-main">
       <TopBar
-        user={user} tabs={tabs} connected={live.connected} liveError={live.liveError}
+        user={user} connected={live.connected} liveError={live.liveError}
+        search={<GlobalSearch user={user} live={live} onOpenCase={openCase} />}
         extra={can(user, "alerts.view") && <AlertBell alerts={[...live.alerts.values()]} now={now} canAck={can(user, "alerts.ack")} onAck={acknowledge} onOpenCase={openCase} />}
         onChangePassword={() => setChangingPassword(true)} onLogout={() => signOut()}
       />
@@ -115,6 +119,7 @@ export default function App({ user }: { user: Me }) {
       {view === "admin" && <AdminView user={user} page={route.page} refresh={live.configVersion} />}
       {view === "reports" && <ReportsView page={route.page} onOpenCase={openCase} />}
       {view === "audit" && <AuditView onOpenCase={openCase} />}
+      </div>
       {changingPassword && (
         <ChangePasswordDialog onClose={() => setChangingPassword(false)} onChanged={() => notify("Password changed.")} />
       )}

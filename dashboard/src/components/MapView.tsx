@@ -56,9 +56,11 @@ interface Props {
   pulse: boolean;
   onPick: (p: { lat: number; lng: number }) => void;
   onSelect: (id: number) => void;
+  /** Draw a line from every assigned bike and ambulance to its case (the command centre), not only for the selected case. */
+  allRoutes?: boolean;
 }
 
-export function MapView({ cases, responders, hospitals, areas, wards = [], selected, picking, pulse, onPick, onSelect }: Props) {
+export function MapView({ cases, responders, hospitals, areas, wards = [], selected, picking, pulse, onPick, onSelect, allRoutes = false }: Props) {
   const byId = new Map(responders.map((r) => [r.id, r]));
   const hospital = selected?.hospital_id ? hospitals.find((h) => h.id === selected.hospital_id) : undefined;
   const bike = selected?.bike_id ? byId.get(selected.bike_id) : undefined;
@@ -164,6 +166,10 @@ export function MapView({ cases, responders, hospitals, areas, wards = [], selec
         </Marker>
       ))}
 
+      {allRoutes && cases.flatMap((c) => [c.bike_id, c.ambulance_id].map((rid) => {
+        const r = rid != null ? responders.find((x) => x.id === rid) : undefined;
+        return r ? <Polyline key={`route-${c.id}-${r.id}`} positions={[[r.lat, r.lng], [c.lat, c.lng]]} pathOptions={{ color: "#1f9d55", weight: 4, opacity: 0.8 }} /> : null;
+      }))}
       {selected && bike && <Polyline positions={[[bike.lat, bike.lng], [selected.lat, selected.lng]]} pathOptions={{ color: "#f59e0b", weight: 3 }} />}
       {selected && amb && <Polyline positions={[[amb.lat, amb.lng], [selected.lat, selected.lng]]} pathOptions={{ color: "#3b82f6", weight: 3 }} />}
       {selected && hospital && (
