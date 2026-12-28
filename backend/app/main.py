@@ -93,10 +93,20 @@ async def _unexpected_errors(request: Request, call_next):
     outside that layer, without the cross-origin headers, and the dashboard can only show "Failed to fetch"."""
     try:
         return await call_next(request)
+    except RecursionError:  # JSON nested thousands of levels deep: the parser gives up (crash test, 28 Dec)
+        log.warning("request refused status=400 reason=nested_too_deeply method=%s", request.method)
+        return JSONResponse(status_code=400, content={"detail": "The request body is nested too deeply."})
     except Exception as e:  # noqa: BLE001  (the last line of defence)
         # The kind of error and the route template only: no ids, bodies, tokens or patient data reach the log.
         code = pg._sqlstate(e)  # a database error's five-character class code ("" for anything else); never its text
         kind = type(e).__name__ + (f" {code}" if code else "")
+        if pg._connection_lost(e) or code.startswith("53"):
+            # The database is down, restarting or out of resources (connections, memory): nothing was saved (a save that
+            # was cut off is OutcomeUnknown, answered above), and it passes. Say "try again", as for a busy server, not
+            # "unexpected error" (crash test, 28 Dec: the server came back on its own 2 s after the database did).
+            request.state.failure_reason = "database_unreachable_" + (code or type(e).__name__)  # logged once, by _log_failure
+            return JSONResponse(status_code=503, content={"detail": "The system cannot reach its database for a moment. Please try again."},
+                                headers={"Retry-After": "2"})
         log.exception("unexpected error kind=%s method=%s route=%s thread=%s", kind, request.method,
                       getattr(request.scope.get("route"), "path", "unmatched"), threading.current_thread().name)
         return JSONResponse(status_code=500, content={"detail": f"The server hit an unexpected error ({kind}). Please try again."})
@@ -104,6 +114,21 @@ async def _unexpected_errors(request: Request, call_next):
 
 _request_turn = turns.Turns()
 REQUEST_TURN_WAIT_SEC = 20
+REQUEST_BODY_WAIT_SEC = 30  # a phone gets this long to finish sending its request, before it takes a turn
+
+
+async def _whole_body(receive) -> list[dict] | None:
+    """Read the request to its end before the request takes its turn, so a phone whose upload stalls (a lift, a weak signal)
+    holds up nobody: crash test, 28 Dec, one stalled SOS upload froze the whole control room for as long as it stalled.
+    The messages, for the app to read again; None when the phone hung up or never finished."""
+    messages = []
+    while True:
+        message = await receive()
+        if message["type"] != "http.request":  # http.disconnect
+            return None
+        messages.append(message)
+        if not message.get("more_body"):
+            return messages
 
 
 def _turn_priority(scope) -> int:
@@ -126,7 +151,7 @@ class OneRequestAtATime:
     threads: their statements then interleave on the one connection, and a read can fail or come back empty (seen as
     database errors on pages that load several lists at once, and as sudden sign-outs). So each request waits for its turn,
     in a queue: the control room, crews and new SOS first, then customers' phones, each in order of arrival (turns.py).
-    The turn covers the whole request, background tasks included. The health check and CORS preflights touch no data and
+    The turn covers the whole request, background tasks included, but not its upload: the body is read first. The health check and CORS preflights touch no data and
     do not wait."""
 
     def __init__(self, app, enabled=None):
@@ -136,15 +161,26 @@ class OneRequestAtATime:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope["method"] == "OPTIONS" or scope["path"] == "/api/health" or not self.enabled():
             return await self.app(scope, receive, send)
+        try:
+            body = await asyncio.wait_for(_whole_body(receive), REQUEST_BODY_WAIT_SEC)
+        except asyncio.TimeoutError:
+            log.warning("request failed status=408 reason=body_too_slow method=%s", scope["method"])
+            return await JSONResponse(status_code=408, content={"detail": "The request did not arrive in time. Please try again."})(scope, receive, send)
+        if body is None:
+            return  # the phone hung up before it finished: nothing to answer, and no turn was taken
+
+        async def replay():  # the body read above, then the connection as it is (the app listens for a hang-up)
+            return body.pop(0) if body else await receive()
+
         began = time.monotonic()
         if not await _request_turn.wait(_turn_priority(scope), REQUEST_TURN_WAIT_SEC):
             log.warning("request failed status=503 reason=waiting_for_turn method=%s waited_ms=%d", scope["method"], (time.monotonic() - began) * 1000)
-            return await JSONResponse(status_code=503, content={"detail": "The server is busy. Please try again."}, headers={"Retry-After": "2"})(scope, receive, send)
+            return await JSONResponse(status_code=503, content={"detail": "The server is busy. Please try again."}, headers={"Retry-After": "2"})(scope, replay, send)
         waited = time.monotonic() - began
         if waited > 0.05:  # evidence that requests do overlap here, and for how long they queue
             log.info("request waited for its turn method=%s waited_ms=%d thread=%s", scope["method"], waited * 1000, threading.current_thread().name)
         try:
-            await self.app(scope, receive, send)
+            await self.app(scope, replay, send)
         finally:
             _request_turn.release()
 
