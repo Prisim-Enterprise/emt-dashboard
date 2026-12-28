@@ -5,6 +5,7 @@ import threading
 import time
 
 from app import main
+from app.security import make_token
 
 
 async def _no_body():
@@ -105,6 +106,7 @@ def test_waiting_requests_are_served_urgent_first_then_in_order_of_arrival():
 
     app = main.OneRequestAtATime(inner, enabled=lambda: True)
     dashboard = main.CORS_ORIGINS[0].encode()
+    staff = make_token(987654)[0]  # a signed token of an account this process has not served yet
 
     async def call(path, headers=()):
         await app({"type": "http", "method": "GET", "path": path, "headers": list(headers)}, _no_body, None)
@@ -113,7 +115,7 @@ def test_waiting_requests_are_served_urgent_first_then_in_order_of_arrival():
         main._request_turn.acquire()  # busy: everything below has to queue
         waiting = [asyncio.create_task(call("/phone-1")), asyncio.create_task(call("/phone-2"))]
         await asyncio.sleep(0.01)
-        waiting.append(asyncio.create_task(call("/dispatcher", [(b"origin", dashboard)])))
+        waiting.append(asyncio.create_task(call("/dispatcher", [(b"origin", dashboard), (b"authorization", b"Bearer " + staff.encode())])))
         await asyncio.sleep(0.01)
         waiting.append(asyncio.create_task(call("/phone-3")))
         await asyncio.sleep(0.01)
@@ -179,7 +181,9 @@ def test_the_control_room_goes_first_then_sos_and_crews_then_customers_phones():
     assert prio("POST", "/api/cases", f"Bearer {install}") == turns.FIELD  # an SOS never waits behind phones
     assert prio("POST", "/api/app/register") == turns.ROUTINE
     assert prio("POST", "/api/responders/3/location") == turns.FIELD
-    assert prio("GET", "/api/overview", origin=main.CORS_ORIGINS[0]) == turns.CONTROL_ROOM
+    # Security test, 28 Dec: anyone can write an Origin header, so alone, or with a customer's token, it buys nothing.
+    assert prio("GET", "/api/overview", origin=main.CORS_ORIGINS[0]) == turns.ROUTINE
+    assert prio("POST", "/api/cases") == turns.ROUTINE  # an "SOS" without a valid token is refused anyway
     assert prio("GET", "/api/overview", origin="https://not-the-dashboard.example") == turns.ROUTINE
     assert turns.CONTROL_ROOM < turns.FIELD < turns.ROUTINE
 
@@ -258,3 +262,23 @@ def test_a_phone_that_hangs_up_mid_upload_takes_no_turn():
 
     asyncio.run(app({"type": "http", "method": "POST", "path": "/api/cases", "headers": []}, receive, send))
     assert entered == []
+
+
+def test_an_oversized_request_is_refused_before_it_is_held_in_memory(monkeypatch):
+    """Security test, 28 Dec: the body is read before anybody is signed in, so its size has a limit."""
+    monkeypatch.setattr(main, "REQUEST_BODY_MAX_BYTES", 1000)
+    entered, sent, pieces = [], [], []
+
+    async def inner(scope, receive, send):
+        entered.append(scope["path"])
+
+    async def receive():  # a body that would never end
+        pieces.append(1)
+        return {"type": "http.request", "body": b"x" * 400, "more_body": True}
+
+    async def send(m):
+        sent.append(m)
+
+    asyncio.run(main.OneRequestAtATime(inner, enabled=lambda: True)(
+        {"type": "http", "method": "POST", "path": "/api/cases", "headers": []}, receive, send))
+    assert sent[0]["status"] == 413 and entered == [] and len(pieces) == 3

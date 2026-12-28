@@ -545,7 +545,7 @@ def _cell(v) -> str:
     if v is None:
         return ""
     s = str(v)
-    return "'" + s if s[:1] in ("=", "+", "-", "@") and not _is_number(s) else s  # keep a spreadsheet from running text as a formula
+    return "'" + s if s[:1] in ("=", "+", "-", "@", "\t", "\r", "\n") and not _is_number(s) else s  # keep a spreadsheet from running text as a formula
 
 
 def to_csv(report: dict, table: str | None = None) -> tuple[str, int]:
