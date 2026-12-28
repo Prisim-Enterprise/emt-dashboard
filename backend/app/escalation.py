@@ -14,6 +14,7 @@ changes over the WebSocket; `loop()` calls `tick()` every few seconds from the a
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
@@ -70,11 +71,49 @@ def _iso(t: datetime) -> str:
 
 # ---------------------------------------------------------------- one pass
 
+# A pass asks its lock "still mine?" (a round trip on the lock connection) at most this often. Asked before every case and
+# alert it was most of a pass's statements; within a quarter of a second it can only give the same answer.
+LOCK_CHECK_SEC = 0.25
+
+
+def _every(check, seconds: float):
+    """`check`, but run at most once per `seconds`; the first call always runs it."""
+    last = float("-inf")
+
+    def guard() -> None:
+        nonlocal last
+        if time.monotonic() - last >= seconds:
+            check()
+            last = time.monotonic()
+    return guard
+
+
+# What a pass reads once instead of once per case and alert: the alert settings by type, and the keys of the alerts its
+# cases already have (create_alert() refuses those anyway). Set only while a pass runs; a pass has no await, so nothing
+# else in this process runs in between. The unique key in the database still decides when another instance races it.
+_memo: dict | None = None
+
+
+def _setting(alert_type: str) -> dict | None:
+    if _memo is None:
+        return svc.alert_setting(alert_type)
+    settings = _memo["settings"]
+    if alert_type not in settings:
+        settings[alert_type] = svc.alert_setting(alert_type)
+    return settings[alert_type]
+
+
 def run_once(now: datetime | None = None, guard=lambda: None) -> Changes:
-    """One pass. `guard` is called before every unit of work and raises LockLost when the pass no longer holds its lock."""
+    """One pass. `guard` is called before every unit of work (at most every LOCK_CHECK_SEC) and raises LockLost when the
+    pass no longer holds its lock."""
+    global _memo
     now = now or clock()
-    with clock_override(now):  # events and timestamps written by this pass carry the pass's clock
-        return _pass(now, guard)
+    _memo = {"settings": {}, "keys": None}
+    try:
+        with clock_override(now):  # events and timestamps written by this pass carry the pass's clock
+            return _pass(now, _every(guard, LOCK_CHECK_SEC))
+    finally:
+        _memo = None
 
 
 def _pass(now: datetime, guard) -> Changes:
@@ -98,6 +137,8 @@ def _phases(now: datetime, guard, changes: Changes) -> None:
     # Read before the cases: an alert another instance raises in between must not be judged against an older case list.
     open_before = svc.open_alerts()
     cases = {c["id"]: c for c in svc.list_cases("active", limit=1000)}
+    if _memo is not None:
+        _memo["keys"] = svc.alert_keys(list(cases))
     available = _available_responders()
     guard()
     _raise_alerts(now, cases, available, changes, guard)
@@ -156,10 +197,16 @@ def _reassign(case_id: int, role: str, changes: Changes) -> None:
 
 
 def _alert(alert_type: str, case: dict, stage: int, message: str, now: datetime, changes: Changes) -> None:
-    setting = svc.alert_setting(alert_type)
+    key = (alert_type, case["id"], stage)
+    known = _memo["keys"] if _memo is not None else None
+    if known is not None and key in known:
+        return  # it exists already, open or resolved: create_alert() would refuse it
+    setting = _setting(alert_type)
     if not setting or not setting["enabled"] or not setting["roles"]:
         return  # a disabled type is never created
     created = svc.create_alert(alert_type, case["id"], stage, SEVERITY[alert_type], message, setting["roles"], _iso(now))
+    if known is not None:
+        known.add(key)
     if created:
         changes.alerts.append(("created", created))
 
@@ -361,7 +408,7 @@ def _escalate(now: datetime, changes: Changes, guard) -> None:
         guard()
         if a["acknowledged_at"] or a["escalation_level"] >= 1:
             continue
-        setting = svc.alert_setting(a["alert_type"])
+        setting = _setting(a["alert_type"])
         if not setting or not setting["enabled"]:
             continue
         if now - parse_iso(a["created_at"]) >= timedelta(minutes=setting["escalate_after_minutes"]):

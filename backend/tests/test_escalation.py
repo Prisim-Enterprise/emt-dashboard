@@ -552,3 +552,45 @@ def test_a_dispatcher_taking_a_case_back_from_a_bike_is_not_a_decline():
     first = case_in_state(c, "BIKE_ASSIGNED")
     assert c.post(f"/api/cases/{first['id']}/transition", json={"to": "TRIAGED", "note": "Wrong bike"}, headers=H(c, "asha")).status_code == 200
     assert _declined_alerts(c) == []
+
+
+# ---------------------------------------------------------------- cost of a pass
+
+def test_a_pass_over_many_open_cases_does_not_ask_the_database_again_for_every_case_and_alert(monkeypatch):
+    """A pass with nothing new to do reads the cases once, not one alert setting, refused insert and lock check per case:
+    it runs after every SOS, and with a hundred open cases it used to hold the API for two seconds (load test, 28 Dec)."""
+    c = admin()
+    n = 30
+    ids = []
+    for i in range(n):  # critical calls spread over the city, so none is a possible duplicate of another
+        body = {**CRITICAL_CALL, "lat": 12.86 + i * 0.008, "lng": 77.50 + (i % 5) * 0.05}
+        r = c.post("/api/cases", json=body, headers=H(c, "asha"))
+        assert r.status_code == 201, r.text
+        ids.append(r.json()["id"])
+    run(c, 0)
+    before = sum(len(alerts_of(c, cid)) for cid in ids)
+    assert before >= n  # every critical SOS has its alert
+
+    statements = []
+    if db.is_postgres():
+        from app import pg
+        execute = pg.PgConnection.execute
+
+        def counted(self, sql, args=()):
+            statements.append(sql)
+            return execute(self, sql, args)
+        monkeypatch.setattr(pg.PgConnection, "execute", counted)
+    else:
+        conn().set_trace_callback(statements.append)
+    try:
+        assert [a for a in run(c, 1)["alerts"] if a["event"] == "created"] == []
+    finally:
+        monkeypatch.undo()
+        if not db.is_postgres():
+            conn().set_trace_callback(None)
+    assert sum(len(alerts_of(c, cid)) for cid in ids) == before
+    refused = [s for s in statements if s.lstrip().upper().startswith("INSERT INTO ALERTS")]
+    settings = [s for s in statements if "FROM alert_settings" in s]
+    assert refused == []  # alerts the cases already have are not offered to the database again
+    assert len(settings) <= 12  # one read per alert type at most, not one per case
+    assert len(statements) < 4 * n, len(statements)

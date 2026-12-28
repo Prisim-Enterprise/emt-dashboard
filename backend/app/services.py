@@ -1104,6 +1104,15 @@ def get_alert(alert_id: int) -> dict:
     return _alert(row)
 
 
+def alert_keys(case_ids: list[int]) -> set[tuple[str, int, int]]:
+    """The (type, case, stage) of every alert these cases already have, open or resolved: the key create_alert() refuses
+    twice. One read for a whole escalation pass instead of one refused insert per case and alert type."""
+    if not case_ids:
+        return set()
+    rows = _all(f"SELECT alert_type, case_id, stage FROM alerts WHERE case_id IN ({','.join('?' * len(case_ids))})", tuple(case_ids))
+    return {(r["alert_type"], r["case_id"], r["stage"]) for r in rows}
+
+
 def open_alerts() -> list[dict]:
     return [_alert(r) for r in _all(_ALERT_SELECT + " WHERE al.resolved_at IS NULL ORDER BY al.created_at, al.id")]
 

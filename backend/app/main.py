@@ -49,7 +49,8 @@ from .emergency import EMERGENCY_LABEL, EmergencyType
 from .permissions import Role
 from .reports_api import router as reports_router
 from .realtime import WS_CLOSE_FORBIDDEN, WS_CLOSE_UNAUTHORIZED, RealtimeUnavailable, hub, mint_token
-from .security import jwt_secret
+from .security import jwt_secret, read_claims
+from . import turns
 from .state_machine import TRANSITIONS, Priority, Status, TransitionError
 
 log = logging.getLogger("emt.api")
@@ -101,8 +102,20 @@ async def _unexpected_errors(request: Request, call_next):
         return JSONResponse(status_code=500, content={"detail": f"The server hit an unexpected error ({kind}). Please try again."})
 
 
-_request_turn = threading.Lock()
+_request_turn = turns.Turns()
 REQUEST_TURN_WAIT_SEC = 20
+
+
+def _turn_priority(scope) -> int:
+    """URGENT for the control room, crews and any new SOS; ROUTINE for the rest of the customers' phones (see turns.py)."""
+    headers = dict(scope.get("headers") or [])
+    origin = headers.get(b"origin")
+    user_id = None
+    bearer = headers.get(b"authorization", b"")
+    if bearer[:7].lower() == b"bearer ":
+        claims = read_claims(bearer[7:].decode("latin-1"))  # signature checked; no database read
+        user_id = claims.user_id if claims else None
+    return turns.priority(scope["method"], scope["path"], origin.decode("latin-1") if origin else None, user_id, CORS_ORIGINS)
 
 
 class OneRequestAtATime:
@@ -111,9 +124,10 @@ class OneRequestAtATime:
     The database layer keeps ONE connection and ONE transaction depth per process (db.conn, services._tx), which is only
     right while requests do not overlap. A serverless host may hand the same process several requests at once, on other
     threads: their statements then interleave on the one connection, and a read can fail or come back empty (seen as
-    database errors on pages that load several lists at once, and as sudden sign-outs). So each request waits for its turn.
-    The wait is polled, which is right whether the host runs requests on threads or as tasks on one loop. The turn covers
-    the whole request, background tasks included. The health check and CORS preflights touch no data and do not wait."""
+    database errors on pages that load several lists at once, and as sudden sign-outs). So each request waits for its turn,
+    in a queue: the control room, crews and new SOS first, then customers' phones, each in order of arrival (turns.py).
+    The turn covers the whole request, background tasks included. The health check and CORS preflights touch no data and
+    do not wait."""
 
     def __init__(self, app, enabled=None):
         self.app = app
@@ -123,11 +137,9 @@ class OneRequestAtATime:
         if scope["type"] != "http" or scope["method"] == "OPTIONS" or scope["path"] == "/api/health" or not self.enabled():
             return await self.app(scope, receive, send)
         began = time.monotonic()
-        while not _request_turn.acquire(blocking=False):
-            if time.monotonic() - began > REQUEST_TURN_WAIT_SEC:
-                log.warning("request failed status=503 reason=waiting_for_turn method=%s waited_ms=%d", scope["method"], (time.monotonic() - began) * 1000)
-                return await JSONResponse(status_code=503, content={"detail": "The server is busy. Please try again."}, headers={"Retry-After": "2"})(scope, receive, send)
-            await asyncio.sleep(0.005)
+        if not await _request_turn.wait(_turn_priority(scope), REQUEST_TURN_WAIT_SEC):
+            log.warning("request failed status=503 reason=waiting_for_turn method=%s waited_ms=%d", scope["method"], (time.monotonic() - began) * 1000)
+            return await JSONResponse(status_code=503, content={"detail": "The server is busy. Please try again."}, headers={"Retry-After": "2"})(scope, receive, send)
         waited = time.monotonic() - began
         if waited > 0.05:  # evidence that requests do overlap here, and for how long they queue
             log.info("request waited for its turn method=%s waited_ms=%d thread=%s", scope["method"], waited * 1000, threading.current_thread().name)
