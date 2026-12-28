@@ -115,18 +115,26 @@ async def _unexpected_errors(request: Request, call_next):
 _request_turn = turns.Turns()
 REQUEST_TURN_WAIT_SEC = 20
 REQUEST_BODY_WAIT_SEC = 30  # a phone gets this long to finish sending its request, before it takes a turn
+REQUEST_BODY_MAX_BYTES = config.MAX_RECORD_BYTES + 1024 * 1024  # the largest document, plus the form around it
+
+
+class _BodyTooLarge(Exception):
+    pass
 
 
 async def _whole_body(receive) -> list[dict] | None:
     """Read the request to its end before the request takes its turn, so a phone whose upload stalls (a lift, a weak signal)
     holds up nobody: crash test, 28 Dec, one stalled SOS upload froze the whole control room for as long as it stalled.
     The messages, for the app to read again; None when the phone hung up or never finished."""
-    messages = []
+    messages, size = [], 0
     while True:
         message = await receive()
         if message["type"] != "http.request":  # http.disconnect
             return None
         messages.append(message)
+        size += len(message.get("body", b""))
+        if size > REQUEST_BODY_MAX_BYTES:  # nobody is signed in yet at this point: never hold more than one document's worth
+            raise _BodyTooLarge
         if not message.get("more_body"):
             return messages
 
@@ -166,6 +174,10 @@ class OneRequestAtATime:
         except asyncio.TimeoutError:
             log.warning("request failed status=408 reason=body_too_slow method=%s", scope["method"])
             return await JSONResponse(status_code=408, content={"detail": "The request did not arrive in time. Please try again."})(scope, receive, send)
+        except _BodyTooLarge:
+            log.warning("request refused status=413 reason=body_too_large method=%s", scope["method"])
+            return await JSONResponse(status_code=413, content={"detail": "The file or request is too large."},
+                                      headers={"Connection": "close"})(scope, receive, send)
         if body is None:
             return  # the phone hung up before it finished: nothing to answer, and no turn was taken
 

@@ -6,7 +6,7 @@ app at once) the order was a lottery, a dispatcher's screen could wait 17 s behi
 the process's time. Here waiting requests queue instead, and each is woken once, when the turn is handed to it.
 
 Three classes of request, served in this order, first come first served within each:
-* CONTROL_ROOM: staff accounts and the dashboard in a browser. Their reads take tens of milliseconds, and the dispatcher is
+* CONTROL_ROOM: signed-in staff accounts. Their reads take tens of milliseconds, and the dispatcher is
   the one who moves every SOS on, so a burst of SOS must not freeze their screen (load test: 5 s behind 100 SOS).
 * FIELD: every new SOS, and bike and ambulance crews (positions, status, case steps).
 * ROUTINE: everything else a customer's phone does (registering, home screen, profile, bookings).
@@ -116,12 +116,15 @@ def remember(user_id: int, klass: int) -> None:
 
 
 def priority(method: str, path: str, origin: str | None, user_id: int | None, dashboard_origins: list[str]) -> int:
-    if origin and origin in dashboard_origins:
-        return CONTROL_ROOM  # the dashboard in a browser (phones send no Origin)
+    """`user_id` comes from a token whose signature was checked, or is None. The Origin header alone proves nothing (anyone can
+    write one), so it never puts a caller ahead of the control room or an SOS (security test, 28 Dec): it only helps a signed-in
+    account this process has not seen yet, for the one request until its real class is remembered."""
     known = _ACCOUNT_CLASS.get(user_id) if user_id is not None else None
+    if known is None and user_id is not None and origin and origin in dashboard_origins:
+        return CONTROL_ROOM
     if known == CONTROL_ROOM:
         return CONTROL_ROOM
-    if method == "POST" and path == "/api/cases":
+    if method == "POST" and path == "/api/cases" and user_id is not None:
         return FIELD  # an SOS, never behind customers' routine traffic
     if path.startswith("/api/responders/") or path in ("/api/auth/login", "/api/auth/otp/verify", "/api/auth/firebase"):
         return FIELD  # crews' positions and status; signing in (customers register instead)

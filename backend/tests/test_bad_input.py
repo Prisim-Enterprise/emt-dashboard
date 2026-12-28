@@ -58,3 +58,11 @@ def test_an_ordinary_programming_error_is_still_a_500(monkeypatch):
     monkeypatch.setattr(services, "list_cases", lambda *a, **k: 1 / 0)
     r = c.get("/api/cases")
     assert r.status_code == 500 and "ZeroDivisionError" in r.json()["detail"]
+
+
+def test_an_exported_cell_never_runs_as_a_formula():
+    from app.reports import _cell
+
+    for text in ("=1+1", "+1+cmd", "-1+cmd", "@SUM(1)", "\t=1+1", "\r=1+1", "\n=1+1"):
+        assert _cell(text).startswith("'"), repr(text)
+    assert _cell("-12.5") == "-12.5" and _cell("Demo note") == "Demo note"
