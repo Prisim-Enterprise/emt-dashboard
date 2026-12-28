@@ -13,7 +13,7 @@ from functools import cache
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from . import config, firebase_auth, sms
+from . import config, firebase_auth, sms, turns
 from . import services as svc
 from .db import now_iso
 from .permissions import Role, has_permission, permissions_of
@@ -115,7 +115,10 @@ def user_from_token(token: str | None) -> tuple[User, datetime] | None:
         rider = svc.get_rider(parsed.rider_id)
         if not rider or not rider["active"] or rider["responder_id"] != row["responder_id"]:  # left, or rides another bike now
             return None
-    return _to_user(row, rider), parsed.expires
+    user = _to_user(row, rider)
+    # When the process is busy, the control room is served first, then crews, then customers' phones (turns.py)
+    turns.remember(parsed.user_id, turns.ROUTINE if user.role == Role.USER_APP else turns.FIELD if user.role in (Role.RESPONDER, Role.HOSPITAL) else turns.CONTROL_ROOM)
+    return user, parsed.expires
 
 
 EXPIRED = "Your sign-in has expired"
