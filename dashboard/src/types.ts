@@ -127,6 +127,11 @@ export interface Case {
   needed_specialty_id?: number | null;
   needed_specialty?: string | null;
   assessment_note?: string | null;
+  /** The responder's findings, one field each. When any is set, assessment_note is built from them. */
+  care_condition?: string | null;
+  care_first_aid?: string | null;
+  care_treatment?: string | null;
+  care_notes?: string | null;
   prealert?: Prealert | null;
   /** After a hospital declined and no destination is set: the next best hospital. */
   hospital_suggestion?: { id: number; name: string } | null;

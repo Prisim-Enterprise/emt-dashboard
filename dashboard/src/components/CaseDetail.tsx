@@ -506,7 +506,16 @@ export function CaseDetail({ user, summary, lastUpdate, hospitals, now, alerts, 
             </label>
           )}
           {!canClinical && c.needed_specialty && <div className="small">Needed specialty: <b>{c.needed_specialty}</b></div>}
-          {c.assessment_note && <div className="small"><span className="muted">Responder's assessment:</span> {c.assessment_note}</div>}
+          {c.care_condition || c.care_first_aid || c.care_treatment || c.care_notes ? (
+            <div className="small">
+              <div className="muted">Responder's assessment:</div>
+              {([["Condition", c.care_condition], ["First aid", c.care_first_aid], ["Treatment", c.care_treatment], ["Notes", c.care_notes]] as const)
+                .filter(([, v]) => v)
+                .map(([label, v]) => <div key={label} style={{ whiteSpace: "pre-line" }}><b>{label}:</b> {v}</div>)}
+            </div>
+          ) : (
+            c.assessment_note && <div className="small" style={{ whiteSpace: "pre-line" }}><span className="muted">Responder's assessment:</span> {c.assessment_note}</div>
+          )}
           {c.prealert ? (
             <div className={`prealert ${c.prealert.status}`}>
               <div>

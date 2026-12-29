@@ -145,8 +145,10 @@ async def current_user_any(request: Request, creds: HTTPAuthorizationCredentials
         raise HTTPException(403, DISCONNECTED if found[0].disconnected else BLOCKED)
     if found[0].role == Role.USER_APP:
         svc.touch_install(found[0].id)
+    if found[0].role == Role.RESPONDER:
+        request.state.responder_view = True  # main._crew_privacy takes the caller's photos out of the answer
     if is_ambulance(found[0]):
-        request.state.crew_view = True  # main._crew_privacy takes the caller's and patient's identity out of the answer
+        request.state.crew_view = True  # ... and for an ambulance, the caller's and patient's identity too
     return found[0]
 
 

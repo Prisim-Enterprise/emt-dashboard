@@ -367,7 +367,7 @@ The caller's live position while they wait: `lat`, `lng` (inside Bengaluru) and 
 
 #### `POST /api/cases/{case_id}/photos`
 
-A photo of the scene or injury: multipart field `photo`, JPG or PNG (checked by content), 5 MB, at most 3 per case (`409` after that), only while the case is open. Reply `201` with `photo_count`. The app can never read photos back; only staff with clinical view and the responder or hospital on the case can (`GET /api/cases/{case_id}/photos/{photo_id}`).
+A photo of the scene or injury: multipart field `photo`, JPG or PNG (checked by content), 5 MB, at most 3 per case (`409` after that), only while the case is open. Reply `201` with `photo_count`. The app can never read photos back; only staff with clinical view and the hospital on the case can, never a bike or an ambulance (`GET /api/cases/{case_id}/photos/{photo_id}`).
 
 
 #### `GET /api/me`
@@ -2005,7 +2005,7 @@ Authorization: Bearer <token>
 
 #### `GET /api/cases/{case_id}/photos/{photo_id}`
 
-A photo the caller added from the customer app (raw JPG or PNG). The case lists them in `caller_photos` (`id`, `mime_type`, `size_bytes`, `at`). Only while you are on the case.
+A photo the caller added from the customer app (raw JPG or PNG). The case lists them in `caller_photos` (`id`, `mime_type`, `size_bytes`, `at`). For staff with clinical view and the hospital on the case. Not for any vehicle (decided 28 Dec 2026): a bike or an ambulance gets `403` here, and `caller_photos` is always `[]` in what it is sent.
 
 
 #### `GET /api/cases/{case_id}/patient-photo`
@@ -2368,7 +2368,7 @@ Content-Type: application/json
 
 #### `POST /api/cases/{case_id}/clinical`
 
-Your on-scene assessment: a note (up to 1000 characters) and the specialty the patient needs (`needed_specialty_id`, from the specialty list; `null` clears it). Dispatch uses it to pick the hospital.
+Your on-scene assessment and the specialty the patient needs (`needed_specialty_id`, from the specialty list; `null` clears it). Dispatch uses it to pick the hospital. The assessment is four fields, each up to 1000 characters: `care_condition`, `care_first_aid`, `care_treatment`, `care_notes` (since 28 Dec 2026). Send only the ones that changed; an empty one is cleared. `assessment_note` is then built from them ("Condition: ...", one line per filled field) for whoever reads one text. Sending `assessment_note` itself (up to 1000 characters) still works and clears the four fields; both in one request is `400`.
 
 **Request**
 ```http
@@ -2794,7 +2794,7 @@ socket, so it publishes the same messages (same JSON, same filtering) to private
 Same account type, same sign-in and token refresh as section 2.1 (the username is the ambulance code, for example `AMB-01`), same live feed as 2.5,
 same locations as section 0. The endpoints it may call are exactly the rider app's, listed here; the descriptions and examples are in section 2.3.
 
-**What a crew does not get (decided 23 Dec 2026).** Every answer and live message to an ambulance has the caller's and the patient's identity blanked: `caller_name`, `caller_phone`, `patient_name`, `patient_phone` and `patient_photo` are `null` (also in duplicate links and merged cases), an additional caller's history line reads "Additional caller (name and phone hidden)", and `GET /api/cases/{id}/patient-photo` is `403`. The medical details stay (age, sex, conditions, allergies, vitals, notes, the caller's photos) and so does the exact pickup place. The bike rider on scene briefs the crew. Chat text is not filtered: staff must not type phone numbers there.
+**What a crew does not get (decided 23 Dec 2026).** Every answer and live message to an ambulance has the caller's and the patient's identity blanked: `caller_name`, `caller_phone`, `patient_name`, `patient_phone` and `patient_photo` are `null` (also in duplicate links and merged cases), an additional caller's history line reads "Additional caller (name and phone hidden)", and `GET /api/cases/{id}/patient-photo` is `403`. The medical details stay (age, sex, conditions, allergies, vitals, notes) and so does the exact pickup place. No vehicle, bike or ambulance, gets the caller's photos (decided 28 Dec 2026): `caller_photos` is `[]` and `GET /api/cases/{id}/photos/{photo_id}` is `403`. The bike rider on scene briefs the crew. Chat text is not filtered: staff must not type phone numbers there.
 
 | Endpoint | Used for |
 |---|---|
@@ -2829,12 +2829,12 @@ same locations as section 0. The endpoints it may call are exactly the rider app
 | `GET /api/announcements` | The admin's current announcements for the ambulance app |
 | `GET /api/cases` | The case it is on |
 | `GET /api/cases/{case_id}` | The full case (patient, vitals, assessment, destination hospital) |
-| `GET /api/cases/{case_id}/photos/{photo_id}` | A photo the caller added from the app |
+| `GET /api/cases/{case_id}/photos/{photo_id}` | A photo the caller added from the app: `403` for a vehicle since 28 Dec 2026 |
 | `GET /api/cases/{case_id}/patient-photo` | The patient's photo from the caller's family profile (`404` if none) |
 | `POST /api/cases/{case_id}/transition` | Accept, decline, pick up, arrive |
 | `POST /api/cases/{case_id}/vitals` | Vitals during transport |
 | `POST /api/cases/{case_id}/patient` | Patient details |
-| `POST /api/cases/{case_id}/clinical` | Assessment note and needed specialty |
+| `POST /api/cases/{case_id}/clinical` | Assessment (four fields, or one note) and needed specialty |
 | `GET /api/cases/{case_id}/chat` | Read the case thread |
 | `POST /api/cases/{case_id}/chat` | Post to the case thread |
 | `POST /api/cases/{case_id}/chat/read` | Mark the thread read |
@@ -3761,7 +3761,7 @@ apps above never call them.
 | `GET /api/cases` | The cases routed to this hospital |
 | `GET /api/realtime/token` | Token and channels for the hosted live feed (its channel is `emt:hospital:<id>`; steps in section 2.5) |
 | `GET /api/cases/{case_id}` | One such case, in full (it receives the patient) |
-| `GET /api/cases/{case_id}/photos/{photo_id}` | A photo the caller added from the app |
+| `GET /api/cases/{case_id}/photos/{photo_id}` | A photo the caller added from the app: `403` for a vehicle since 28 Dec 2026 |
 | `GET /api/cases/{case_id}/patient-photo` | The patient's photo from the caller's family profile (`404` if none) |
 | `POST /api/cases/{case_id}/prealert/accept` | Accept the pre-alert (the ambulance is on its way) |
 | `POST /api/cases/{case_id}/prealert/decline` | Decline it (`reason`: `NO_BEDS`, `NO_SPECIALIST` or `OTHER`); dispatch picks another hospital |

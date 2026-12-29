@@ -1940,6 +1940,16 @@ def _outcome_fields(target: Status, actor: str, note: str | None, outcome: str |
     return {"outcome": outcome, "outcome_note": outcome_note, "outcome_by": actor, "outcome_at": now_iso()}, f"{note}. {text}" if note else text
 
 
+# The responder's findings, one field each, with the heading each has in the combined assessment_note (the text the
+# hospital, the records and older apps read). The biker app wrote these headings itself before the fields existed.
+CARE_FIELDS = {"care_condition": "Condition", "care_first_aid": "First aid", "care_treatment": "Treatment", "care_notes": "Notes"}
+
+
+def care_text(care: dict) -> str | None:
+    """assessment_note built from the fields: "Condition: ...", one heading per filled field, in a fixed order."""
+    return "\n".join(f"{head}: {care[k]}" for k, head in CARE_FIELDS.items() if care.get(k)) or None
+
+
 def update_clinical(case_id: int, actor: str, changes: dict) -> dict:
     """Needed specialty and the responder's assessment note. Only the keys present in `changes` are touched."""
     with _tx():
@@ -1956,11 +1966,20 @@ def update_clinical(case_id: int, actor: str, changes: dict) -> dict:
                     raise NotFound(f"Specialty {sid} not found")
             sets["needed_specialty_id"] = sid
             notes.append(f"Needed specialty: {sp['name']}" if sid is not None else "Needed specialty cleared")
+        fields = [k for k in CARE_FIELDS if k in changes]
+        if fields and "assessment_note" in changes:
+            raise BadRequest("Send either the assessment fields or one assessment note, not both")
         if "assessment_note" in changes:
             sets["assessment_note"] = (changes["assessment_note"] or "").strip() or None
+            sets.update({k: None for k in CARE_FIELDS})  # one free text now: the fields would contradict it
             notes.append("Assessment note updated")  # the text itself is shown on the case, not copied into the timeline
+        if fields:
+            care = {k: case.get(k) for k in CARE_FIELDS} | {k: (changes[k] or "").strip() or None for k in fields}
+            sets.update(care)
+            sets["assessment_note"] = care_text(care)
+            notes.append("Assessment updated: " + ", ".join(CARE_FIELDS[k].lower() for k in fields))
         if not sets:
-            raise BadRequest("Send a needed specialty or an assessment note")
+            raise BadRequest("Send a needed specialty or an assessment")
         ts = now_iso()
         cols = ", ".join(f"{k} = ?" for k in sets)
         conn().execute(f"UPDATE cases SET {cols}, updated_at = ? WHERE id = ?", (*sets.values(), ts, case_id))

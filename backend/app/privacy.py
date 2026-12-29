@@ -33,7 +33,7 @@ _TYPED_NOTE_KINDS = (None, "PRIORITY_CONFIRMED", "PRIORITY_OVERRIDE")
 # Fields that are health data (or free text about the patient). They are removed, not masked.
 CLINICAL_FIELDS = (
     "patient_age", "patient_sex", "patient_conditions", "patient_allergies",
-    "assessment_note", "doctor_decision_note", "needed_specialty", "needed_specialty_id", "outcome_note", "feedback_comment", "emergency_type",
+    "assessment_note", "care_condition", "care_first_aid", "care_treatment", "care_notes", "doctor_decision_note", "needed_specialty", "needed_specialty_id", "outcome_note", "feedback_comment", "emergency_type",
 )
 # Lists of clinical records, only present on a case's detail.
 CLINICAL_LISTS = ("vitals", "guidance", "treatment_updates", "body_marks", "caller_photos")
@@ -128,6 +128,23 @@ def redact_chat_message(message: dict) -> dict:
     return out
 
 
+# ---------------------------------------------------------------- vehicles (bikes and ambulances)
+#
+# Decided 28 Dec 2026: no vehicle sees the caller's photos of the scene or the injury. They stay with staff and the
+# hospital. A bike rider still sees the patient's own profile photo, to recognise them; an ambulance does not (below).
+RESPONDER_HIDDEN_LISTS = ("caller_photos",)
+
+
+def redact_for_responder(value):
+    """A copy of `value` (any JSON) without the caller's photos, wherever a case sits in it. The list is emptied rather
+    than removed, so the apps see "no photos" instead of a missing field."""
+    if isinstance(value, list):
+        return [redact_for_responder(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    return {k: [] if k in RESPONDER_HIDDEN_LISTS else redact_for_responder(v) for k, v in value.items()}
+
+
 # ---------------------------------------------------------------- ambulance crews
 #
 # Decided 23 Dec 2026: an ambulance crew is told nothing about who the caller and the patient are. They keep the medical
@@ -148,7 +165,9 @@ def redact_for_crew(value):
         return value
     out = {}
     for key, v in value.items():
-        if key in CREW_HIDDEN_KEYS:
+        if key in RESPONDER_HIDDEN_LISTS:
+            out[key] = []
+        elif key in CREW_HIDDEN_KEYS:
             out[key] = None
         elif key == "events" and isinstance(v, list):
             out[key] = [_crew_event(e) for e in v]

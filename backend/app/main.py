@@ -187,7 +187,8 @@ async def _crew_privacy(request: Request, call_next):
     """An ambulance's app never receives who the caller and the patient are (privacy.redact_for_crew), whatever endpoint
     answers: auth.current_user_any marks its requests, and every JSON answer to them is filtered here, in one place."""
     response = await call_next(request)
-    if not getattr(request.state, "crew_view", False) or not response.headers.get("content-type", "").startswith("application/json"):
+    crew, responder = getattr(request.state, "crew_view", False), getattr(request.state, "responder_view", False)
+    if not (crew or responder) or not response.headers.get("content-type", "").startswith("application/json"):
         return response
     body = b"".join([chunk async for chunk in response.body_iterator])
     try:
@@ -195,7 +196,8 @@ async def _crew_privacy(request: Request, call_next):
     except ValueError:
         return Response(body, status_code=response.status_code, headers=dict(response.headers))
     headers = {k: v for k, v in response.headers.items() if k.lower() != "content-length"}
-    return Response(json.dumps(privacy.redact_for_crew(data), default=str), status_code=response.status_code, headers=headers,
+    data = privacy.redact_for_crew(data) if crew else privacy.redact_for_responder(data)
+    return Response(json.dumps(data, default=str), status_code=response.status_code, headers=headers,
                     media_type="application/json", background=response.background)
 
 
@@ -477,7 +479,11 @@ class DeclineIn(BaseModel):
 
 class ClinicalIn(BaseModel):
     needed_specialty_id: int | None = None  # send null to clear it; leave the key out to keep it
-    assessment_note: str | None = Field(default=None, max_length=1000)
+    assessment_note: str | None = Field(default=None, max_length=1000)  # one free text; or the four fields below
+    care_condition: str | None = Field(default=None, max_length=1000)   # the patient's condition as found
+    care_first_aid: str | None = Field(default=None, max_length=1000)
+    care_treatment: str | None = Field(default=None, max_length=1000)
+    care_notes: str | None = Field(default=None, max_length=1000)
 
 
 class BedsIn(BaseModel):
@@ -864,7 +870,8 @@ async def decline_prealert(case_id: int, body: DeclineIn, user: User = Depends(r
 
 @app.post("/api/cases/{case_id}/clinical")
 async def clinical(case_id: int, body: ClinicalIn, user: User = Depends(require("cases.clinical"))):
-    """Needed specialty and the responder's assessment note. A responder may do this only on the case it is on."""
+    """Needed specialty and the responder's assessment: one note, or the care_* fields (the note is then built from them).
+    A responder may do this only on the case it is on."""
     with svc._tx():
         case = svc.get_case(case_id, include_events=False)
         if user.role == Role.RESPONDER and not auth.is_assigned(user, case):
@@ -1073,9 +1080,10 @@ async def add_case_photo(case_id: int, photo: UploadFile = File(...), user: User
 
 @app.get("/api/cases/{case_id}/photos/{photo_id}")
 async def case_photo(case_id: int, photo_id: int, user: User = Depends(require("cases.view", "cases.view_scoped"))):
-    """A caller's photo. Health data: only for staff with clinical view, and the responder or hospital on the case."""
+    """A caller's photo. Health data: only for staff with clinical view, and the hospital on the case. Not for any vehicle,
+    bike or ambulance (decided 28 Dec 2026)."""
     case = svc.get_case(case_id, include_events=False)
-    if not auth.can_view_case(user, case) or not auth.clinical_view(user, case):
+    if not auth.can_view_case(user, case) or not auth.clinical_view(user, case) or user.role == Role.RESPONDER:
         raise HTTPException(403, "Your role is not allowed to see this case's photos")
     data, mime = await customer.case_photo(case_id, photo_id)
     return Response(data, media_type=mime, headers={"Cache-Control": "private, no-store"})

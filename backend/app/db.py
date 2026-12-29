@@ -114,7 +114,11 @@ CREATE TABLE IF NOT EXISTS cases (
     duplicate_of INTEGER REFERENCES cases(id),  -- the primary case this one was merged into
     created_by TEXT,                            -- actor that raised the SOS (lets the user app give feedback on its own case)
     needed_specialty_id INTEGER REFERENCES specialties(id),
-    assessment_note TEXT,                       -- the responder's assessment (health data)
+    assessment_note TEXT,                       -- the responder's assessment (health data); built from care_* when those are used
+    care_condition TEXT,                        -- the responder's findings, one field each (health data, 1000 characters)
+    care_first_aid TEXT,
+    care_treatment TEXT,
+    care_notes TEXT,
     outcome TEXT,                               -- see services.OUTCOMES; required to close
     outcome_note TEXT,
     outcome_by TEXT,
@@ -913,7 +917,7 @@ def lock_conn():
 
 # Bump when SCHEMA / AUTH_SCHEMA / migrate() change. A PostgreSQL database that already carries this version skips the DDL at
 # start-up (a serverless function cold-starts often, and 60 CREATE statements per start is wasted work and a race).
-SCHEMA_VERSION = "18"  # 18: roster; 17: users.token_version, revoked_tokens, ix_auth_events_username_at; 16: riders.photo (one photo per person); 15: bookings.cancel_reason, cancelled_by; 14: user_profiles.photo; 13: duty_logs, crew_shifts.end_note; 12: app_disconnects, app_connection_log (10 on main before the rider work was merged); 11: attendance, pay rates and bonus, person details, responder_assignments.pushed_at; 10: riders and crew, push, responder SOS, shifts; 9: cases.deleted_at (admin delete); 8: role_permission_overrides; 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case; 6: user_profiles, rented vehicles; 7: announcements
+SCHEMA_VERSION = "19"  # 19: cases.care_condition, care_first_aid, care_treatment, care_notes; 18: roster; 17: users.token_version, revoked_tokens, ix_auth_events_username_at; 16: riders.photo (one photo per person); 15: bookings.cancel_reason, cancelled_by; 14: user_profiles.photo; 13: duty_logs, crew_shifts.end_note; 12: app_disconnects, app_connection_log (10 on main before the rider work was merged); 11: attendance, pay rates and bonus, person details, responder_assignments.pushed_at; 10: riders and crew, push, responder SOS, shifts; 9: cases.deleted_at (admin delete); 8: role_permission_overrides; 3: case_body_marks; 4: customer app (profile, records, bookings, inbox); 5: the doctor's decision on a case; 6: user_profiles, rented vehicles; 7: announcements
 _PG_LOCK = 7_243_001  # advisory-lock key that serialises schema creation between instances starting at the same time
 
 
@@ -1182,6 +1186,8 @@ def _migrate(c: sqlite3.Connection) -> None:
         _add_column(c, "users", "must_change_password", "INTEGER NOT NULL DEFAULT 0")
         _add_column(c, "users", "password_changed_at", "TEXT")
         _add_column(c, "users", "token_version", "INTEGER NOT NULL DEFAULT 0")
+        for col in ("care_condition", "care_first_aid", "care_treatment", "care_notes"):  # 19
+            _add_column(c, "cases", col, "TEXT")
         c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_responders_registration ON responders(registration_no) WHERE registration_no IS NOT NULL")
         c.execute("CREATE INDEX IF NOT EXISTS ix_wards_area ON wards(area_id)")
         # Ambulance crew sign in like bike riders, with a role saying what they are.
