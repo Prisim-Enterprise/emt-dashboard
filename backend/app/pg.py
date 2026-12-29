@@ -317,6 +317,10 @@ class PgConnection:
         - inside one, the request fails, later statements of that transaction are refused (on a new connection they would
           commit one by one), and the next BEGIN or ROLLBACK starts clean;
         - COMMIT is never retried: its outcome is unknown, so it is reported as an error."""
+        # PostgreSQL cannot store the NUL character in text (error 22021): a phone that sends one inside an SOS description
+        # would lose the SOS. It never carries meaning in text, so it is dropped here (crash test, 28 Dec).
+        if any(isinstance(a, str) and "\x00" in a for a in args):
+            args = tuple(a.replace("\x00", "") if isinstance(a, str) else a for a in args)
         stripped = sql.strip().upper()
         verb = stripped.split(None, 1)[0] if stripped else ""
         if verb == "BEGIN":

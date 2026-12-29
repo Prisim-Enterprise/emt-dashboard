@@ -21,7 +21,7 @@ from . import customer as cus
 from . import services as svc
 from . import files
 from . import supabase_auth as supa
-from .auth import User, issue_token, require
+from .auth import User, client_ip, issue_token, require
 from .permissions import Role
 from .realtime import hub
 from .services import BadRequest
@@ -416,7 +416,7 @@ async def supabase_sign_in(body: SupabaseIn, request: Request, user: User = Depe
         claims = await asyncio.to_thread(supa.verify, body.accessToken)
     except supa.NotConfigured as e:
         raise cus.NotConfigured(str(e)) from None
-    ip = request.client.host if request.client else None
+    ip = client_ip(request)  # behind Vercel, the caller and not the proxy
     if not claims:
         svc.record_auth_event(f"install-{user.id}", user.id, False, "SUPABASE_TOKEN_REJECTED", ip)
         raise HTTPException(403, "Phone sign-in was not accepted. Please sign in again.")

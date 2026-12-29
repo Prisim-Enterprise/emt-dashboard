@@ -62,14 +62,21 @@ def _all(sql: str, args: tuple = ()) -> list[dict]:
     return [dict(r) for r in conn().execute(sql, args).fetchall()]
 
 
-def load_rules() -> dict:
-    """The editable rules, read from the database: SLA targets per priority and the dispatch settings."""
+def _case_rules() -> dict:
+    """The rules every case list needs: SLA targets per priority and the dispatch settings."""
     return {
         "sla": {
             r["priority"]: {"assign_min": r["assign_min"], "on_scene_min": r["on_scene_min"]}
-            for r in _all("SELECT * FROM sla_rules")
+            for r in _all("SELECT priority, assign_min, on_scene_min FROM sla_rules")
         },
         "dispatch": {r["key"]: r["value"] for r in _all("SELECT key, value FROM settings")},
+    }
+
+
+def load_rules() -> dict:
+    """The editable rules, read from the database: _case_rules() and the starting priority per emergency type."""
+    return {
+        **_case_rules(),
         "priority": {r["emergency_type"]: r["priority"] for r in _all("SELECT emergency_type, priority FROM priority_rules")},
     }
 
@@ -171,6 +178,23 @@ def list_responders(include_inactive: bool = False) -> list[dict]:
     return [_enrich_responder(r) for r in _all(_RESPONDER_SELECT + where + " ORDER BY r.type, r.code")]
 
 
+def available_responder_ids() -> dict[str, set[int]]:
+    """The free vehicles in the active fleet, by type: ids only, for the escalation pass (it runs every 5 seconds)."""
+    out: dict[str, set[int]] = {"BIKE": set(), "AMBULANCE": set()}
+    for r in _all("SELECT id, type FROM responders WHERE active = 1 AND status = 'AVAILABLE'"):
+        out[r["type"]].add(r["id"])
+    return out
+
+
+def fleet_counts() -> dict[str, dict[str, int]]:
+    """How many vehicles of the active fleet are in each status: {"BIKE": {"AVAILABLE": n, ...}, "AMBULANCE": ...}."""
+    out = {t: {"AVAILABLE": 0, "BUSY": 0, "OFFLINE": 0} for t in ("BIKE", "AMBULANCE")}
+    for r in _all("SELECT type, status, COUNT(*) AS n FROM responders WHERE active = 1 GROUP BY type, status"):
+        if r["status"] in out[r["type"]]:
+            out[r["type"]][r["status"]] = r["n"]
+    return out
+
+
 def get_responder(responder_id: int) -> dict:
     r = _one(_RESPONDER_SELECT + " WHERE r.id = ?", (responder_id,))
     if not r:
@@ -185,6 +209,17 @@ _CASE_SELECT = (
     "FROM cases c LEFT JOIN specialties sp ON sp.id = c.needed_specialty_id LEFT JOIN cases dp ON dp.id = c.duplicate_of LEFT JOIN areas a ON a.id = c.area_id LEFT JOIN wards w ON w.id = c.ward_id "
     "LEFT JOIN responders b ON b.id = c.bike_id LEFT JOIN responders m ON m.id = c.ambulance_id "
     "LEFT JOIN hospitals h ON h.id = c.hospital_id"
+)
+
+
+# The same case with only what the escalation pass, the counters and _decorate/_attach_prealerts look at. The pass reads
+# every open case every 5 seconds around the clock, and the whole row (about 60 columns) was most of what it cost.
+_CASE_WATCH_SELECT = (
+    "SELECT c.id, c.code, c.status, c.priority, c.description, c.lat, c.lng, c.created_at, c.closed_at, c.bike_id, c.ambulance_id, "
+    "c.hospital_id, c.needed_specialty_id, c.doctor_decision, c.doctor_forwarded_at, a.name AS area, b.code AS bike_code, "
+    "m.code AS ambulance_code, sp.name AS needed_specialty "
+    "FROM cases c LEFT JOIN specialties sp ON sp.id = c.needed_specialty_id LEFT JOIN areas a ON a.id = c.area_id "
+    "LEFT JOIN responders b ON b.id = c.bike_id LEFT JOIN responders m ON m.id = c.ambulance_id"
 )
 
 
@@ -271,9 +306,11 @@ def get_case(case_id: int, include_events: bool = True) -> dict:
     return case
 
 
-def list_cases(scope: str = "active", limit: int = 200, hospital_id: int | None = None) -> list[dict]:
+def list_cases(scope: str = "active", limit: int = 200, hospital_id: int | None = None, watch: bool = False) -> list[dict]:
     """Newest first. `limit` applies to the history only: every open case is always listed, or an emergency that is still
-    running would drop off the dispatchers' screen once enough newer ones arrive."""
+    running would drop off the dispatchers' screen once enough newer ones arrive. `watch`: only the columns of
+    _CASE_WATCH_SELECT, for work that repeats all day; never for an answer to a client."""
+    select = _CASE_WATCH_SELECT if watch else _CASE_SELECT
     where: list[str] = ["c.deleted_at IS NULL"]
     args: list = []
     if scope == "active":
@@ -289,18 +326,18 @@ def list_cases(scope: str = "active", limit: int = 200, hospital_id: int | None 
     clause = f" WHERE {' AND '.join(where)}" if where else ""
     # Open cases are never cut off. No "LIMIT -1" for that: SQLite reads it as "no limit", PostgreSQL refuses it (2201W).
     if scope == "active":
-        rows = _all(_CASE_SELECT + clause + " ORDER BY c.created_at DESC", tuple(args))
+        rows = _all(select + clause + " ORDER BY c.created_at DESC", tuple(args))
     else:
-        rows = _all(_CASE_SELECT + clause + " ORDER BY c.created_at DESC LIMIT ?", (*args, limit))
+        rows = _all(select + clause + " ORDER BY c.created_at DESC LIMIT ?", (*args, limit))
     if not rows:
         return []
     ids = [r["id"] for r in rows]
     events: dict[int, list[dict]] = {i: [] for i in ids}
     for e in _all(
-        f"SELECT * FROM case_events WHERE case_id IN ({','.join('?' * len(ids))}) ORDER BY at, id", tuple(ids)
+        f"SELECT case_id, to_status, actor, note, at FROM case_events WHERE case_id IN ({','.join('?' * len(ids))}) ORDER BY at, id", tuple(ids)
     ):
         events[e["case_id"]].append(e)
-    rules = load_rules()  # once per list, not once per case
+    rules = _case_rules()  # once per list, not once per case
     suggested = {
         r["case_id"]: r["n"]
         for r in _all(
@@ -325,15 +362,18 @@ def list_cases(scope: str = "active", limit: int = 200, hospital_id: int | None 
 
 def candidates(case_id: int, responder_type: str, limit: int = 5, skip_tried: bool = False) -> list[dict]:
     """Available responders of a type, nearest (by estimated ETA) first. Responders that already failed to accept
-    this case are marked `already_tried` and listed after the others (or left out with skip_tried)."""
+    this case are marked `already_tried` and listed after the others (or left out with skip_tried).
+    A request page asks for this again and again, so positions are read for the whole free fleet, and details only for
+    the few vehicles that are returned."""
     if responder_type not in config.SPEED_KMH:
         raise BadRequest("type must be BIKE or AMBULANCE")
-    case = get_case(case_id, include_events=False)
+    case = _one("SELECT lat, lng FROM cases WHERE id = ? AND deleted_at IS NULL", (case_id,))
+    if not case:
+        raise NotFound(f"Case {case_id} not found")
     tried = tried_reasons(case_id)
     out = []
-    for r in list_responders():
-        if r["type"] != responder_type or r["status"] != "AVAILABLE":
-            continue
+    for r in _all("SELECT id, lat, lng, last_seen FROM responders WHERE active = 1 AND type = ? AND status = 'AVAILABLE' ORDER BY code", (responder_type,)):
+        _enrich_responder(r)
         r["already_tried"] = r["id"] in tried
         r["tried_reason"] = tried.get(r["id"])  # DECLINED, TIMED_OUT or NO_ANSWER
         if skip_tried and r["already_tried"]:
@@ -345,9 +385,11 @@ def candidates(case_id: int, responder_type: str, limit: int = 5, skip_tried: bo
     # Nearest first, tried ones flagged in place (the dispatcher decides whether to try them again); stale GPS goes
     # last because its position, and so its ETA, can't be trusted.
     out.sort(key=lambda r: (r["stale"], r["eta_min"]))
-    return out[:limit]
-
-
+    out = out[:limit]
+    if not out:
+        return []
+    details = {r["id"]: r for r in _all(_RESPONDER_SELECT + f" WHERE r.id IN ({','.join('?' * len(out))})", tuple(r["id"] for r in out))}
+    return [{**details[r["id"]], **r} for r in out if r["id"] in details]
 
 
 # ---------------------------------------------------------------- writes
@@ -1051,6 +1093,12 @@ def dispatch_setting(key: str, default: float) -> float:
     return float(row["value"]) if row else default
 
 
+def cases_awaiting_accept() -> list[dict]:
+    """The open cases offered to a vehicle that has not accepted yet, newest first: id, code and status only."""
+    return _all("SELECT id, code, status FROM cases WHERE deleted_at IS NULL AND status IN (?, ?) ORDER BY created_at DESC",
+                (S.BIKE_ASSIGNED.value, S.AMBULANCE_ASSIGNED.value))
+
+
 def assigned_since(case_id: int, status: str) -> str | None:
     """When the case last entered an assigned state (the start of the accept timer)."""
     row = _one("SELECT MAX(at) AS at FROM case_events WHERE case_id = ? AND to_status = ?", (case_id, status))
@@ -1111,6 +1159,12 @@ def alert_keys(case_ids: list[int]) -> set[tuple[str, int, int]]:
         return set()
     rows = _all(f"SELECT alert_type, case_id, stage FROM alerts WHERE case_id IN ({','.join('?' * len(case_ids))})", tuple(case_ids))
     return {(r["alert_type"], r["case_id"], r["stage"]) for r in rows}
+
+
+def open_alert_states() -> list[dict]:
+    """The open alerts, oldest first, with only what the escalation pass decides on (it runs every 5 seconds)."""
+    return _all("SELECT id, alert_type, case_id, stage, created_at, acknowledged_at, escalation_level FROM alerts "
+                "WHERE resolved_at IS NULL ORDER BY created_at, id")
 
 
 def open_alerts() -> list[dict]:
@@ -1650,9 +1704,9 @@ def open_offer(case: dict) -> dict | None:
 # ---------------------------------------------------------------- stats
 
 def stats() -> dict:
-    active = list_cases("active")
+    active = list_cases("active", watch=True)
     today = datetime.now(timezone.utc).date().isoformat()
-    closed_today = _all("SELECT * FROM cases WHERE closed_at >= ? AND deleted_at IS NULL", (today,))
+    closed_today = _all("SELECT id FROM cases WHERE closed_at >= ? AND deleted_at IS NULL", (today,))
     closed_ids = [c["id"] for c in closed_today]
     on_scene_times = []
     if closed_ids:
@@ -1663,7 +1717,7 @@ def stats() -> dict:
             tuple(closed_ids),
         ):
             on_scene_times.append(_minutes(row["created_at"], row["on_scene_at"]))
-    responders = list_responders()  # active fleet only
+    fleet = fleet_counts()
     areas = list_areas()
     return {
         "active": len(active),
@@ -1672,8 +1726,8 @@ def stats() -> dict:
         "sla_breaches_active": sum(1 for c in active if c["sla"]["assign_breached"] or c["sla"]["on_scene_breached"]),
         "closed_today": len(closed_today),
         "avg_on_scene_min_today": round(sum(on_scene_times) / len(on_scene_times), 1) if on_scene_times else None,
-        "bikes": {s: sum(1 for r in responders if r["type"] == "BIKE" and r["status"] == s) for s in ("AVAILABLE", "BUSY", "OFFLINE")},
-        "ambulances": {s: sum(1 for r in responders if r["type"] == "AMBULANCE" and r["status"] == s) for s in ("AVAILABLE", "BUSY", "OFFLINE")},
+        "bikes": fleet["BIKE"],
+        "ambulances": fleet["AMBULANCE"],
         "coverage_gaps": [a["name"] for a in areas if a["coverage_gap"]],
         "sla_targets": load_rules()["sla"],  # per priority: {"CRITICAL": {"assign_min", "on_scene_min"}, ...}
     }
@@ -1733,9 +1787,8 @@ def overview() -> dict:
         mins = [_minutes(t["created_at"], t[col]) for t in timing if t[col]]
         return round(sum(mins) / len(mins), 1) if mins else None
 
-    fleet = list_responders()  # active fleet only
-    counts = {t: {s: sum(1 for r in fleet if r["type"] == t and r["status"] == s) for s in ("AVAILABLE", "BUSY", "OFFLINE")}
-              for t in ("BIKE", "AMBULANCE")}
+    counts = fleet_counts()
+    online = [_enrich_responder(r) for r in _all("SELECT last_seen FROM responders WHERE active = 1 AND status != 'OFFLINE'")]
     recent = _all(
         "SELECT e.id, e.case_id, c.code, e.at, e.from_status, e.to_status, e.actor, a.name AS area "
         "FROM case_events e JOIN cases c ON c.id = e.case_id LEFT JOIN areas a ON a.id = c.area_id "
@@ -1754,8 +1807,7 @@ def overview() -> dict:
         "metrics": {"response_min": avg("assigned_at"), "on_scene_min": avg("on_scene_at"), "to_hospital_min": avg("hospital_at")},
         "bikes": counts["BIKE"],
         "ambulances": counts["AMBULANCE"],
-        "tracking": {"reporting": sum(1 for r in fleet if r["status"] != "OFFLINE" and not r["stale"]),
-                     "online": sum(1 for r in fleet if r["status"] != "OFFLINE")},
+        "tracking": {"reporting": sum(1 for r in online if not r["stale"]), "online": len(online)},
         "recent": recent,
     }
 

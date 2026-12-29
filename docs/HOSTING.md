@@ -158,7 +158,7 @@ A pass therefore asks first whether any case is open or any alert unresolved (`s
 reads nothing else when there is neither; the coverage check reads a few numbers per area that is below its minimum, and the chores
 read one column. Before this (December 2026) every pass read all open cases twice, all vehicles, all areas with their boundaries and all
 open alerts, which came to 400-580 MB a day on an idle test system (17,280 passes). `tests/test_idle_pass.py` keeps the idle pass
-small. While cases are open the pass reads what it always did. If egress climbs again, look at what runs on this schedule first.
+small. While a case is open it reads a few columns of the open cases, the open alerts and the ids of the free vehicles (about 6 KB a pass with one case, 95 MB a day; it was 21 KB, 360 MB, until 29 Dec 2026), so close test requests and their alerts. If egress climbs again, look at what runs on this schedule first.
 
 ## 9. Deployment steps (done by the owner in the Supabase and Vercel dashboards)
 
