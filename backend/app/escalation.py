@@ -135,11 +135,11 @@ def _phases(now: datetime, guard, changes: Changes) -> None:
     if not watching:
         return
     # Read before the cases: an alert another instance raises in between must not be judged against an older case list.
-    open_before = svc.open_alerts()
-    cases = {c["id"]: c for c in svc.list_cases("active", limit=1000)}
+    open_before = svc.open_alert_states()
+    cases = {c["id"]: c for c in svc.list_cases("active", watch=True)}
     if _memo is not None:
         _memo["keys"] = svc.alert_keys(list(cases))
-    available = _available_responders()
+    available = svc.available_responder_ids()
     guard()
     _raise_alerts(now, cases, available, changes, guard)
     guard()
@@ -148,21 +148,9 @@ def _phases(now: datetime, guard, changes: Changes) -> None:
     _escalate(now, changes, guard)
 
 
-def _available_responders() -> dict[str, set[int]]:
-    out: dict[str, set[int]] = {"BIKE": set(), "AMBULANCE": set()}
-    for r in svc.list_responders():
-        if r["status"] == "AVAILABLE":
-            out[r["type"]].add(r["id"])
-    return out
-
-
 def _expire_unaccepted(now: datetime, changes: Changes, guard) -> None:
     timeout = timedelta(seconds=svc.dispatch_setting("accept_timeout_sec", config.ACCEPT_TIMEOUT_SEC))
-    waiting = [
-        c for c in svc.list_cases("active")
-        if c["status"] in (S.BIKE_ASSIGNED.value, S.AMBULANCE_ASSIGNED.value)
-    ]
-    for c in waiting:
+    for c in svc.cases_awaiting_accept():
         since = svc.assigned_since(c["id"], c["status"])
         if since is None or now - parse_iso(since) < timeout:
             continue
@@ -404,7 +392,7 @@ def _resolve_alerts(now: datetime, alerts: list[dict], cases: dict[int, dict], a
 
 
 def _escalate(now: datetime, changes: Changes, guard) -> None:
-    for a in svc.open_alerts():
+    for a in svc.open_alert_states():
         guard()
         if a["acknowledged_at"] or a["escalation_level"] >= 1:
             continue
