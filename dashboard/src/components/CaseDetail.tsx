@@ -76,10 +76,14 @@ function Candidates({ caseId, type, onAssign }: { caseId: number; type: "BIKE" |
     let live = true;
     const load = () => api.candidates(caseId, type).then((l) => live && setList(l)).catch(() => undefined);
     load();
-    const t = window.setInterval(load, 5000);
+    // Every reload is paid for (database traffic): none while this browser tab is in the background, one when it is back.
+    const t = window.setInterval(() => { if (!document.hidden) load(); }, 15000);
+    const back = () => { if (!document.hidden) load(); };
+    document.addEventListener("visibilitychange", back);
     return () => {
       live = false;
       window.clearInterval(t);
+      document.removeEventListener("visibilitychange", back);
     };
   }, [caseId, type]);
 

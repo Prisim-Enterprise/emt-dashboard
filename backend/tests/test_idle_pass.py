@@ -7,12 +7,14 @@ import asyncio
 import pytest
 
 from app import escalation
+from app import services as svc
 from app.customer_api import customer_chores
 from app.db import conn, is_postgres
-from helpers import SOS, H, fresh_client, responder_ids
+from helpers import SOS, H, case_in_state, fresh_client, responder_ids
 
 pytestmark = pytest.mark.skipif(is_postgres(), reason="counts statements with SQLite's trace hook")
 
+WATCHED_CASES, WATCHED_ALERTS = "SELECT c.id, c.code, c.status", "SELECT id, alert_type, case_id, stage"  # what a busy pass reads
 CASE_LIST, VEHICLE_LIST, ALERT_LIST, AREA_LIST = "SELECT c.*", "SELECT r.*", "SELECT al.*", "SELECT a.*"  # whole rows
 
 
@@ -32,7 +34,7 @@ def a_pass() -> list[str]:
 
 
 def is_light(statements: list[str]) -> bool:
-    lists = any(mark in s for s in statements for mark in (CASE_LIST, VEHICLE_LIST, ALERT_LIST, AREA_LIST))
+    lists = any(mark in s for s in statements for mark in (CASE_LIST, VEHICLE_LIST, ALERT_LIST, AREA_LIST, WATCHED_CASES, WATCHED_ALERTS))
     writes = any(s.startswith(("INSERT", "UPDATE", "DELETE")) for s in statements)
     return not lists and not writes and len(statements) <= 5
 
@@ -75,11 +77,67 @@ def test_an_open_case_gets_the_full_pass_and_a_closed_one_lets_it_rest_again():
     escalation.run_once()
     case = c.post("/api/cases", json=SOS).json()
     busy = a_pass()
-    assert any(CASE_LIST in s for s in busy) and any(VEHICLE_LIST in s for s in busy)
+    assert any(WATCHED_CASES in s for s in busy) and any("status = 'AVAILABLE'" in s for s in busy)
     assert c.post(f"/api/cases/{case['id']}/transition", json={"to": "CANCELLED", "note": "Test over"}).status_code == 200
     escalation.run_once()   # resolves what the case had raised
     escalation.run_once()
     assert is_light(a_pass())
+
+
+def test_a_pass_with_open_cases_reads_no_whole_rows_of_cases_vehicles_or_alerts():
+    # Found on 29 Dec: one forgotten open request cost 21 KB per pass, about 360 MB of egress a day.
+    c = fresh_client()
+    offered = case_in_state(c, "BIKE_ASSIGNED")
+    c.post("/api/cases", json=SOS)
+    escalation.run_once()
+    busy = a_pass()
+    whole = [s for s in busy if any(mark in s for mark in (CASE_LIST, VEHICLE_LIST, ALERT_LIST, AREA_LIST, "SELECT * FROM case_events"))]
+    assert not whole, whole
+    assert sum(WATCHED_CASES in s for s in busy) == 1          # once per pass, not twice
+    assert offered["id"] in {r["id"] for r in svc.cases_awaiting_accept()}
+
+
+def test_what_the_pass_and_the_counters_read_agrees_with_the_full_lists():
+    c = fresh_client()
+    for state in ("NEW", "TRIAGED", "BIKE_ASSIGNED", "BIKE_ON_SCENE", "AMBULANCE_REQUESTED", "AMBULANCE_EN_ROUTE"):
+        case_in_state(c, state)
+    refused = case_in_state(c, "AMBULANCE_EN_ROUTE")
+    hospital = c.get("/api/hospitals").json()[0]["id"]
+    assert c.post(f"/api/cases/{refused['id']}/assign-hospital", json={"hospital_id": hospital}).status_code == 200
+    conn().execute("UPDATE hospital_prealerts SET status = 'DECLINED', decline_reason = 'NO_BEDS' WHERE case_id = ?", (refused["id"],))
+    conn().execute("UPDATE cases SET hospital_id = NULL WHERE id = ?", (refused["id"],))
+    free = next(r["id"] for r in c.get("/api/responders").json() if r["type"] == "BIKE" and r["status"] == "AVAILABLE")
+    assert c.post(f"/api/responders/{free}/status", json={"status": "OFFLINE"}).status_code == 200
+    escalation.run_once()
+    # Minutes that run on (sla) are compared by their fixed parts.
+    fixed = lambda k, v: {x: v[x] for x in ("assigned_at", "on_scene_at", "assign_target_min", "on_scene_target_min")} if k == "sla" else v  # noqa: E731
+    full, watched = svc.list_cases("active"), svc.list_cases("active", watch=True)
+    assert len(full) == 7 and next(x for x in full if x["id"] == refused["id"])["hospital_suggestion"]
+    for f, w in zip(full, watched, strict=True):
+        assert {k: fixed(k, v) for k, v in w.items()} == {k: fixed(k, f[k]) for k in w}
+    waiting = [x["id"] for x in full if x["status"] in ("BIKE_ASSIGNED", "AMBULANCE_ASSIGNED")]
+    assert [x["id"] for x in svc.cases_awaiting_accept()] == waiting
+    fleet = svc.list_responders()
+    count = lambda t, s: {r["id"] for r in fleet if r["type"] == t and r["status"] == s}  # noqa: E731
+    assert svc.available_responder_ids() == {t: count(t, "AVAILABLE") for t in ("BIKE", "AMBULANCE")}
+    assert svc.fleet_counts() == {t: {s: len(count(t, s)) for s in ("AVAILABLE", "BUSY", "OFFLINE")} for t in ("BIKE", "AMBULANCE")}
+    assert [a["id"] for a in svc.open_alert_states()] == [a["id"] for a in svc.open_alerts()] != []
+
+
+def test_the_nearest_vehicles_come_with_all_details_but_details_are_read_for_those_only():
+    c = fresh_client()
+    case = case_in_state(c, "TRIAGED")
+    seen: list[dict] = []
+    statements = traced(lambda: seen.extend(svc.candidates(case["id"], "BIKE")))
+    everything = {r["id"]: r for r in svc.list_responders()}
+    assert len(seen) == 5 and [r["eta_min"] for r in seen] == sorted(r["eta_min"] for r in seen)
+    for r in seen:
+        assert r["type"] == "BIKE" and r["status"] == "AVAILABLE" and r["already_tried"] is False
+        assert set(everything[r["id"]]) <= set(r) and r["area"] == everything[r["id"]]["area"]
+    assert not any(CASE_LIST in s for s in statements)
+    details = [s for s in statements if VEHICLE_LIST in s]
+    assert len(details) == 1 and "WHERE r.id IN" in details[0]
+    assert c.get("/api/cases/999999/candidates?type=BIKE").status_code == 404
 
 
 def test_an_alert_without_a_case_keeps_the_pass_awake_until_it_is_resolved():
@@ -89,8 +147,8 @@ def test_an_alert_without_a_case_keeps_the_pass_awake_until_it_is_resolved():
     me = c.get("/api/me", headers=bike).json()
     sos = c.post(f"/api/responders/{me['responder_id']}/sos", json={}, headers=bike)
     assert sos.status_code == 201, sos.text
-    assert any(ALERT_LIST in s for s in a_pass())
-    assert any(ALERT_LIST in s for s in a_pass())    # nobody has dealt with it: still watched
+    assert any(WATCHED_ALERTS in s for s in a_pass())
+    assert any(WATCHED_ALERTS in s for s in a_pass())    # nobody has dealt with it: still watched
     assert c.post(f"/api/responders/{me['responder_id']}/sos/{sos.json()['id']}/cancel", headers=bike).status_code == 200
     escalation.run_once()
     assert is_light(a_pass())
